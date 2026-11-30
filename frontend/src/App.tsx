@@ -1528,12 +1528,26 @@ export default function App() {
   }
 
   function beginMove(event: ReactPointerEvent<HTMLElement>, annotation: TextAnnotation) {
-    event.preventDefault(); event.stopPropagation();
-    const canvas = continuousView ? (continuousCanvasRefs.current.get(annotation.page) || null) : canvasRef.current; if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    moveRef.current = { id: annotation.id, edge: 'move', startX: event.clientX, startY: event.clientY, start: { ...annotation }, pageWidth: rect.width, pageHeight: rect.height };
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    // Prefer the rendered PDF canvas, but fall back to its page stage. Some
+    // overlays and continuous-scroll transitions can temporarily detach the
+    // canvas ref; a missing ref must not disable Hand / Move dragging.
+    const canvas = continuousView ? (continuousCanvasRefs.current.get(annotation.page) || null) : canvasRef.current;
+    const stage = (event.currentTarget as HTMLElement).closest('.pdf-page-stage, .continuous-page-stage') as HTMLElement | null;
+    const bounds = canvas?.getBoundingClientRect() || stage?.getBoundingClientRect();
+    if (!bounds || bounds.width <= 0 || bounds.height <= 0) {
+      setStatus('Please wait for the PDF page to finish rendering, then try moving the text box again.');
+      return;
+    }
+    moveRef.current = {
+      id: annotation.id, edge: 'move', startX: event.clientX, startY: event.clientY,
+      start: { ...annotation }, pageWidth: bounds.width, pageHeight: bounds.height
+    };
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     setSelectedId(annotation.id);
+    setEditingTextId(null);
   }
 
   function beginResize(event: ReactPointerEvent<HTMLButtonElement>, annotation: TextAnnotation, edge: string) {
