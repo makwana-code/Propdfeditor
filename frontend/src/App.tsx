@@ -13,7 +13,7 @@ const supabase = supabaseUrl && supabaseKey ? createClient(supabaseUrl, supabase
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
 const ERASER_CURSOR = 'url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 237 195%22 width=%2232%22 height=%2226%22%3E%3Cpath d=%22M85 95 55 125Q40 140 53 156L75 178Q84 187 98 186L119 184Q129 182 138 172L216 95Q223 88 216 80L164 28Q156 20 148 28Z%22 fill=%22%23cfd8dc%22 stroke=%22%23050505%22 stroke-width=%228%22 stroke-linejoin=%22round%22/%3E%3Cpath d=%22M85 95 156 27 217 89 147 158Z%22 fill=%22%232196ed%22 stroke=%22%23050505%22 stroke-width=%228%22 stroke-linejoin=%22round%22/%3E%3Cpath d=%22m85 95 62 63%22 fill=%22none%22 stroke=%22%23050505%22 stroke-width=%228%22 stroke-linecap=%22round%22/%3E%3C/svg%3E") 16 13, crosshair';
-const WHITEOUT_CURSOR = 'url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22 width=%2232%22 height=%2232%22%3E%3Cpath d=%22M16 4V28 M4 16H28%22 fill=%22none%22 stroke=%22%23424242%22 stroke-width=%2214%22 stroke-linecap=%22round%22/%3E%3C/svg%3E") 16 16, crosshair';
+const WHITEOUT_CURSOR = 'url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 48 48%22 width=%2248%22 height=%2248%22%3E%3Cpath d=%22M24 16V32 M16 24H32%22 fill=%22none%22 stroke=%22%23424242%22 stroke-width=%221.6%22 stroke-linecap=%22round%22/%3E%3C/svg%3E") 24 24, crosshair';
 // Common Microsoft Word / Office font families. The exact list also depends on
 // fonts installed in Windows and the Office version on the user's computer.
 const FONT_FAMILIES = [
