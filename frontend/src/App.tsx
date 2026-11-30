@@ -1528,26 +1528,28 @@ export default function App() {
   }
 
   function beginMove(event: ReactPointerEvent<HTMLElement>, annotation: TextAnnotation) {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || formatPainterActive) return;
     event.preventDefault();
     event.stopPropagation();
-    // Prefer the rendered PDF canvas, but fall back to its page stage. Some
-    // overlays and continuous-scroll transitions can temporarily detach the
-    // canvas ref; a missing ref must not disable Hand / Move dragging.
-    const canvas = continuousView ? (continuousCanvasRefs.current.get(annotation.page) || null) : canvasRef.current;
-    const stage = (event.currentTarget as HTMLElement).closest('.pdf-page-stage, .continuous-page-stage') as HTMLElement | null;
-    const bounds = canvas?.getBoundingClientRect() || stage?.getBoundingClientRect();
+    const current = event.currentTarget as HTMLElement;
+    // Annotation x/y are normalized against the page overlay, not the PDF
+    // canvas backing store. Always measure the exact page-stage coordinate
+    // system in both Normal and Continuous Scroll modes.
+    const stage = current.closest('.pdf-page-stage, .continuous-page-stage') as HTMLElement | null;
+    const canvas = continuousView ? continuousCanvasRefs.current.get(annotation.page) : canvasRef.current;
+    const bounds = stage?.getBoundingClientRect() || canvas?.getBoundingClientRect();
     if (!bounds || bounds.width <= 0 || bounds.height <= 0) {
-      setStatus('Please wait for the PDF page to finish rendering, then try moving the text box again.');
+      setStatus('The PDF page is not ready for dragging. Please wait for rendering to finish and try again.');
       return;
     }
     moveRef.current = {
       id: annotation.id, edge: 'move', startX: event.clientX, startY: event.clientY,
       start: { ...annotation }, pageWidth: bounds.width, pageHeight: bounds.height
     };
-    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     setSelectedId(annotation.id);
     setEditingTextId(null);
+    // Window-level pointermove drives the drag, so capture is best-effort only.
+    try { current.setPointerCapture(event.pointerId); } catch {}
   }
 
   function beginResize(event: ReactPointerEvent<HTMLButtonElement>, annotation: TextAnnotation, edge: string) {
