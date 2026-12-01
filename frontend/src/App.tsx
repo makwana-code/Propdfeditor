@@ -1750,7 +1750,7 @@ export default function App() {
     const annotation: TextAnnotation = {
       id, page: hit.page, text: hit.text, originalText: hit.text, sourceRect: { x0: hit.x, y0: hit.y, x1: hit.x + hit.w, y1: hit.y + hit.h }, sourceRects: hit.sourceRects, x: boxX, y: boxY, w: boxW, h: boxH, maskColor,
       font: resolveFormatPainterFont(hit, true) || style.font, size: Math.max(1, hit.fontSize), sourceFontSize: hit.fontSize,
-      color: appearance.color, styleId: 'body', bold:!!hit.bold, italic:!!hit.italic, align: 'left', sourceFontName:hit.fontName, sourceFontFamily:hit.fontFamily, coverOriginal: false, sourceHitId: hit.id,
+      color: appearance.color, styleId: 'body', bold:!!hit.bold, italic:!!hit.italic, align: 'left', sourceFontName:hit.fontName, sourceFontFamily:hit.fontFamily, coverOriginal: true, sourceHitId: hit.id,
       ocrRebuilt: hit.id.startsWith('ocr-')
     };
     setAnnotations(old => [...old, annotation]);
@@ -2334,7 +2334,8 @@ export default function App() {
       }
       // Paint every whiteout first, then all inserted/edited text on top,
       // independent of the order in which the user created the annotations.
-      const exportAnnotations = [...annotations].sort((a, b) => (a.kind === 'whiteout' ? 0 : 1) - (b.kind === 'whiteout' ? 0 : 1));
+      const exportLayer = (item: TextAnnotation) => item.kind === 'whiteout' || item.deletedOriginal ? 0 : item.coverOriginal ? 1 : 2;
+      const exportAnnotations = [...annotations].sort((a, b) => exportLayer(a) - exportLayer(b));
       for (const annotation of exportAnnotations) {
         if (annotation.kind === 'whiteout') {
           const target = pdf.getPage(annotation.page - 1); const { width, height } = target.getSize();
