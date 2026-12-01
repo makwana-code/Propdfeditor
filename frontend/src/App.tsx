@@ -2694,24 +2694,53 @@ export default function App() {
     } catch (error) { setStatus(error instanceof Error ? error.message : 'Split failed.'); } finally { setBusy(false); }
   }
 
-  async function rotateCurrentPage() {
-    if (!document) return;
-    const targetPage = page;
+  async function rotatePages(mode: 'all' | 'selected') {
+    if (!document || busy) return;
+    let pagesToRotate: number[];
+    if (mode === 'all') {
+      pagesToRotate = Array.from({ length: document.pages }, (_, index) => index + 1);
+    } else {
+      const entry = window.prompt(
+        'Enter page numbers or ranges to rotate clockwise by 90°. Examples: 1-5 or 1, 3, 7 or 1-3, 8, 10-12',
+        String(page)
+      );
+      if (entry === null) return;
+      const tokens = entry.split(',').map(value => value.trim()).filter(Boolean);
+      if (!tokens.length) { setStatus('Enter at least one page number or range.'); return; }
+      const requested = new Set<number>();
+      for (const token of tokens) {
+        const match = token.match(/^(\\d+)(?:\\s*[-–]\\s*(\\d+))?$/);
+        if (!match) { setStatus('Invalid page entry: "' + token + '". Use numbers and ranges such as 1-5, 3, 7.'); return; }
+        const start = Number(match[1]);
+        const end = match[2] === undefined ? start : Number(match[2]);
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < 1 || start > document.pages || end > document.pages) {
+          setStatus('Page numbers must be between 1 and ' + document.pages + '.'); return;
+        }
+        if (start > end) { setStatus('Page range "' + token + '" must be entered in ascending order, for example 1-5.'); return; }
+        for (let number = start; number <= end; number++) requested.add(number);
+      }
+      pagesToRotate = [...requested].sort((a, b) => a - b);
+    }
+    if (!pagesToRotate.length) return;
+    setBusy(true);
     try {
       const pdf = await PDFDocument.load(document.bytes.slice(0));
-      const target = pdf.getPage(targetPage - 1);
-      const currentAngle = ((target.getRotation().angle % 360) + 360) % 360;
-      target.setRotation(degrees((currentAngle + 90) % 360));
+      for (const pageNumber of pagesToRotate) {
+        const target = pdf.getPage(pageNumber - 1);
+        const currentAngle = ((target.getRotation().angle % 360) + 360) % 360;
+        target.setRotation(degrees((currentAngle + 90) % 360));
+      }
       const bytes = await pdf.save();
       const file = new File([bytes as unknown as BlobPart], document.file.name, { type: 'application/pdf' });
-      // Replacing the PDF document triggers both single-page and continuous
-      // render pipelines to redraw from the updated bytes.
       setDocument({ file, bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, pages: pdf.getPageCount() });
-      setPage(targetPage);
-      setPageNumberInput(String(targetPage));
-      scrollToContinuousPage(targetPage);
-      setStatus('Page ' + targetPage + ' rotated 90 degrees clockwise.');
-    } catch (error) { setStatus(error instanceof Error ? error.message : 'Could not rotate page.'); }
+      setPage(page);
+      setPageNumberInput(String(page));
+      scrollToContinuousPage(page);
+      setStatus(pagesToRotate.length === document.pages
+        ? 'All ' + pagesToRotate.length + ' pages rotated 90 degrees clockwise.'
+        : 'Rotated ' + pagesToRotate.length + ' selected page(s) 90 degrees clockwise: ' + pagesToRotate.join(', ') + '.');
+    } catch (error) { setStatus(error instanceof Error ? error.message : 'Could not rotate pages.'); }
+    finally { setBusy(false); }
   }
 
   async function deleteCurrentPage(pageToDelete?: number) {
@@ -2883,7 +2912,8 @@ export default function App() {
       <button className="toolbar-button" disabled={!document||page>=(document?.pages||1)} onClick={()=>navigateToPage(page+1)}>▶</button>
       <span className="toolbar-divider"/>
       <button className="toolbar-button" disabled={!document||busy} onClick={()=>void runOcr()}>{busy?'Processing OCR…':'OCR all pages'}</button>
-      <button className="toolbar-button" disabled={!document} onClick={()=>void rotateCurrentPage()}>↻ Rotate page</button>
+      <button className="toolbar-button" disabled={!document||busy} onClick={()=>void rotatePages('all')}>↻ Rotate all pages</button>
+      <button className="toolbar-button" disabled={!document||busy} onClick={()=>void rotatePages('selected')}>↻ Rotate selected pages</button>
       <button className="toolbar-button" disabled={!document||document.pages<=1||busy} onClick={()=>void deleteCurrentPage()}>▣ Delete pages</button>
       <button className="toolbar-button" disabled={!document} onClick={()=>void splitPdf()}>⇱ Split PDF</button>
       <label className="toolbar-button merge-file-picker">＋ Add PDFs to merge<input type="file" accept="application/pdf,.pdf" multiple disabled={busy} onChange={event=>{const incoming=Array.from(event.target.files||[]);setMergeFiles(old=>{const seen=new Set(old.map(file=>file.name+'|'+file.size+'|'+file.lastModified));const additions=incoming.filter(file=>{const key=file.name+'|'+file.size+'|'+file.lastModified;if(seen.has(key))return false;seen.add(key);return true;});const next=[...old,...additions];if(next.length>10){setStatus('Maximum 10 additional PDFs allowed. Only the first 10 are kept.');return next.slice(0,10);}return next;});event.currentTarget.value='';}} /></label>
