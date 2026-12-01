@@ -307,8 +307,14 @@ class handler(BaseHTTPRequestHandler):
                         or [font_size]
                     )
                     required_height = max(font_size * 1.45, len(explicit_lines) * font_size * 1.25)
-                    available.x1 = max(available.x1, min(page.cropbox.x1, available.x0 + max(source_rect.width, font_size * 2, required_width + font_size * 0.3)))
-                    available.y1 = max(available.y1, min(page.cropbox.y1, available.y0 + max(destination.height, required_height)))
+                    # Give the replacement line a real typographic safety margin.
+                    # Text widths measured from embedded/subset fonts can be slightly
+                    # smaller than the width used by MuPDF's final glyph shaping; a
+                    # tight textbox then clips the right side of otherwise valid text.
+                    width_with_margin = required_width * 1.22 + font_size * 0.65
+                    available.x1 = max(available.x1, min(page.cropbox.x1, available.x0 + max(source_rect.width, font_size * 2.5, width_with_margin)))
+                    # Keep enough vertical room for ascenders/descenders and font metrics.
+                    available.y1 = max(available.y1, min(page.cropbox.y1, available.y0 + max(destination.height, required_height + font_size * 0.35)))
                     align_value = {"left": 0, "center": 1, "right": 2}.get(str(edit.get("align", "left")).lower(), 0)
                     inserted = -1
                     chosen_size = font_size
