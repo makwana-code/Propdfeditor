@@ -2298,13 +2298,13 @@ export default function App() {
                 for(let y=scanY0;y<=scanY1;y++){
                   let count=0;for(let x=scanX0;x<=scanX1;x++)if(pixelIsInk(x,y))count++;
                   const run=longestRun(scanX0,scanX1,x=>pixelIsInk(x,y));
-                  if(count>=Math.max(3,scanWidth*.28)&&run>=Math.max(5,scanWidth*.22))horizontalRows.push(y);
+                  if(count>=Math.max(6,scanWidth*.68)&&run>=Math.max(10,scanWidth*.68))horizontalRows.push(y);
                 }
                 const verticalCols:number[]=[];
                 for(let x=scanX0;x<=scanX1;x++){
                   let count=0;for(let y=scanY0;y<=scanY1;y++)if(pixelIsInk(x,y))count++;
                   const run=longestRun(scanY0,scanY1,y=>pixelIsInk(x,y));
-                  if(count>=Math.max(3,scanHeight*.28)&&run>=Math.max(5,scanHeight*.22))verticalCols.push(x);
+                  if(count>=Math.max(6,scanHeight*.68)&&run>=Math.max(10,scanHeight*.68))verticalCols.push(x);
                 }
                 const makeColor=(samples:Array<[number,number]>)=>{
                   let rr=0,gg=0,bb=0,n=0;for(const [x,y] of samples){if(!pixelIsInk(x,y))continue;const p=(y*image.width+x)*4;rr+=image.data[p];gg+=image.data[p+1];bb+=image.data[p+2];n++;}
