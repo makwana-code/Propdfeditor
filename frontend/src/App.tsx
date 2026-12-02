@@ -2995,19 +2995,22 @@ export default function App() {
     }
   }
 
-  async function swapPageOrder(firstPage: number, secondPage: number) {
-    if (!document || busy || firstPage < 1 || secondPage < 1 || firstPage > document.pages || secondPage > document.pages || firstPage === secondPage) return;
+  async function movePageToPosition(sourcePage: number, destinationPage: number) {
+    if (!document || busy || sourcePage < 1 || destinationPage < 1 || sourcePage > document.pages || destinationPage > document.pages || sourcePage === destinationPage) return;
     setBusy(true);
     try {
       const source = await PDFDocument.load(document.bytes.slice(0));
       const order = source.getPageIndices();
-      [order[firstPage - 1], order[secondPage - 1]] = [order[secondPage - 1], order[firstPage - 1]];
+      const [movedPage] = order.splice(sourcePage - 1, 1);
+      order.splice(destinationPage - 1, 0, movedPage);
       const reordered = await PDFDocument.create();
       const copied = await reordered.copyPages(source, order);
       copied.forEach(item => reordered.addPage(item));
       const bytes = await reordered.save({ useObjectStreams: false });
       const file = new File([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], document.file.name, {type:'application/pdf'});
-      const remap = (n:number) => n===firstPage?secondPage:n===secondPage?firstPage:n;
+      const pageMap = new Map<number,number>();
+      order.forEach((originalIndex,newIndex)=>pageMap.set(originalIndex+1,newIndex+1));
+      const remap = (n:number) => pageMap.get(n) ?? n;
       setAnnotations(old=>old.map(item=>({...item,page:remap(item.page)})));
       setComments(old=>old.map(item=>({...item,page:remap(item.page)})));
       setStrokes(old=>old.map(item=>({...item,page:remap(item.page)})));
@@ -3018,10 +3021,16 @@ export default function App() {
       setOcrWords(old=>Object.fromEntries(Object.entries(old).map(([k,v])=>[String(remap(Number(k))),v])));
       const buffer=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength) as ArrayBuffer;
       setDocument({file,bytes:buffer,pages:reordered.getPageCount()});
-      setPage(secondPage); setPageContextMenu(null);
-      setStatus('Pages '+firstPage+' and '+secondPage+' swapped. Existing edits and annotations were preserved.');
-    } catch(error) { setStatus(error instanceof Error?error.message:'Could not swap pages.'); }
+      setPage(destinationPage); setPageNumberInput(String(destinationPage)); setPageContextMenu(null);
+      setStatus('Page '+sourcePage+' moved to position '+destinationPage+'. Existing edits and annotations were preserved.');
+    } catch(error) { setStatus(error instanceof Error?error.message:'Could not move page.'); }
     finally { setBusy(false); }
+  }
+
+  async function movePageAfter(sourcePage: number, afterPage: number) {
+    if (!document || sourcePage === afterPage || afterPage < 1 || afterPage > document.pages) return;
+    const destinationPage = sourcePage < afterPage ? afterPage : afterPage + 1;
+    await movePageToPosition(sourcePage, Math.min(document.pages, destinationPage));
   }
 
   return <main className="app-shell pdf-studio">
@@ -3084,10 +3093,11 @@ export default function App() {
       </aside>
 
       <aside className="studio-thumbnails" aria-label="PDF navigation panel"><div className="panel-heading-control"><b>Navigation</b><button className="panel-inline-toggle" type="button" title="Hide left panel" aria-label="Hide left panel" onClick={()=>setShowLeftPanel(false)}>◧</button></div>
-        {activePanel==='pages' && (document ? <div className="page-mini-list">{Array.from({length:document.pages},(_,index)=><div key={index+1} className="page-mini-wrap" draggable={!busy} onDragStart={event=>{pageDragRef.current=index+1;event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',String(index+1));}} onDragOver={event=>{event.preventDefault();event.dataTransfer.dropEffect='move';}} onDrop={event=>{event.preventDefault();const from=pageDragRef.current||Number(event.dataTransfer.getData('text/plain'));pageDragRef.current=null;if(from>0&&from!==index+1)void swapPageOrder(from,index+1);}} onDragEnd={()=>{pageDragRef.current=null;}} title="Drag this page to a new position"><button className={page===index+1?'page-mini active':'page-mini'} onContextMenu={event=>{event.preventDefault();setPageContextMenu({x:event.clientX,y:event.clientY,page:index+1});}} onClick={()=>navigateToPage(index+1)}><span className="page-mini-preview"><canvas aria-label={'Preview of PDF page '+(index+1)} ref={node=>{if(node)thumbnailCanvasRefs.current.set(index+1,node);else thumbnailCanvasRefs.current.delete(index+1);}}/></span><b>{index+1}</b></button><div className="page-order-controls"><button type="button" title="Move page up" aria-label={'Move page '+(index+1)+' up'} disabled={busy||index===0} onClick={()=>void swapPageOrder(index+1,index)}>↑</button><button type="button" title="Move page down" aria-label={'Move page '+(index+1)+' down'} disabled={busy||index===document.pages-1} onClick={()=>void swapPageOrder(index+1,index+2)}>↓</button></div></div>)}<small>{document.pages} page(s) · Right-click a page to swap with another page, or drag to reorder</small></div> : <div className="thumbnail-empty">Page<br/>thumbnails</div>)}
+        {activePanel==='pages' && (document ? <div className="page-mini-list">{Array.from({length:document.pages},(_,index)=><div key={index+1} className="page-mini-wrap" draggable={!busy} onDragStart={event=>{pageDragRef.current=index+1;event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',String(index+1));}} onDragOver={event=>{event.preventDefault();event.dataTransfer.dropEffect='move';}} onDrop={event=>{event.preventDefault();const from=pageDragRef.current||Number(event.dataTransfer.getData('text/plain'));pageDragRef.current=null;if(from>0&&from!==index+1)void movePageToPosition(from,index+1);}} onDragEnd={()=>{pageDragRef.current=null;}} title="Drag this page to a new position"><button className={page===index+1?'page-mini active':'page-mini'} onContextMenu={event=>{event.preventDefault();setPageContextMenu({x:event.clientX,y:event.clientY,page:index+1});}} onClick={()=>navigateToPage(index+1)}><span className="page-mini-preview"><canvas aria-label={'Preview of PDF page '+(index+1)} ref={node=>{if(node)thumbnailCanvasRefs.current.set(index+1,node);else thumbnailCanvasRefs.current.delete(index+1);}}/></span><b>{index+1}</b></button><div className="page-order-controls"><button type="button" title="Move page up" aria-label={'Move page '+(index+1)+' up'} disabled={busy||index===0} onClick={()=>void movePageToPosition(index+1,index)}>↑</button><button type="button" title="Move page down" aria-label={'Move page '+(index+1)+' down'} disabled={busy||index===document.pages-1} onClick={()=>void movePageToPosition(index+1,index+2)}>↓</button></div></div>)}<small>{document.pages} page(s) · Drag a page onto another thumbnail to move it; right-click for exact page positioning</small></div> : <div className="thumbnail-empty">Page<br/>thumbnails</div>)}
         {pageContextMenu && <div style={{position:'fixed',left:Math.min(pageContextMenu.x,window.innerWidth-220),top:Math.min(pageContextMenu.y,window.innerHeight-150),zIndex:1000,background:'#fff',border:'1px solid #cbd5e1',boxShadow:'0 8px 24px rgba(15,23,42,.18)',borderRadius:8,padding:10,width:205}} onContextMenu={e=>e.preventDefault()}>
           <b style={{display:'block',fontSize:12,marginBottom:8}}>Page {pageContextMenu.page}</b>
-          <button type="button" style={{width:'100%',padding:7,marginBottom:6}} onClick={()=>{const from=pageContextMenu.page;setPageContextMenu(null);const raw=window.prompt('Swap page '+from+' with which page number?',''+Math.min(document?.pages||1,from+1));if(raw===null)return;const to=Number(raw);if(!Number.isInteger(to)||to<1||to>(document?.pages||0)){setStatus('Enter a valid page number.');return;}void swapPageOrder(from,to);}}>⇄ Swap with page number…</button>
+          <button type="button" style={{width:'100%',padding:7,marginBottom:6}} onClick={()=>{const from=pageContextMenu.page;setPageContextMenu(null);const raw=window.prompt('Move page '+from+' to which position? Enter the final page number (1-'+(document?.pages||1)+').',''+Math.min(document?.pages||1,from+1));if(raw===null)return;const to=Number(raw);if(!Number.isInteger(to)||to<1||to>(document?.pages||0)){setStatus('Enter a valid destination page number.');return;}void movePageToPosition(from,to);}}>↕ Move to page number…</button>
+           <button type="button" style={{width:'100%',padding:7,marginBottom:6}} onClick={()=>{const from=pageContextMenu.page;setPageContextMenu(null);const raw=window.prompt('Move page '+from+' directly after which page number?',''+Math.min(document?.pages||1,from+1));if(raw===null)return;const after=Number(raw);if(!Number.isInteger(after)||after<1||after>(document?.pages||0)){setStatus('Enter a valid page number.');return;}if(from===after){setStatus('Choose a different page number.');return;}void movePageAfter(from,after);}}>＋ Insert after page number…</button>
           <button type="button" style={{width:'100%',padding:7}} onClick={()=>{const target=pageContextMenu.page;setPageContextMenu(null);navigateToPage(target);}}>Go to this page</button>
           <button type="button" style={{width:'100%',padding:7,marginTop:6}} disabled={busy||!document||document.pages<=1} onClick={()=>{const target=pageContextMenu.page;setPageContextMenu(null);void deleteCurrentPage(target);}}>Delete this page</button>
           <button type="button" style={{width:'100%',padding:7,marginTop:6}} onClick={()=>setPageContextMenu(null)}>Cancel</button>
