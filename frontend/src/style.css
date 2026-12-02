@@ -296,9 +296,16 @@
   pointer-events:none!important;
   box-sizing:border-box!important;
 }
-.pdf-page-stage .pdf-annotation.source-text-edit,
-.continuous-page-stage .pdf-annotation.source-text-edit{
+/* Every text annotation (including brand-new Insert Text boxes) must
+   render above deletion masks and whiteout overlays. The old rule only raised
+   source-text-edit annotations, leaving newly inserted text underneath masks. */
+.pdf-page-stage .pdf-annotation:not(.pdf-whiteout),
+.continuous-page-stage .pdf-annotation:not(.pdf-whiteout){
   z-index:31!important;
+}
+.pdf-page-stage .pdf-annotation.pdf-whiteout,
+.continuous-page-stage .pdf-annotation.pdf-whiteout{
+  z-index:20!important;
 }
 .pdf-page-stage .pdf-annotation.source-text-edit.covered-original,
 .continuous-page-stage .pdf-annotation.source-text-edit.covered-original{
