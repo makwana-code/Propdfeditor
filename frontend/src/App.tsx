@@ -2401,7 +2401,6 @@ export default function App() {
           embeddedFonts.set(fontKey, embedded);
         }
         const topLeft = pdfPointFromNormalized(viewport, annotation.x, annotation.y);
-        const x = topLeft[0];
         const boxTopRight = pdfPointFromNormalized(viewport, annotation.x + annotation.w, annotation.y);
         const boxWidth = Math.max(1, Math.hypot(boxTopRight[0] - topLeft[0], boxTopRight[1] - topLeft[1]));
         const pageTextRotation = degrees(((viewport.rotation % 360) + 360) % 360);
@@ -2426,9 +2425,11 @@ export default function App() {
             // Coordinates are normalized top-down from the original PDF.js
             // render; pdf-lib uses bottom-up page coordinates.
             for (const line of restoredLinesByAnnotation.get(annotation.id) || []) {
+              const start = pdfPointFromNormalized(viewport, line.x0, line.y0);
+              const end = pdfPointFromNormalized(viewport, line.x1, line.y1);
               target.drawLine({
-                start:{x:line.x0*width,y:height-line.y0*height},
-                end:{x:line.x1*width,y:height-line.y1*height},
+                start:{x:start[0],y:start[1]},
+                end:{x:end[0],y:end[1]},
                 thickness:line.thickness,
                 color:line.color
               });
@@ -2440,11 +2441,9 @@ export default function App() {
         }
         let size = annotation.size;
         const color = rgb(parseInt(annotation.color.slice(1,3),16)/255, parseInt(annotation.color.slice(3,5),16)/255, parseInt(annotation.color.slice(5,7),16)/255);
-        const boxHeight = Math.max(1, annotation.h * viewport.height);
         // The editor textarea and committed text layer use a zero-padding
         // border-box. Export must use the exact same left/top anchor and full
         // box width; an export-only inset shifts table-cell text horizontally.
-        const inset = 0;
         const maxWidth = boxWidth;
         const wrapped: string[] = [];
         const hasExplicitLineBreak = annotation.text.includes('\n');
