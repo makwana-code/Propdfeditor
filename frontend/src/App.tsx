@@ -2248,6 +2248,40 @@ export default function App() {
       const pdf = await PDFDocument.load(sourceBytes);
       pdf.registerFontkit(fontkit);
       const embeddedFonts = new Map<string, Awaited<ReturnType<typeof pdf.embedFont>>>();
+      // Use PDF.js's exact page viewport as the coordinate authority for export.
+      // Editor annotations are stored as normalized coordinates in the visible
+      // (CropBox + page rotation) viewport, whereas pdf-lib draws in PDF user space.
+      // Converting through the inverse viewport transform prevents shifts caused by
+      // non-zero CropBox origins, differing MediaBox/CropBox sizes, and page rotation.
+      const exportPdfJs = await (async () => {
+        const task = pdfjs.getDocument({ data: new Uint8Array(sourceBytes.slice(0)) });
+        return await task.promise;
+      })();
+      const exportViewports = new Map<number, any>();
+      const getExportViewport = async (pageNumber: number) => {
+        let viewport = exportViewports.get(pageNumber);
+        if (!viewport) {
+          const sourcePage = await exportPdfJs.getPage(pageNumber);
+          viewport = sourcePage.getViewport({ scale: 1 });
+          exportViewports.set(pageNumber, viewport);
+        }
+        return viewport;
+      };
+      const pdfPointFromNormalized = (viewport: any, x: number, y: number): [number, number] => {
+        const point = viewport.convertToPdfPoint(x * viewport.width, y * viewport.height);
+        return [point[0], point[1]];
+      };
+      const pdfRectFromNormalized = (viewport: any, x: number, y: number, w: number, h: number) => {
+        const points = [
+          pdfPointFromNormalized(viewport, x, y),
+          pdfPointFromNormalized(viewport, x + w, y),
+          pdfPointFromNormalized(viewport, x, y + h),
+          pdfPointFromNormalized(viewport, x + w, y + h)
+        ];
+        const xs = points.map(point => point[0]);
+        const ys = points.map(point => point[1]);
+        return { x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) };
+      };
       // When the browser fallback deletes original PDF text, a white mask can
       // also cover table rules underneath the glyphs. Detect straight rules
       // from the original PDF render and redraw only the rule portions inside
@@ -2338,8 +2372,10 @@ export default function App() {
       const exportAnnotations = [...annotations].sort((a, b) => exportLayer(a) - exportLayer(b));
       for (const annotation of exportAnnotations) {
         if (annotation.kind === 'whiteout') {
-          const target = pdf.getPage(annotation.page - 1); const { width, height } = target.getSize();
-          target.drawRectangle({x:annotation.x*width,y:height-(annotation.y+annotation.h)*height,width:annotation.w*width,height:annotation.h*height,color:rgb(1,1,1),borderWidth:0});
+          const target = pdf.getPage(annotation.page - 1);
+          const viewport = await getExportViewport(annotation.page);
+          const rect = pdfRectFromNormalized(viewport, annotation.x, annotation.y, annotation.w, annotation.h);
+          target.drawRectangle({ ...rect, color: rgb(1,1,1), borderWidth: 0 });
           continue;
         }
         // A source-text annotation that was only clicked/selected must not be
@@ -2350,7 +2386,7 @@ export default function App() {
         // Otherwise the client-side mask and replacement below handle this edit.
         if (annotation.coverOriginal && !annotation.ocrRebuilt && nativeEditsApplied) continue;
         const target = pdf.getPage(annotation.page - 1);
-        const { width, height } = target.getSize();
+        const viewport = await getExportViewport(annotation.page);
         const fontKey = annotation.font + ':' + (annotation.bold ? 'b' : '') + (annotation.italic ? 'i' : '');
         let embedded = embeddedFonts.get(fontKey);
         if (!embedded) {
@@ -2364,8 +2400,11 @@ export default function App() {
             : await pdf.embedFont(fontStyleFor(annotation));
           embeddedFonts.set(fontKey, embedded);
         }
-        const x = annotation.x * width;
-        const top = annotation.y * height;
+        const topLeft = pdfPointFromNormalized(viewport, annotation.x, annotation.y);
+        const x = topLeft[0];
+        const boxTopRight = pdfPointFromNormalized(viewport, annotation.x + annotation.w, annotation.y);
+        const boxWidth = Math.max(1, Math.hypot(boxTopRight[0] - topLeft[0], boxTopRight[1] - topLeft[1]));
+        const pageTextRotation = degrees(((viewport.rotation % 360) + 360) % 360);
         if (annotation.coverOriginal) {
           const mask = annotation.maskColor || '#ffffff';
           const maskRgb = rgb(parseInt(mask.slice(1,3),16)/255, parseInt(mask.slice(3,5),16)/255, parseInt(mask.slice(5,7),16)/255);
@@ -2376,11 +2415,12 @@ export default function App() {
             const rects = annotation.sourceRects?.length ? annotation.sourceRects : [annotation.sourceRect];
             const pad = 0.35;
             for (const r of rects) {
-              const left = r.x0 * width + pad;
-              const right = r.x1 * width - pad;
-              const bottom = height - r.y1 * height + pad;
-              const topEdge = height - r.y0 * height - pad;
-              target.drawRectangle({x:left,y:bottom,width:Math.max(0,right-left),height:Math.max(0,topEdge-bottom),color:maskRgb,borderWidth:0});
+              const rect = pdfRectFromNormalized(viewport, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+              target.drawRectangle({
+                x: rect.x + pad, y: rect.y + pad,
+                width: Math.max(0, rect.width - pad * 2), height: Math.max(0, rect.height - pad * 2),
+                color: maskRgb, borderWidth: 0
+              });
             }
             // Restore original table rules that were hidden by the text mask.
             // Coordinates are normalized top-down from the original PDF.js
@@ -2394,13 +2434,13 @@ export default function App() {
               });
             }
           } else {
-            target.drawRectangle({x:x-0.35,y:height-top-annotation.h*height-0.35,width:annotation.w*width+0.7,height:annotation.h*height+0.7,color:maskRgb,borderWidth:0});
+            const rect = pdfRectFromNormalized(viewport, annotation.x, annotation.y, annotation.w, annotation.h);
+            target.drawRectangle({x:rect.x-0.35,y:rect.y-0.35,width:rect.width+0.7,height:rect.height+0.7,color:maskRgb,borderWidth:0});
           }
         }
         let size = annotation.size;
         const color = rgb(parseInt(annotation.color.slice(1,3),16)/255, parseInt(annotation.color.slice(3,5),16)/255, parseInt(annotation.color.slice(5,7),16)/255);
-        const boxWidth = Math.max(1, annotation.w * width);
-        const boxHeight = Math.max(1, annotation.h * height);
+        const boxHeight = Math.max(1, annotation.h * viewport.height);
         // The editor textarea and committed text layer use a zero-padding
         // border-box. Export must use the exact same left/top anchor and full
         // box width; an export-only inset shifts table-cell text horizontally.
@@ -2449,10 +2489,16 @@ export default function App() {
           if (!line) return;
           const lineWidth = embedded.widthOfTextAtSize(line, size);
           const align = annotation.align || 'left';
-          const alignedX = align === 'center' ? x + inset + Math.max(0,(maxWidth-lineWidth)/2) : align === 'right' ? x + inset + Math.max(0,maxWidth-lineWidth) : x + inset;
-          const lineY = height - top - size - index * lineHeight;
-          target.drawText(line, { x: alignedX, y: lineY, size, font: embedded, color });
-          if (annotation.underline) target.drawLine({ start:{x:alignedX,y:lineY-1.5}, end:{x:alignedX+lineWidth,y:lineY-1.5}, thickness:0.6, color });
+          const displayOffset = align === 'center' ? Math.max(0,(maxWidth-lineWidth)/2) : align === 'right' ? Math.max(0,maxWidth-lineWidth) : 0;
+          // Convert the baseline anchor for each line independently. This keeps
+          // multi-line text aligned to the same visible top-left position at every zoom.
+          const baseline = pdfPointFromNormalized(viewport, annotation.x + displayOffset / viewport.width, annotation.y + (size + index * lineHeight) / viewport.height);
+          target.drawText(line, { x: baseline[0], y: baseline[1], size, font: embedded, color, rotate: pageTextRotation });
+          if (annotation.underline) {
+            const underlineStart = pdfPointFromNormalized(viewport, annotation.x + displayOffset / viewport.width, annotation.y + (size + index * lineHeight + 1.5) / viewport.height);
+            const underlineEnd = pdfPointFromNormalized(viewport, annotation.x + (displayOffset + lineWidth) / viewport.width, annotation.y + (size + index * lineHeight + 1.5) / viewport.height);
+            target.drawLine({ start:{x:underlineStart[0],y:underlineStart[1]}, end:{x:underlineEnd[0],y:underlineEnd[1]}, thickness:0.6, color });
+          }
         });
       }
       // Export comments as native PDF FreeText annotations so Adobe Acrobat
