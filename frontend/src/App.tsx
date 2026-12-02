@@ -2761,7 +2761,7 @@ export default function App() {
       if (!tokens.length) { setStatus('Enter at least one page number or range.'); return; }
       const requested = new Set<number>();
       for (const token of tokens) {
-        const match = token.match(/^(\\d+)(?:\\s*[-–]\\s*(\\d+))?$/);
+        const match = token.match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/);
         if (!match) { setStatus('Invalid page entry: "' + token + '". Use numbers and ranges such as 1-5, 3, 7.'); return; }
         const start = Number(match[1]);
         const end = match[2] === undefined ? start : Number(match[2]);
@@ -2905,7 +2905,7 @@ export default function App() {
         setStatus('Merged PDF ' + (index + 1) + ' of ' + sources.length + ' (' + totalPages + ' pages so far)…');
       }
       const bytes = await merged.save({ useObjectStreams: false });
-      const mergedFile = new File([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], 'merged-' + document.file.name.replace(/\\.pdf$/i,'') + '.pdf', {type:'application/pdf'});
+      const mergedFile = new File([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], 'merged-' + document.file.name.replace(/\.pdf$/i,'') + '.pdf', {type:'application/pdf'});
       setMergeFiles([]);
       await openPdf(mergedFile);
       setStatus('Successfully merged ' + sources.length + ' PDFs into ' + totalPages + ' pages. Arrange pages in the Pages panel, then edit and save.');
