@@ -654,7 +654,7 @@ export default function App() {
       const [left,top,right,bottom] = values.map(value=>value/100);
       const sx=Math.round(image.naturalWidth*left), sy=Math.round(image.naturalHeight*top);
       const sw=Math.max(1,Math.round(image.naturalWidth*(1-left-right))), sh=Math.max(1,Math.round(image.naturalHeight*(1-top-bottom)));
-      const canvas=document.createElement('canvas');
+      const canvas=window.document.createElement('canvas');
       canvas.width=sw; canvas.height=sh;
       const context=canvas.getContext('2d');
       if(!context) throw new Error('Image crop is not supported in this browser.');
