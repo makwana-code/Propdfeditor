@@ -2875,7 +2875,7 @@ export default function App() {
     if (!mergeFiles.length) { setStatus('Add at least one PDF to merge with the currently open document.'); return; }
     if (mergeFiles.length > 19) { setStatus('You can merge up to 20 PDFs total, including the currently open PDF.'); return; }
     setBusy(true);
-    setStatus('Merging up to 20 PDFs…');
+    setStatus('Preparing PDF merge…');
     try {
       const merged = await PDFDocument.create();
       const sources: Array<{name:string; read:() => Promise<ArrayBuffer>}> = [
@@ -2883,35 +2883,116 @@ export default function App() {
         ...mergeFiles.map(file => ({ name: file.name, read: () => file.arrayBuffer() }))
       ];
       let totalPages = 0;
+      let rasterizedFiles = 0;
+
+      // Keep native/vector pages when pdf-lib can copy them. If a PDF has
+      // unsupported object structures, recover its visible pages with PDF.js.
+      const appendRenderedPdf = async (fileName: string, fileBytes: ArrayBuffer) => {
+        const loadingTask = pdfjs.getDocument({
+          data: new Uint8Array(fileBytes.slice(0)),
+          useSystemFonts: true,
+          isEvalSupported: false
+        });
+        let renderedPdf: any = null;
+        try {
+          renderedPdf = await loadingTask.promise;
+          if (!renderedPdf.numPages) throw new Error('The PDF has no pages.');
+          for (let pageNumber = 1; pageNumber <= renderedPdf.numPages; pageNumber++) {
+            setStatus('Recovering "' + fileName + '" – rendering page ' + pageNumber + ' of ' + renderedPdf.numPages + '…');
+            const pdfPage = await renderedPdf.getPage(pageNumber);
+            const scale = 1.75;
+            const viewport = pdfPage.getViewport({ scale });
+            const canvas = window.document.createElement('canvas');
+            canvas.width = Math.max(1, Math.ceil(viewport.width));
+            canvas.height = Math.max(1, Math.ceil(viewport.height));
+            const context = canvas.getContext('2d', { alpha: false });
+            if (!context) throw new Error('Could not create a rendering surface.');
+            context.fillStyle = '#ffffff';
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            await pdfPage.render({ canvasContext: context, viewport }).promise;
+            const imageBytes = await new Promise<Uint8Array>((resolve, reject) => {
+              canvas.toBlob(async blob => {
+                if (!blob) { reject(new Error('Could not encode a rendered page.')); return; }
+                try { resolve(new Uint8Array(await blob.arrayBuffer())); }
+                catch (error) { reject(error); }
+              }, 'image/png');
+            });
+            const embeddedImage = await merged.embedPng(imageBytes);
+            const outputPage = merged.addPage([viewport.width / scale, viewport.height / scale]);
+            outputPage.drawImage(embeddedImage, {
+              x: 0, y: 0,
+              width: viewport.width / scale,
+              height: viewport.height / scale
+            });
+            canvas.width = 1;
+            canvas.height = 1;
+            pdfPage.cleanup();
+            totalPages++;
+          }
+        } finally {
+          if (renderedPdf) await renderedPdf.destroy();
+          else await loadingTask.destroy();
+        }
+      };
+
       for (let index = 0; index < sources.length; index++) {
         const file = sources[index];
-        // Read and release one source at a time to reduce peak memory usage when
-        // users merge 15–20 large PDFs in a browser tab.
+        setStatus('Reading PDF ' + (index + 1) + ' of ' + sources.length + ': ' + file.name);
         const fileBytes = await file.read();
-        if (fileBytes.byteLength < 5 || new TextDecoder().decode(fileBytes.slice(0,5)) !== '%PDF-') {
-          throw new Error(file.name + ' is not a valid PDF or is damaged.');
+        if (fileBytes.byteLength < 5 || new TextDecoder().decode(fileBytes.slice(0, 5)) !== '%PDF-') {
+          throw new Error('"' + file.name + '" is not a valid PDF file.');
         }
-        let source;
+
+        let copiedNatively = false;
+        let nativeError: unknown = null;
         try {
-          source = await PDFDocument.load(fileBytes, { ignoreEncryption: true, updateMetadata: false });
-        } catch {
-          throw new Error('Could not read "' + file.name + '". It may be password-protected, damaged, or use unsupported PDF features.');
+          const sourcePdf = await PDFDocument.load(fileBytes.slice(0), {
+            ignoreEncryption: false,
+            updateMetadata: false
+          });
+          const indices = sourcePdf.getPageIndices();
+          if (!indices.length) throw new Error('The PDF contains no pages.');
+          const copied = await merged.copyPages(sourcePdf, indices);
+          copied.forEach(pageCopy => merged.addPage(pageCopy));
+          totalPages += copied.length;
+          copiedNatively = true;
+        } catch (error) {
+          nativeError = error;
         }
-        const indices = source.getPageIndices();
-        if (!indices.length) throw new Error(file.name + ' contains no pages.');
-        const copied = await merged.copyPages(source, indices);
-        copied.forEach(pageCopy => merged.addPage(pageCopy));
-        totalPages += copied.length;
-        setStatus('Merged PDF ' + (index + 1) + ' of ' + sources.length + ' (' + totalPages + ' pages so far)…');
+
+        if (!copiedNatively) {
+          try {
+            await appendRenderedPdf(file.name, fileBytes);
+            rasterizedFiles++;
+          } catch (renderError) {
+            const detail = renderError instanceof Error ? renderError.message : String(renderError);
+            const nativeDetail = nativeError instanceof Error ? nativeError.message : String(nativeError || 'unsupported PDF structure');
+            throw new Error('Could not merge "' + file.name + '". PDF copy failed (' + nativeDetail + ') and browser recovery failed (' + detail + '). If this PDF is password-protected, unlock it first.');
+          }
+        }
+        setStatus('Processed PDF ' + (index + 1) + ' of ' + sources.length + ' (' + totalPages + ' pages total)…');
       }
+
+      if (!totalPages) throw new Error('No pages were added. Please check the selected PDFs.');
+      setStatus('Creating merged PDF…');
       const bytes = await merged.save({ useObjectStreams: false });
-      const mergedFile = new File([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], 'merged-' + document.file.name.replace(/\.pdf$/i,'') + '.pdf', {type:'application/pdf'});
+      const mergedFile = new File(
+        [bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer],
+        'merged-' + document.file.name.replace(/\.pdf$/i, '') + '.pdf',
+        { type: 'application/pdf' }
+      );
       setMergeFiles([]);
       await openPdf(mergedFile);
-      setStatus('Successfully merged ' + sources.length + ' PDFs into ' + totalPages + ' pages. Arrange pages in the Pages panel, then edit and save.');
+      setStatus(
+        'Successfully merged ' + sources.length + ' PDFs into ' + totalPages + ' pages.' +
+        (rasterizedFiles ? ' ' + rasterizedFiles + ' PDF(s) required visual recovery; their pages are image-based.' : '') +
+        ' Arrange pages in the Pages panel, then edit and save.'
+      );
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Merge failed. Please check the selected PDFs.');
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function swapPageOrder(firstPage: number, secondPage: number) {
