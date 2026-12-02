@@ -441,7 +441,7 @@ export default function App() {
   const lastSnapshotRef = useRef<EditorSnapshot | null>(null);
   const applyingHistoryRef = useRef(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [cropEditor, setCropEditor] = useState<{id:string;imageData:string;left:number;top:number;right:number;bottom:number}|null>(null);
+  const [cropEditor, setCropEditor] = useState<{id:string;imageData:string;imageWidth:number;imageHeight:number;left:number;top:number;right:number;bottom:number}|null>(null);
   const [cropDragCorner, setCropDragCorner] = useState<'tl'|'tr'|'bl'|'br'|null>(null);
   const [historyItems, setHistoryItems] = useState<EditorHistoryItem[]>([]);
   const copiedAnnotationRef = useRef<TextAnnotation | null>(null);
@@ -634,15 +634,25 @@ export default function App() {
     setStatus('Restored '+item.label+'.');
   }
 
-  function openImageCrop(annotation: TextAnnotation) {
+  async function openImageCrop(annotation: TextAnnotation) {
     if (annotation.kind !== 'image' || !annotation.imageData) return;
-    setCropEditor({id:annotation.id,imageData:annotation.imageData,left:.08,top:.08,right:.92,bottom:.92});
-    setCropDragCorner(null);
+    try {
+      const image = await new Promise<HTMLImageElement>((resolve,reject) => {
+        const element = new Image();
+        element.onload = () => resolve(element);
+        element.onerror = () => reject(new Error('Could not load image preview.'));
+        element.src = annotation.imageData!;
+      });
+      setCropEditor({id:annotation.id,imageData:annotation.imageData,imageWidth:image.naturalWidth,imageHeight:image.naturalHeight,left:0,top:0,right:1,bottom:1});
+      setCropDragCorner(null);
+    } catch(error) {
+      setStatus(error instanceof Error?error.message:'Could not open image crop.');
+    }
   }
 
-  function moveCropCorner(event: ReactPointerEvent<HTMLButtonElement>, corner: 'tl'|'tr'|'bl'|'br') {
+  function moveCropCorner(event: ReactPointerEvent<HTMLElement>, corner: 'tl'|'tr'|'bl'|'br') {
     if (!cropEditor) return;
-    const bounds = event.currentTarget.parentElement?.getBoundingClientRect();
+    const bounds = event.currentTarget.getBoundingClientRect();
     if (!bounds || !bounds.width || !bounds.height) return;
     const x = Math.max(0,Math.min(1,(event.clientX-bounds.left)/bounds.width));
     const y = Math.max(0,Math.min(1,(event.clientY-bounds.top)/bounds.height));
@@ -3300,12 +3310,17 @@ export default function App() {
           <div><h2 style={{margin:'0 0 4px',fontSize:18,color:'#17243b'}}>Crop Image</h2><p style={{margin:0,fontSize:12,color:'#64748b'}}>Drag any of the 4 blue corner handles to set the crop area.</p></div>
           <button type="button" onClick={()=>{setCropEditor(null);setCropDragCorner(null);}} style={{border:'1px solid #cbd5e1',background:'#fff',borderRadius:6,padding:'7px 12px',cursor:'pointer'}}>✕ Close</button>
         </div>
-        <div style={{position:'relative',width:'100%',margin:'14px auto',lineHeight:0,userSelect:'none',touchAction:'none'}}>
-          <img src={cropEditor.imageData} alt="Image crop preview" draggable={false} style={{display:'block',width:'100%',height:'auto',maxHeight:'65vh',objectFit:'contain',userSelect:'none',pointerEvents:'none'}} />
-          <div style={{position:'absolute',inset:0,border:'2px solid #2563eb',boxSizing:'border-box',clipPath:'inset(0)',pointerEvents:'none'}}>
+        <div
+          onPointerMove={event=>{if(cropDragCorner)moveCropCorner(event,cropDragCorner);}}
+          onPointerUp={()=>setCropDragCorner(null)}
+          onPointerCancel={()=>setCropDragCorner(null)}
+          style={{position:'relative',width:'min(100%, '+(65*cropEditor.imageWidth/cropEditor.imageHeight)+'vh)',aspectRatio:cropEditor.imageWidth+'/'+cropEditor.imageHeight,maxHeight:'65vh',margin:'14px auto',lineHeight:0,userSelect:'none',touchAction:'none',background:'#e2e8f0',overflow:'visible'}}
+        >
+          <img src={cropEditor.imageData} alt="Image crop preview" draggable={false} style={{display:'block',width:'100%',height:'100%',objectFit:'fill',userSelect:'none',pointerEvents:'none'}} />
+          <div style={{position:'absolute',inset:0;border:'2px solid #2563eb',boxSizing:'border-box',pointerEvents:'none'}}>
             <div style={{position:'absolute',left:cropEditor.left*100+'%',top:cropEditor.top*100+'%',width:(cropEditor.right-cropEditor.left)*100+'%',height:(cropEditor.bottom-cropEditor.top)*100+'%',border:'2px dashed #fff',boxShadow:'0 0 0 9999px rgba(0,0,0,.48)',boxSizing:'border-box'}}/>
           </div>
-          {(['tl','tr','bl','br'] as const).map(corner => <button key={corner} type="button" aria-label={'Move '+corner+' crop corner'} onPointerDown={event=>{event.preventDefault();event.stopPropagation();setCropDragCorner(corner);event.currentTarget.setPointerCapture(event.pointerId);}} onPointerMove={event=>{if(cropDragCorner===corner)moveCropCorner(event,corner);}} onPointerUp={()=>setCropDragCorner(null)} onPointerCancel={()=>setCropDragCorner(null)} style={{position:'absolute',left:(corner.endsWith('l')?cropEditor.left:cropEditor.right)*100+'%',top:(corner.startsWith('t')?cropEditor.top:cropEditor.bottom)*100+'%',transform:'translate(-50%,-50%)',width:22,height:22,border:'3px solid #fff',borderRadius:'50%',background:'#2563eb',boxShadow:'0 1px 6px rgba(0,0,0,.55)',padding:0,cursor:'grab',touchAction:'none',zIndex:3}}/> )}
+          {(['tl','tr','bl','br'] as const).map(corner => <button key={corner} type="button" aria-label={'Move '+corner+' crop corner'} onPointerDown={event=>{event.preventDefault();event.stopPropagation();setCropDragCorner(corner);event.currentTarget.setPointerCapture(event.pointerId);}} onPointerUp={()=>setCropDragCorner(null)} onPointerCancel={()=>setCropDragCorner(null)} style={{position:'absolute',left:(corner.endsWith('l')?cropEditor.left:cropEditor.right)*100+'%',top:(corner.startsWith('t')?cropEditor.top:cropEditor.bottom)*100+'%',transform:'translate(-50%,-50%)',width:28,height:28,border:'3px solid #fff',borderRadius:'50%',background:'#2563eb',boxShadow:'0 1px 6px rgba(0,0,0,.55)',padding:0,cursor:'grab',touchAction:'none',zIndex:3}}/> )}
         </div>
         <div style={{display:'flex',justifyContent:'flex-end',gap:8,marginTop:12}}>
           <button type="button" onClick={()=>{setCropEditor(null);setCropDragCorner(null);}} style={{border:'1px solid #cbd5e1',background:'#fff',borderRadius:6,padding:'9px 16px',cursor:'pointer'}}>Cancel</button>
