@@ -3168,7 +3168,7 @@ export default function App() {
 
   return <main className="app-shell pdf-studio">
     <header className="studio-header">
-      <div className="brand"><span className="logo">P</span><div><b>ProPDF Studio</b><small>Edit PDFs in your browser</small></div></div>
+      <div className="brand"><span className="logo">P</span><div><b>ProPDF</b><small>Edit PDFs in your browser</small></div></div>
       <div className="cloud-account">{cloudUser ? <><span>{cloudUser.email || "Signed in"}</span><button className="sign-in" type="button" onClick={()=>void openFromCloud()}>My cloud files</button><button className="sign-in" type="button" onClick={()=>void signOutCloud()}>Sign out</button></> : <button className="sign-in" type="button" onClick={()=>void signInOrUp()}>Sign in</button>}</div>
     </header>
 
@@ -3328,6 +3328,6 @@ export default function App() {
         </div>
       </section>
     </div>}
-    <footer className="studio-footer"><span role="status">{status}</span><span>ProPDF Studio</span></footer>
+    <footer className="studio-footer"><span role="status">{status}</span><span>ProPDF</span></footer>
   </main>;
 }
