@@ -405,6 +405,95 @@ type EditorSnapshot = { annotations: TextAnnotation[]; comments: PdfComment[]; s
 type EditorHistoryItem = { id: string; label: string; createdAt: number; snapshot: EditorSnapshot };
 type ResizeSession = { id: string; edge: string; startX: number; startY: number; start: TextAnnotation; pageWidth: number; pageHeight: number };
 
+
+function officeXmlEscape(value: string) {
+  return value.replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[char] as string))
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+}
+function makeOfficeZip(files: Array<{name:string;content:string}>) {
+  const encoder = new TextEncoder();
+  const crc32 = (bytes: Uint8Array) => {
+    let crc = 0xffffffff;
+    for (const byte of bytes) {
+      crc ^= byte;
+      for (let bit=0; bit<8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  };
+  const localParts: Uint8Array[] = [];
+  const centralParts: Uint8Array[] = [];
+  let offset = 0;
+  for (const file of files) {
+    const name = encoder.encode(file.name);
+    const data = encoder.encode(file.content);
+    const crc = crc32(data);
+    const local = new Uint8Array(30 + name.length + data.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0,0x04034b50,true); lv.setUint16(4,20,true); lv.setUint16(6,0x0800,true);
+    lv.setUint16(8,0,true); lv.setUint16(10,0,true); lv.setUint16(12,0,true);
+    lv.setUint32(14,crc,true); lv.setUint32(18,data.length,true); lv.setUint32(22,data.length,true);
+    lv.setUint16(26,name.length,true); lv.setUint16(28,0,true);
+    local.set(name,30); local.set(data,30+name.length);
+    localParts.push(local);
+    const central = new Uint8Array(46 + name.length);
+    const cv = new DataView(central.buffer);
+    cv.setUint32(0,0x02014b50,true); cv.setUint16(4,20,true); cv.setUint16(6,20,true);
+    cv.setUint16(8,0x0800,true); cv.setUint16(10,0,true); cv.setUint16(12,0,true); cv.setUint16(14,0,true);
+    cv.setUint32(16,crc,true); cv.setUint32(20,data.length,true); cv.setUint32(24,data.length,true);
+    cv.setUint16(28,name.length,true); cv.setUint16(30,0,true); cv.setUint16(32,0,true);
+    cv.setUint16(34,0,true); cv.setUint16(36,0,true); cv.setUint32(38,0,true); cv.setUint32(42,offset,true);
+    central.set(name,46); centralParts.push(central);
+    offset += local.length;
+  }
+  const centralSize = centralParts.reduce((sum,part)=>sum+part.length,0);
+  const end = new Uint8Array(22);
+  const ev = new DataView(end.buffer);
+  ev.setUint32(0,0x06054b50,true); ev.setUint16(4,0,true); ev.setUint16(6,0,true);
+  ev.setUint16(8,files.length,true); ev.setUint16(10,files.length,true);
+  ev.setUint32(12,centralSize,true); ev.setUint32(16,offset,true); ev.setUint16(20,0,true);
+  return new Blob([...localParts,...centralParts,end],{type:'application/zip'});
+}
+function downloadOfficeFile(blob: Blob, filename: string) {
+  const url=URL.createObjectURL(blob);
+  const anchor=window.document.createElement('a');
+  anchor.href=url; anchor.download=filename; anchor.style.display='none';
+  window.document.body.appendChild(anchor); anchor.click(); anchor.remove();
+  window.setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
+function createExcelBlob(rows: Array<{page:number;line:number;cells:string[]}>) {
+  const maxColumns=Math.max(1,...rows.map(row=>row.cells.length));
+  const header=['Page','Line',...Array.from({length:maxColumns},(_,i)=>'Column '+(i+1))];
+  const allRows=[header,...rows.map(row=>[String(row.page),String(row.line),...row.cells])];
+  const worksheetRows=allRows.map((row,rowIndex)=>{
+    const cells=row.map((value,colIndex)=>{
+      const ref=String.fromCharCode(65+Math.min(colIndex,25))+(rowIndex+1);
+      return '<c r="'+ref+'" t="inlineStr"><is><t xml:space="preserve">'+officeXmlEscape(value)+'</t></is></c>';
+    }).join('');
+    return '<row r="'+(rowIndex+1)+'">'+cells+'</row>';
+  }).join('');
+  const widths=[8,8,...Array(maxColumns).fill(28)].map((width,index)=>'<col min="'+(index+1)+'" max="'+(index+1)+'" width="'+width+'" customWidth="1"/>').join('');
+  return makeOfficeZip([
+    {name:'[Content_Types].xml',content:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'},
+    {name:'_rels/.rels',content:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'},
+    {name:'xl/workbook.xml',content:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="PDF Data" sheetId="1" r:id="rId1"/></sheets></workbook>'},
+    {name:'xl/_rels/workbook.xml.rels',content:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'},
+    {name:'xl/worksheets/sheet1.xml',content:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>'+widths+'</cols><sheetData>'+worksheetRows+'</sheetData></worksheet>'}
+  ]);
+}
+function createWordBlob(pages: Array<{page:number;lines:string[]}>) {
+  const body=pages.map((page,index)=>{
+    const heading='<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Page '+page.page+'</w:t></w:r></w:p>';
+    const paragraphs=page.lines.length?page.lines.map(line=>'<w:p><w:r><w:t xml:space="preserve">'+officeXmlEscape(line)+'</w:t></w:r></w:p>').join(''):'<w:p><w:r><w:t>[No selectable text found on this page]</w:t></w:r></w:p>';
+    return (index?'<w:p><w:r><w:br w:type="page"/></w:r></w:p>':'')+heading+paragraphs;
+  }).join('');
+  const documentXml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'+body+'<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr></w:body></w:document>';
+  return makeOfficeZip([
+    {name:'[Content_Types].xml',content:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'},
+    {name:'_rels/.rels',content:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'},
+    {name:'word/document.xml',content:documentXml}
+  ]);
+}
+
 export default function App() {
   const [document, setDocument] = useState<PdfDocument | null>(null);
   const sourceFileHandleRef = useRef<any>(null);
