@@ -460,18 +460,30 @@ function downloadOfficeFile(blob: Blob, filename: string) {
   window.document.body.appendChild(anchor); anchor.click(); anchor.remove();
   window.setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
-function createExcelBlob(rows: Array<{page:number;line:number;cells:string[]}>) {
-  const maxColumns=Math.max(1,...rows.map(row=>row.cells.length));
-  const header=['Page','Line',...Array.from({length:maxColumns},(_,i)=>'Column '+(i+1))];
-  const allRows=[header,...rows.map(row=>[String(row.page),String(row.line),...row.cells])];
+function excelColumnName(index:number) {
+  let name='';
+  let value=index+1;
+  while(value>0){const remainder=(value-1)%26;name=String.fromCharCode(65+remainder)+name;value=Math.floor((value-1)/26);}
+  return name;
+}
+function createExcelBlob(pages: Array<{page:number;rows:string[][]}>) {
+  const allRows:string[][]=[];
+  pages.forEach((page,index)=>{
+    if(index) allRows.push([]);
+    page.rows.forEach(row=>allRows.push(row));
+  });
+  const maxColumns=Math.max(1,...allRows.map(row=>row.length));
   const worksheetRows=allRows.map((row,rowIndex)=>{
     const cells=row.map((value,colIndex)=>{
-      const ref=String.fromCharCode(65+Math.min(colIndex,25))+(rowIndex+1);
+      const ref=excelColumnName(colIndex)+(rowIndex+1);
       return '<c r="'+ref+'" t="inlineStr"><is><t xml:space="preserve">'+officeXmlEscape(value)+'</t></is></c>';
     }).join('');
     return '<row r="'+(rowIndex+1)+'">'+cells+'</row>';
   }).join('');
-  const widths=[8,8,...Array(maxColumns).fill(28)].map((width,index)=>'<col min="'+(index+1)+'" max="'+(index+1)+'" width="'+width+'" customWidth="1"/>').join('');
+  const widths=Array.from({length:maxColumns},(_,index)=>{
+    const width=Math.min(42,Math.max(12,...allRows.map(row=>Math.min(42,(row[index]||'').length+2))));
+    return '<col min="'+(index+1)+'" max="'+(index+1)+'" width="'+width+'" customWidth="1"/>';
+  }).join('');
   return makeOfficeZip([
     {name:'[Content_Types].xml',content:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'},
     {name:'_rels/.rels',content:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'},
@@ -2373,11 +2385,11 @@ export default function App() {
     if (!document || busy) return;
     setBusy(true);
     setDownloadFallback(null);
-    setStatus(format==='xlsx'?'Extracting PDF text for Excel…':'Extracting PDF text for Word…');
+    setStatus(format==='xlsx'?'Detecting PDF table structure for Excel…':'Extracting PDF text for Word…');
     try {
       const loadingTask=pdfjs.getDocument({data:new Uint8Array(document.bytes.slice(0))});
       const pdf=await loadingTask.promise;
-      const excelRows:Array<{page:number;line:number;cells:string[]}>= [];
+      const excelPages:Array<{page:number;rows:string[][]}>= [];
       const wordPages:Array<{page:number;lines:string[]}>= [];
       let extractedCharacters=0;
       for(let pageNumber=1;pageNumber<=pdf.numPages;pageNumber++){
@@ -2388,7 +2400,8 @@ export default function App() {
           text:String(item.str).trim(),
           x:Number(item.transform?.[4]||0),
           y:Number(item.transform?.[5]||0),
-          width:Number(item.width||0)
+          width:Number(item.width||0),
+          fontSize:Math.max(1,Math.abs(Number(item.transform?.[3]||10)))
         }));
         const lineGroups:Array<{y:number;items:typeof items}>=[];
         for(const item of items){
@@ -2398,27 +2411,70 @@ export default function App() {
           line.y=line.items.reduce((sum,part)=>sum+part.y,0)/line.items.length;
         }
         lineGroups.sort((a,b)=>b.y-a.y);
-        const lines=lineGroups.map(group=>{
+        const visualLines=lineGroups.map(group=>{
           const ordered=group.items.sort((a,b)=>a.x-b.x);
-          const columns:string[]=[];
-          let current='';
-          let previousRight:number|null=null;
+          const cells:Array<{x:number;text:string;right:number}>=[];
           for(const item of ordered){
-            const gap=previousRight===null?0:item.x-previousRight;
-            if(current && gap>24){columns.push(current.trim());current=item.text;}
-            else current+=(current?' ':'')+item.text;
-            previousRight=item.x+item.width;
+            const previous=cells[cells.length-1];
+            const gap=previous?item.x-previous.right:0;
+            const joinThreshold=Math.max(5,Math.min(16,item.fontSize*0.8));
+            if(previous && gap<=joinThreshold){
+              previous.text+=' '+item.text;
+              previous.right=Math.max(previous.right,item.x+item.width);
+            }else{
+              cells.push({x:item.x,text:item.text,right:item.x+item.width});
+            }
           }
-          if(current.trim())columns.push(current.trim());
-          return {columns,text:columns.join('  |  ')};
+          return {cells,text:cells.map(cell=>cell.text).join('  ')};
         }).filter(line=>line.text.trim());
-        let pageLines=lines.map(line=>line.text);
-        if(!pageLines.length && ocrPages[pageNumber]?.trim()) pageLines=ocrPages[pageNumber].split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
-        pageLines.forEach((line,index)=>{
-          extractedCharacters+=line.length;
-          const original=lines[index];
-          excelRows.push({page:pageNumber,line:index+1,cells:original?.columns?.length?original.columns:[line]});
+
+        // Repeated horizontal start positions reveal real table columns.
+        // A column is accepted only when it aligns across multiple text rows.
+        const starts=visualLines.flatMap(line=>line.cells.map(cell=>cell.x)).sort((a,b)=>a-b);
+        const anchors:number[]=[];
+        starts.forEach(x=>{
+          const nearest=anchors.findIndex(anchor=>Math.abs(anchor-x)<=12);
+          if(nearest>=0){
+            const count=starts.filter(value=>Math.abs(value-anchors[nearest])<=12).length;
+            anchors[nearest]=anchors[nearest]+(x-anchors[nearest])/Math.max(2,count);
+          }else anchors.push(x);
         });
+        anchors.sort((a,b)=>a-b);
+        const stableAnchors=anchors.filter(anchor=>
+          visualLines.filter(line=>line.cells.some(cell=>Math.abs(cell.x-anchor)<=14)).length>=2
+        );
+        const tableLines=visualLines.filter(line=>line.cells.length>=2);
+        const isTabular=stableAnchors.length>=2 && tableLines.length>=2;
+        const rows:string[][]=[];
+        if(isTabular){
+          visualLines.forEach(line=>{
+            const row=Array(stableAnchors.length).fill('');
+            line.cells.forEach(cell=>{
+              let bestIndex=0;
+              let bestDistance=Infinity;
+              stableAnchors.forEach((anchor,index)=>{
+                const distance=Math.abs(cell.x-anchor);
+                if(distance<bestDistance){bestDistance=distance;bestIndex=index;}
+              });
+              if(bestDistance<=28){
+                row[bestIndex]=(row[bestIndex]?(row[bestIndex]+' '):'')+cell.text;
+              }else{
+                const last=stableAnchors.length-1;
+                row[last]=(row[last]?(row[last]+' '):'')+cell.text;
+              }
+            });
+            if(row.some(value=>value.trim())) rows.push(row.map(value=>value.trim()));
+          });
+        }else{
+          visualLines.forEach(line=>rows.push([line.text]));
+        }
+        let pageRows=rows;
+        if(!pageRows.length && ocrPages[pageNumber]?.trim()){
+          pageRows=ocrPages[pageNumber].split(/\r?\n/).map(line=>line.trim()).filter(Boolean).map(line=>[line]);
+        }
+        const pageLines=pageRows.map(row=>row.filter(Boolean).join(' | '));
+        pageRows.forEach(row=>row.forEach(cell=>{extractedCharacters+=cell.length;}));
+        excelPages.push({page:pageNumber,rows:pageRows});
         wordPages.push({page:pageNumber,lines:pageLines});
       }
       if(!extractedCharacters){
@@ -2426,9 +2482,10 @@ export default function App() {
       }
       const baseName=document.file.name.replace(/\.pdf$/i,'')||'converted';
       if(format==='xlsx'){
-        const blob=createExcelBlob(excelRows);
+        const blob=createExcelBlob(excelPages);
         downloadOfficeFile(blob,baseName+'.xlsx');
-        setStatus('PDF converted to Excel successfully. '+excelRows.length+' text rows exported.');
+        const tablePages=excelPages.filter(item=>item.rows.some(row=>row.length>1)).length;
+        setStatus('PDF converted to editable Excel. '+excelPages.reduce((sum,item)=>sum+item.rows.length,0)+' rows exported'+(tablePages?' with table columns detected on '+tablePages+' page(s).':'.'));
       }else{
         const blob=createWordBlob(wordPages);
         downloadOfficeFile(blob,baseName+'.docx');
