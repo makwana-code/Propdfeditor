@@ -451,7 +451,7 @@ function makeOfficeZip(files: Array<{name:string;content:string}>) {
   ev.setUint32(0,0x06054b50,true); ev.setUint16(4,0,true); ev.setUint16(6,0,true);
   ev.setUint16(8,files.length,true); ev.setUint16(10,files.length,true);
   ev.setUint32(12,centralSize,true); ev.setUint32(16,offset,true); ev.setUint16(20,0,true);
-  return new Blob([...localParts,...centralParts,end],{type:'application/zip'});
+  return new Blob([...localParts,...centralParts,end].map(part=>part.buffer.slice(part.byteOffset,part.byteOffset+part.byteLength) as ArrayBuffer),{type:'application/zip'});
 }
 function downloadOfficeFile(blob: Blob, filename: string) {
   const url=URL.createObjectURL(blob);
