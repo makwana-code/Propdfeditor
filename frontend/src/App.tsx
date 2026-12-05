@@ -2368,6 +2368,79 @@ export default function App() {
     await exportPdf(true);
   }
 
+
+  async function convertPdfToOffice(format: 'xlsx'|'docx') {
+    if (!document || busy) return;
+    setBusy(true);
+    setDownloadFallback(null);
+    setStatus(format==='xlsx'?'Extracting PDF text for Excel…':'Extracting PDF text for Word…');
+    try {
+      const loadingTask=pdfjs.getDocument({data:new Uint8Array(document.bytes.slice(0))});
+      const pdf=await loadingTask.promise;
+      const excelRows:Array<{page:number;line:number;cells:string[]}>= [];
+      const wordPages:Array<{page:number;lines:string[]}>= [];
+      let extractedCharacters=0;
+      for(let pageNumber=1;pageNumber<=pdf.numPages;pageNumber++){
+        setStatus('Converting page '+pageNumber+' of '+pdf.numPages+'…');
+        const pdfPage=await pdf.getPage(pageNumber);
+        const content=await pdfPage.getTextContent();
+        const items=(content.items as any[]).filter(item=>typeof item.str==='string'&&item.str.trim()).map(item=>({
+          text:String(item.str).trim(),
+          x:Number(item.transform?.[4]||0),
+          y:Number(item.transform?.[5]||0),
+          width:Number(item.width||0)
+        }));
+        const lineGroups:Array<{y:number;items:typeof items}>=[];
+        for(const item of items){
+          let line=lineGroups.find(candidate=>Math.abs(candidate.y-item.y)<=3);
+          if(!line){line={y:item.y,items:[]};lineGroups.push(line);}
+          line.items.push(item);
+          line.y=line.items.reduce((sum,part)=>sum+part.y,0)/line.items.length;
+        }
+        lineGroups.sort((a,b)=>b.y-a.y);
+        const lines=lineGroups.map(group=>{
+          const ordered=group.items.sort((a,b)=>a.x-b.x);
+          const columns:string[]=[];
+          let current='';
+          let previousRight:number|null=null;
+          for(const item of ordered){
+            const gap=previousRight===null?0:item.x-previousRight;
+            if(current && gap>24){columns.push(current.trim());current=item.text;}
+            else current+=(current?' ':'')+item.text;
+            previousRight=item.x+item.width;
+          }
+          if(current.trim())columns.push(current.trim());
+          return {columns,text:columns.join('  |  ')};
+        }).filter(line=>line.text.trim());
+        let pageLines=lines.map(line=>line.text);
+        if(!pageLines.length && ocrPages[pageNumber]?.trim()) pageLines=ocrPages[pageNumber].split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+        pageLines.forEach((line,index)=>{
+          extractedCharacters+=line.length;
+          const original=lines[index];
+          excelRows.push({page:pageNumber,line:index+1,cells:original?.columns?.length?original.columns:[line]});
+        });
+        wordPages.push({page:pageNumber,lines:pageLines});
+      }
+      if(!extractedCharacters){
+        throw new Error('No selectable text was found. For a scanned/image-only PDF, run OCR all pages first, then convert again.');
+      }
+      const baseName=document.file.name.replace(/\.pdf$/i,'')||'converted';
+      if(format==='xlsx'){
+        const blob=createExcelBlob(excelRows);
+        downloadOfficeFile(blob,baseName+'.xlsx');
+        setStatus('PDF converted to Excel successfully. '+excelRows.length+' text rows exported.');
+      }else{
+        const blob=createWordBlob(wordPages);
+        downloadOfficeFile(blob,baseName+'.docx');
+        setStatus('PDF converted to Word successfully. '+extractedCharacters.toLocaleString()+' text characters exported.');
+      }
+    }catch(error){
+      setStatus(error instanceof Error?error.message:'PDF conversion failed. Please try again.');
+    }finally{
+      setBusy(false);
+    }
+  }
+
   function startPdfDownload() {
     if (!document || busy) return;
     // Always generate and validate a real PDF Blob for Download. The File
@@ -3287,6 +3360,8 @@ export default function App() {
       <label className="toolbar-page">Page <button className="toolbar-button toolbar-page-prev" type="button" title="Previous page" aria-label="Previous page" disabled={!document||page<=1} onClick={()=>navigateToPage(page-1)}>◀</button><input aria-label="Go to page" type="number" min={1} max={document?.pages||1} disabled={!document} value={pageNumberInput} onChange={e=>setPageNumberInput(e.target.value)} onBlur={()=>commitPageNumber()} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();commitPageNumber();e.currentTarget.blur();}}}/> / {document?.pages||'–'}</label>
       <button className="toolbar-button" disabled={!document||page>=(document?.pages||1)} onClick={()=>navigateToPage(page+1)}>▶</button>
       <span className="toolbar-divider"/>
+      <button className="toolbar-button" disabled={!document||busy} title="Extract PDF text into an Excel workbook" onClick={()=>void convertPdfToOffice('xlsx')}>⇩ PDF to Excel</button>
+      <button className="toolbar-button" disabled={!document||busy} title="Extract PDF text into an editable Word document" onClick={()=>void convertPdfToOffice('docx')}>⇩ PDF to Word</button>
       <button className="toolbar-button" disabled={!document||busy} onClick={()=>void runOcr()}>{busy?'Processing OCR…':'OCR all pages'}</button>
       <button className="toolbar-button" disabled={!document||busy} onClick={()=>void rotatePages('current')}>↻ Rotate current page ({page})</button>
       <button className="toolbar-button" disabled={!document||busy} onClick={()=>void rotatePages('custom')}>↻ Rotate pages…</button>
