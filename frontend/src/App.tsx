@@ -14,6 +14,10 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
 const ERASER_CURSOR = 'url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 237 195%22 width=%2232%22 height=%2226%22%3E%3Cpath d=%22M85 95 55 125Q40 140 53 156L75 178Q84 187 98 186L119 184Q129 182 138 172L216 95Q223 88 216 80L164 28Q156 20 148 28Z%22 fill=%22%23cfd8dc%22 stroke=%22%23050505%22 stroke-width=%228%22 stroke-linejoin=%22round%22/%3E%3Cpath d=%22M85 95 156 27 217 89 147 158Z%22 fill=%22%232196ed%22 stroke=%22%23050505%22 stroke-width=%228%22 stroke-linejoin=%22round%22/%3E%3Cpath d=%22m85 95 62 63%22 fill=%22none%22 stroke=%22%23050505%22 stroke-width=%228%22 stroke-linecap=%22round%22/%3E%3C/svg%3E") 16 13, crosshair';
 const WHITEOUT_CURSOR = 'url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 48 48%22 width=%2248%22 height=%2248%22%3E%3Cpath d=%22M24 16V32 M16 24H32%22 fill=%22none%22 stroke=%22%23424242%22 stroke-width=%221.6%22 stroke-linecap=%22round%22/%3E%3C/svg%3E") 24 24, crosshair';
+
+// Product upload targets. Browser memory and PDF complexity still affect practical limits.
+const MAX_PDF_FILE_BYTES = 1024 * 1024 * 1024;
+const MAX_PDF_PAGES = 5000;
 // Common Microsoft Word / Office font families. The exact list also depends on
 // fonts installed in Windows and the Office version on the user's computer.
 const FONT_FAMILIES = [
@@ -1842,13 +1846,16 @@ export default function App() {
 
   async function openPdf(file?: File, fileHandle?: any) {
     if (!file) return;
-    if (fileHandle) sourceFileHandleRef.current = fileHandle;
     if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) { setStatus('Please select a PDF file.'); return; }
+    if (file.size > MAX_PDF_FILE_BYTES) { setStatus('This PDF is larger than the 1 GB ProPDF limit. Please choose a smaller file.'); return; }
+    if (fileHandle) sourceFileHandleRef.current = fileHandle;
     try {
       setStatus('Loading PDF…');
       const bytes = await file.arrayBuffer();
       const parsed = await PDFDocument.load(bytes);
-      setDocument({ file, bytes, pages: parsed.getPageCount() });
+      const pageCount = parsed.getPageCount();
+      if (pageCount > MAX_PDF_PAGES) { setStatus('This PDF has '+pageCount.toLocaleString()+' pages. ProPDF currently supports up to 5,000 pages per PDF.'); return; }
+      setDocument({ file, bytes, pages: pageCount });
       setContinuousView(true);
       pageMetricsRef.current.clear();
       continuousCanvasRefs.current.clear();
