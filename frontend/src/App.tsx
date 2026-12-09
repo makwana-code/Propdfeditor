@@ -3003,6 +3003,54 @@ export default function App() {
           color: rgb(0.42, 0.31, 0.13), maxWidth: cardWidth - 12, lineHeight: 10
         });
       }
+      // Whiteout must sit above *all* page content and existing PDF annotations.
+      // A page-content rectangle alone can appear underneath widgets, stamps,
+      // comments, or other source annotations in some viewers. Add a printable
+      // Square annotation with an explicit appearance stream, appended last in
+      // /Annots, while retaining the content-stream rectangle as a fallback.
+      const whiteoutAnnotations = annotations.filter(item =>
+        item.kind === 'whiteout' && item.w > 0 && item.h > 0 &&
+        item.page >= 1 && item.page <= pdf.getPageCount()
+      );
+      for (const item of whiteoutAnnotations) {
+        const target = pdf.getPage(item.page - 1);
+        const viewport = await getExportViewport(item.page);
+        const rect = pdfRectFromNormalized(viewport, item.x, item.y, item.w, item.h);
+        const left = Math.min(rect.x, rect.x + rect.width);
+        const bottom = Math.min(rect.y, rect.y + rect.height);
+        const width = Math.abs(rect.width);
+        const height = Math.abs(rect.height);
+        if (!(width > 0 && height > 0)) continue;
+        const appearance = pdf.context.stream(
+          'q 1 1 1 rg 0 0 ' + width.toFixed(4) + ' ' + height.toFixed(4) + ' re f Q',
+          {
+            Type: 'XObject',
+            Subtype: 'Form',
+            FormType: 1,
+            BBox: [0, 0, width, height],
+            Resources: pdf.context.obj({})
+          } as any
+        );
+        const annotation = pdf.context.obj({
+          Type: 'Annot',
+          Subtype: 'Square',
+          Rect: [left, bottom, left + width, bottom + height],
+          Contents: PDFHexString.fromText('ProPDF Whiteout'),
+          NM: PDFHexString.fromText('proPdfWhiteout-' + item.id),
+          F: 4,
+          C: [1, 1, 1],
+          IC: [1, 1, 1],
+          CA: 1,
+          Border: [0, 0, 0],
+          BS: { Type: 'Border', W: 0, S: 'S' }
+        });
+        annotation.set(PDFName.of('AP'), pdf.context.obj({
+          N: pdf.context.register(appearance)
+        }));
+        // addAnnot appends to the page annotation array, keeping this whiteout
+        // above pre-existing annotations and the comments exported earlier.
+        target.node.addAnnot(pdf.context.register(annotation));
+      }
       const bytes = await pdf.save({ useObjectStreams: false });
       if (!bytes || bytes.byteLength < 100 || String.fromCharCode(...bytes.slice(0,5)) !== '%PDF-') {
         throw new Error('PDF export returned an empty file. Your edits are still available; please try Download again.');
