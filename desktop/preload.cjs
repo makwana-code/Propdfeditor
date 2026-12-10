@@ -6,5 +6,7 @@ contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
   readPdfRange: (documentId, offset, length) =>
     ipcRenderer.invoke('desktop:read-pdf-range', documentId, offset, length),
   closePdf: (documentId) => ipcRenderer.invoke('desktop:close-pdf', documentId),
+  getPdfInfo: (documentId) => ipcRenderer.invoke('desktop:get-pdf-info', documentId),
+  renderPdfPage: (documentId, pageIndex) => ipcRenderer.invoke('desktop:render-pdf-page', documentId, pageIndex),
   checkPath: (filePath) => ipcRenderer.invoke('desktop:check-path', filePath)
 }));
