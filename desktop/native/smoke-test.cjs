@@ -14,7 +14,7 @@ function makePdf() {
     '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
     '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
     '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
-    '5 0 obj\n<< /Length 43 >>\nstream\nBT /F1 18 Tf 30 100 Td (PDFium offline smoke test) Tj ET\nendstream\nendobj\n'
+    '5 0 obj\n<< /Length 58 >>\nstream\nBT /F1 18 Tf 30 100 Td (PDFium offline smoke test) Tj ET\nendstream\nendobj\n'
   ];
   let body = '%PDF-1.4\n';
   const offsets = [0];
