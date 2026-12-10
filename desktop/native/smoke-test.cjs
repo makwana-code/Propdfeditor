@@ -3,23 +3,26 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-const exe = path.resolve(__dirname, '../bin/propdf-native.exe');
+const exe = path.resolve(__dirname, 'bin/propdf-native.exe');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'propdf-native-smoke-'));
 const pdf = path.join(dir, 'smoke.pdf');
 const ppm = path.join(dir, 'page.ppm');
 
 function makePdf() {
-  const stream = 'BT /F1 18 Tf 30 100 Td (PDFium offline smoke test) Tj ET\\n';
+  const stream = 'BT /F1 18 Tf 30 100 Td (PDFium offline smoke test) Tj ET\n';
   const objects = [
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
     '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
     '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
     '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
-    '5 0 obj\n<< /Length 58 >>\nstream\nBT /F1 18 Tf 30 100 Td (PDFium offline smoke test) Tj ET\nendstream\nendobj\n'
+    '5 0 obj\n<< /Length ' + Buffer.byteLength(stream, 'ascii') + ' >>\nstream\n' + stream + 'endstream\nendobj\n'
   ];
   let body = '%PDF-1.4\n';
   const offsets = [0];
-  for (const object of objects) { offsets.push(Buffer.byteLength(body, 'ascii')); body += object; }
+  for (const object of objects) {
+    offsets.push(Buffer.byteLength(body, 'ascii'));
+    body += object;
+  }
   const xref = Buffer.byteLength(body, 'ascii');
   body += 'xref\n0 6\n0000000000 65535 f \n';
   for (let i = 1; i <= 5; i++) body += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
@@ -28,13 +31,14 @@ function makePdf() {
 }
 
 try {
+  if (!fs.existsSync(exe)) throw new Error('Native PDFium executable is missing: ' + exe);
   makePdf();
   const info = JSON.parse(execFileSync(exe, ['info', pdf], { encoding: 'utf8' }).trim());
   if (info.pageCount !== 1) throw new Error('Expected exactly one page.');
   const render = JSON.parse(execFileSync(exe, ['render', pdf, '0', ppm], { encoding: 'utf8' }).trim());
   if (render.width !== 300 || render.height !== 200) throw new Error('Unexpected page dimensions.');
   const image = fs.readFileSync(ppm);
-  if (image.subarray(0, 3).toString('ascii') !== 'P6\\n') throw new Error('Rendered output is not a PPM image.');
+  if (image.subarray(0, 3).toString('ascii') !== 'P6\n') throw new Error('Rendered output is not a PPM image.');
   console.log('PDFium smoke test passed: open, page count, render, and PPM output.');
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
