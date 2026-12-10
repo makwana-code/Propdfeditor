@@ -37,7 +37,18 @@ jobs:
           New-Item -ItemType Directory -Force desktop/native/bin | Out-Null
           Copy-Item desktop/native/build/Release/propdf-native.exe desktop/native/bin/
           Copy-Item desktop/native/build/Release/pdfium.dll desktop/native/bin/
-          Copy-Item desktop/native/vendor/bblanchon.PDFium.Win32/LICENSE.txt desktop/native/bin/ -ErrorAction SilentlyContinue
+          Get-ChildItem desktop/native/vendor/bblanchon.PDFium.Win32 -Recurse -File | Where-Object { $_.Name -match '^(LICENSE|NOTICE)(\\..*)?
+      - name: Verify native PDFium open and page rendering\n        run: node desktop/native/smoke-test.cjs\n      - name: Build Windows installer and portable package
+        working-directory: desktop
+        run: npm run dist:win
+      - name: Upload desktop packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: propdf-studio-offline-windows
+          path: desktop/release/*
+          if-no-files-found: error
+          retention-days: 14
+ } | Copy-Item -Destination desktop/native/bin/ -Force
       - name: Build Windows installer and portable package
         working-directory: desktop
         run: npm run dist:win
