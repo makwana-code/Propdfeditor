@@ -23,7 +23,7 @@ declare global {
       readPdfRange(documentId: string, offset: number, length: number): Promise<{
         offset: number;
         bytesRead: number;
-        data: string;
+        data: Uint8Array;
       }>;
       closePdf(documentId: string): Promise<boolean>;
       getPdfInfo(documentId: string): Promise<{ pageCount: number }>;
