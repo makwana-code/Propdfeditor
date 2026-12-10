@@ -13,7 +13,7 @@ on:
 jobs:
   windows-package:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -25,6 +25,19 @@ jobs:
       - name: Install desktop packaging dependencies
         working-directory: desktop
         run: npm install
+      - name: Download pinned PDFium Windows x64 binary package
+        run: nuget install bblanchon.PDFium.Win32 -Version 160.0.8193 -OutputDirectory desktop/native/vendor -ExcludeVersion
+      - name: Configure native PDFium host
+        run: cmake -S desktop/native -B desktop/native/build -A x64
+      - name: Compile native PDFium host
+        run: cmake --build desktop/native/build --config Release
+      - name: Stage native engine runtime
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force desktop/native/bin | Out-Null
+          Copy-Item desktop/native/build/Release/propdf-native.exe desktop/native/bin/
+          Copy-Item desktop/native/build/Release/pdfium.dll desktop/native/bin/
+          Copy-Item desktop/native/vendor/bblanchon.PDFium.Win32/LICENSE.txt desktop/native/bin/ -ErrorAction SilentlyContinue
       - name: Build Windows installer and portable package
         working-directory: desktop
         run: npm run dist:win
