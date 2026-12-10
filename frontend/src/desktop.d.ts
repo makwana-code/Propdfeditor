@@ -26,6 +26,12 @@ declare global {
         data: string;
       }>;
       closePdf(documentId: string): Promise<boolean>;
+      getPdfInfo(documentId: string): Promise<{ pageCount: number }>;
+      renderPdfPage(documentId: string, pageIndex: number): Promise<{
+        metadata: { page: number; width: number; height: number; format: string };
+        data: string;
+        mimeType: string;
+      }>;
       checkPath(filePath: string): Promise<{
         sizeBytes: number;
         isFile: boolean;
