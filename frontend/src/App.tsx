@@ -2858,7 +2858,15 @@ export default function App() {
           const displayOffset = align === 'center' ? Math.max(0,(maxWidth-lineWidth)/2) : align === 'right' ? Math.max(0,maxWidth-lineWidth) : 0;
           // Convert the baseline anchor for each line independently. This keeps
           // multi-line text aligned to the same visible top-left position at every zoom.
-          const baseline = pdfPointFromNormalized(viewport, annotation.x + displayOffset / viewport.width, annotation.y + (size + index * lineHeight) / viewport.height);
+          // The editor uses a top-aligned, zero-padding text box; PDF drawText
+          // uses a baseline. Offset by the actual embedded-font ascent rather
+          // than the full nominal font size to keep the exported glyph top aligned.
+          const fontAscent = embedded.heightAtSize(size, { descender: false });
+          const baseline = pdfPointFromNormalized(
+            viewport,
+            annotation.x + displayOffset / viewport.width,
+            annotation.y + (fontAscent + index * lineHeight) / viewport.height
+          );
           target.drawText(line, { x: baseline[0], y: baseline[1], size, font: embedded, color, rotate: pageTextRotation });
           if (annotation.underline) {
             const underlineStart = pdfPointFromNormalized(viewport, annotation.x + displayOffset / viewport.width, annotation.y + (size + index * lineHeight + 1.5) / viewport.height);
