@@ -5,8 +5,8 @@
   "description": "ProPDF Studio offline Windows desktop application",
   "main": "main.cjs",
   "scripts": {
+    "build:web": "npm --prefix ../frontend run build && node scripts/copy-renderer.cjs",
     "dev": "npm run build:web && electron .",
-    "build:web": "npm --prefix ../frontend run build",
     "start": "electron .",
     "dist:win": "npm run build:web && electron-builder --win nsis portable",
     "dist:dir": "npm run build:web && electron-builder --dir"
@@ -26,7 +26,7 @@
       "main.cjs",
       "preload.cjs",
       "package.json",
-      "../frontend/dist/**/*"
+      "renderer/**/*"
     ],
     "extraMetadata": {
       "main": "main.cjs"
