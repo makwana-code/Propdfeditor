@@ -3,6 +3,9 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const execFileAsync = promisify(execFile);
 
 const MAX_RANGE_BYTES = 8 * 1024 * 1024;
 const openDocuments = new Map();
@@ -20,6 +23,28 @@ function getDocument(event, documentId) {
     throw new Error('The local PDF session is no longer available. Please reopen the file.');
   }
   return openDocuments.get(documentId);
+}
+
+
+function nativeEnginePath() {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, 'app.asar.unpacked', 'native', 'bin', 'propdf-native.exe')
+    : path.join(__dirname, 'native', 'bin', 'propdf-native.exe');
+}
+
+async function runNativeEngine(args) {
+  const executable = nativeEnginePath();
+  try {
+    const { stdout } = await execFileAsync(executable, args, {
+      windowsHide: true,
+      timeout: 120000,
+      maxBuffer: 1024 * 1024
+    });
+    return stdout.trim();
+  } catch (error) {
+    const detail = String(error.stderr || error.message || 'Unknown native engine error').trim();
+    throw new Error(`Native PDF engine failed: ${detail.slice(0, 500)}`);
+  }
 }
 
 function createWindow() {
@@ -106,6 +131,31 @@ ipcMain.handle('desktop:close-pdf', async (event, documentId) => {
   openDocuments.delete(documentId);
   await document.handle.close();
   return true;
+});
+
+
+ipcMain.handle('desktop:get-pdf-info', async (event, documentId) => {
+  const document = getDocument(event, documentId);
+  const output = await runNativeEngine(['info', document.path]);
+  let info;
+  try { info = JSON.parse(output); } catch { throw new Error('Native PDF engine returned invalid metadata.'); }
+  if (!Number.isSafeInteger(info.pageCount) || info.pageCount < 1) throw new Error('PDF page count is invalid.');
+  return { pageCount: info.pageCount };
+});
+
+ipcMain.handle('desktop:render-pdf-page', async (event, documentId, pageIndex) => {
+  const document = getDocument(event, documentId);
+  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
+  const outputPath = path.join(app.getPath('temp'), `propdf-${randomUUID()}.ppm`);
+  try {
+    const output = await runNativeEngine(['render', document.path, String(pageIndex), outputPath]);
+    const stat = await fs.stat(outputPath);
+    if (!stat.isFile() || stat.size > 128 * 1024 * 1024) throw new Error('Rendered page exceeds the safe transfer limit.');
+    const data = await fs.readFile(outputPath);
+    return { metadata: JSON.parse(output), data: data.toString('base64'), mimeType: 'image/x-portable-pixmap' };
+  } finally {
+    await fs.unlink(outputPath).catch(() => {});
+  }
 });
 
 ipcMain.handle('desktop:check-path', async (event, selectedPath) => {
