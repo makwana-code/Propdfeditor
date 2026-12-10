@@ -26,7 +26,8 @@
       "main.cjs",
       "preload.cjs",
       "package.json",
-      "renderer/**/*"
+      "renderer/**/*",
+      "native/bin/**/*"
     ],
     "extraMetadata": {
       "main": "main.cjs"
