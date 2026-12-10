@@ -510,6 +510,123 @@ function createWordBlob(pages: Array<{page:number;lines:string[]}>) {
   ]);
 }
 
+type NativeDesktopDocument = { documentId: string; name: string; sizeBytes: number; modifiedMs: number };
+
+function ppmToDataUrl(bytes: Uint8Array) {
+  let cursor = 0;
+  const readToken = () => {
+    while (cursor < bytes.length) {
+      if (bytes[cursor] === 35) { while (cursor < bytes.length && bytes[cursor] !== 10) cursor++; }
+      else if (bytes[cursor] <= 32) cursor++;
+      else break;
+    }
+    const start = cursor;
+    while (cursor < bytes.length && bytes[cursor] > 32) cursor++;
+    return new TextDecoder().decode(bytes.subarray(start, cursor));
+  };
+  const magic = readToken(), width = Number(readToken()), height = Number(readToken()), max = Number(readToken());
+  if (magic !== 'P6' || !Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || width * height > 8000000 || max !== 255) {
+    throw new Error('Rendered page format or dimensions are not supported.');
+  }
+  if (cursor >= bytes.length || bytes[cursor] > 32) throw new Error('Rendered page header is invalid.');
+  if (bytes[cursor] === 13 && bytes[cursor + 1] === 10) cursor += 2;
+  else cursor += 1;
+  const expected = width * height * 3;
+  if (bytes.length - cursor !== expected) throw new Error('Rendered page data is incomplete.');
+  const canvas = document.createElement('canvas');
+  canvas.width = width; canvas.height = height;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Could not create the page preview.');
+  const pixels = context.createImageData(width, height);
+  for (let source = cursor, target = 0; target < pixels.data.length; source += 3, target += 4) {
+    pixels.data[target] = bytes[source];
+    pixels.data[target + 1] = bytes[source + 1];
+    pixels.data[target + 2] = bytes[source + 2];
+    pixels.data[target + 3] = 255;
+  }
+  context.putImageData(pixels, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
+function DesktopPdfWorkspace() {
+  const api = window.proPdfDesktop!;
+  const [opened, setOpened] = useState<NativeDesktopDocument | null>(null);
+  const [pageCount, setPageCount] = useState(0);
+  const [page, setPage] = useState(0);
+  const [zoom, setZoom] = useState(100);
+  const [preview, setPreview] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [status, setStatus] = useState('Open a PDF stored on this computer.');
+  const requestRef = useRef(0);
+  const buttonStyle = { border: '1px solid #cbd5e1', borderRadius: 7, background: '#fff', padding: '8px 12px', color: '#17243b', cursor: 'pointer', fontWeight: 600 };
+
+  async function closeCurrent() {
+    requestRef.current++;
+    setPreview('');
+    if (opened) await api.closePdf(opened.documentId).catch(() => false);
+    setOpened(null); setPageCount(0); setPage(0);
+    setStatus('Open a PDF stored on this computer.');
+  }
+  async function openPdf() {
+    setBusy(true); setError('');
+    try {
+      const next = await api.openPdf();
+      if (!next) return;
+      if (opened) await api.closePdf(opened.documentId).catch(() => false);
+      setOpened(next); setPreview(''); setPage(0);
+      const info = await api.getPdfInfo(next.documentId);
+      setPageCount(info.pageCount);
+      setStatus(`Opened locally · ${info.pageCount.toLocaleString()} pages · ${(next.sizeBytes / (1024 * 1024)).toFixed(1)} MB`);
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  }
+  useEffect(() => {
+    if (!opened || pageCount < 1) return;
+    const request = ++requestRef.current;
+    let active = true;
+    setBusy(true); setError('');
+    api.renderPdfPage(opened.documentId, page).then(result => {
+      if (!active || request !== requestRef.current) return;
+      setPreview(ppmToDataUrl(result.data));
+      setStatus(`Page ${page + 1} of ${pageCount.toLocaleString()} · ${result.metadata.width} × ${result.metadata.height} px`);
+    }).catch(e => {
+      if (active && request === requestRef.current) setError(e instanceof Error ? e.message : String(e));
+    }).finally(() => { if (active && request === requestRef.current) setBusy(false); });
+    return () => { active = false; };
+  }, [opened?.documentId, page, pageCount, api]);
+  useEffect(() => () => { if (opened) void api.closePdf(opened.documentId); }, [opened?.documentId]);
+
+  return <main style={{height:'100vh',display:'flex',flexDirection:'column',background:'#eef2f7',color:'#17243b',fontFamily:'Segoe UI,Arial,sans-serif'}}>
+    <header style={{height:58,flex:'0 0 58px',display:'flex',alignItems:'center',gap:10,padding:'0 18px',background:'#fff',borderBottom:'1px solid #dbe3ed'}}>
+      <strong style={{fontSize:18}}>ProPDF Studio <span style={{color:'#2563eb'}}>Offline</span></strong>
+      <span style={{color:'#64748b',fontSize:12}}>Local desktop workspace</span><span style={{flex:1}}/>
+      <button style={buttonStyle} onClick={()=>void openPdf()} disabled={busy}>Open PDF</button>
+      <button style={buttonStyle} onClick={()=>void closeCurrent()} disabled={!opened||busy}>Close</button>
+    </header>
+    <nav style={{display:'flex',alignItems:'center',justifyContent:'center',gap:10,padding:10,background:'#f8fafc',borderBottom:'1px solid #dbe3ed'}}>
+      <button style={buttonStyle} disabled={!opened||page===0||busy} onClick={()=>setPage(p=>Math.max(0,p-1))}>← Previous</button>
+      <label style={{fontSize:13}}>Page <input aria-label="Page number" type="number" min="1" max={pageCount||1} value={pageCount?page+1:1} disabled={!opened||busy} onChange={e=>{const n=Number(e.target.value);if(Number.isInteger(n)&&n>=1&&n<=pageCount)setPage(n-1);}} style={{width:76,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}/> / {pageCount.toLocaleString()}</label>
+      <button style={buttonStyle} disabled={!opened||page>=pageCount-1||busy} onClick={()=>setPage(p=>Math.min(pageCount-1,p+1))}>Next →</button>
+      <span style={{width:14}}/><button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(z=>Math.max(25,z-10))}>−</button>
+      <span style={{fontSize:13,minWidth:48,textAlign:'center'}}>{zoom}%</span>
+      <button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(z=>Math.min(200,z+10))}>＋</button>
+      <button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(100)}>100%</button>
+    </nav>
+    <section style={{flex:1,minHeight:0,display:'flex',alignItems:'center',justifyContent:'center',overflow:'auto',padding:24}}>
+      {!opened && <div style={{textAlign:'center',maxWidth:520,padding:36,background:'#fff',border:'1px solid #dbe3ed',borderRadius:14}}>
+        <div style={{fontSize:42,marginBottom:12}}>▤</div><h2 style={{margin:'0 0 8px'}}>Open a PDF from your computer</h2>
+        <p style={{color:'#64748b',lineHeight:1.6}}>The desktop engine reads the local file and renders one page at a time. Your original PDF is not modified.</p>
+        <button style={{...buttonStyle,background:'#2563eb',color:'#fff',borderColor:'#2563eb'}} onClick={()=>void openPdf()} disabled={busy}>Choose PDF</button>
+      </div>}
+      {opened && !preview && busy && <p style={{color:'#64748b'}}>Rendering page…</p>}
+      {preview && <img src={preview} alt={`PDF page ${page+1}`} style={{display:'block',width:`${zoom}%`,maxWidth:'none',height:'auto',background:'#fff',boxShadow:'0 3px 18px rgba(15,23,42,.18)'}}/>}
+      {error && <div role="alert" style={{position:'fixed',bottom:54,left:'50%',transform:'translateX(-50%)',maxWidth:'80vw',padding:12,background:'#fff1f2',border:'1px solid #fecdd3',color:'#9f1239',borderRadius:8}}>{error}</div>}
+    </section>
+    <footer style={{minHeight:34,display:'flex',alignItems:'center',padding:'0 14px',background:'#fff',borderTop:'1px solid #dbe3ed',fontSize:12,color:'#64748b'}}>{status}<span style={{flex:1}}/>Source PDF is read-only</footer>
+  </main>;
+}
+
 function WebApp() {
   const [document, setDocument] = useState<PdfDocument | null>(null);
   const sourceFileHandleRef = useRef<any>(null);
