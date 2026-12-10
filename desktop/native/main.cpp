@@ -93,8 +93,8 @@ int wmain(int argc, wchar_t** argv) {
     if (!page) { fail("PAGE_LOAD_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 5; }
     const int width = (int)(pdf.GetPageWidthF(page));
     const int height = (int)(pdf.GetPageHeightF(page));
-    if (width < 1 || height < 1 || (uint64_t)width * (uint64_t)height > 40000000ULL) {
-      fail("PAGE_DIMENSIONS_UNSUPPORTED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 6;
+    if (width < 1 || height < 1 || (uint64_t)width * (uint64_t)height > 8000000ULL) {
+      fail("PAGE_DIMENSIONS_UNSUPPORTED_MAX_8MP"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 6;
     }
     // FPDFBitmap_BGRA = 4. Grayscale (1) is not a four-byte pixel format.
     FPDF_BITMAP bitmap = pdf.BitmapCreate(width, height, 4);
