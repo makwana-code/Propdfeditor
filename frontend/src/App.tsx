@@ -510,7 +510,7 @@ function createWordBlob(pages: Array<{page:number;lines:string[]}>) {
   ]);
 }
 
-export default function App() {
+function WebApp() {
   const [document, setDocument] = useState<PdfDocument | null>(null);
   const sourceFileHandleRef = useRef<any>(null);
   const documentInputRef = useRef<HTMLInputElement>(null);
@@ -3623,4 +3623,9 @@ export default function App() {
     </div>}
     <footer className="studio-footer"><span role="status">{status}</span><span>ProPDF</span></footer>
   </main>;
+}
+
+export default function App() {
+  if (typeof window !== 'undefined' && window.proPdfDesktop) return <DesktopPdfWorkspace />;
+  return <WebApp />;
 }
