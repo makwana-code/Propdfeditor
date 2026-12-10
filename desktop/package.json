@@ -1,0 +1,48 @@
+{
+  "name": "propdf-studio-offline",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ProPDF Studio offline Windows desktop application",
+  "main": "main.cjs",
+  "scripts": {
+    "dev": "npm run build:web && electron .",
+    "build:web": "npm --prefix ../frontend run build",
+    "start": "electron .",
+    "dist:win": "npm run build:web && electron-builder --win nsis portable",
+    "dist:dir": "npm run build:web && electron-builder --dir"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.propdfstudio.offline",
+    "productName": "ProPDF Studio Offline",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "package.json",
+      "../frontend/dist/**/*"
+    ],
+    "extraMetadata": {
+      "main": "main.cjs"
+    },
+    "asar": true,
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}
