@@ -19,36 +19,31 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Install NuGet CLI
+        uses: NuGet/setup-nuget@v2
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm install
       - name: Install desktop packaging dependencies
         working-directory: desktop
         run: npm install
-      - name: Download pinned PDFium Windows x64 binary package
+      - name: Download pinned PDFium Windows x64 package
         run: nuget install bblanchon.PDFium.Win32 -Version 160.0.8193 -OutputDirectory desktop/native/vendor -ExcludeVersion
       - name: Configure native PDFium host
         run: cmake -S desktop/native -B desktop/native/build -A x64
       - name: Compile native PDFium host
         run: cmake --build desktop/native/build --config Release
-      - name: Stage native engine runtime
+      - name: Stage native engine runtime and license
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force desktop/native/bin | Out-Null
           Copy-Item desktop/native/build/Release/propdf-native.exe desktop/native/bin/
           Copy-Item desktop/native/build/Release/pdfium.dll desktop/native/bin/
-          Get-ChildItem desktop/native/vendor/bblanchon.PDFium.Win32 -Recurse -File | Where-Object { $_.Name -match '^(LICENSE|NOTICE)(\\..*)?
-      - name: Verify native PDFium open and page rendering\n        run: node desktop/native/smoke-test.cjs\n      - name: Build Windows installer and portable package
-        working-directory: desktop
-        run: npm run dist:win
-      - name: Upload desktop packages
-        uses: actions/upload-artifact@v4
-        with:
-          name: propdf-studio-offline-windows
-          path: desktop/release/*
-          if-no-files-found: error
-          retention-days: 14
- } | Copy-Item -Destination desktop/native/bin/ -Force
+          Get-ChildItem desktop/native/vendor/bblanchon.PDFium.Win32 -Recurse -File |
+            Where-Object { $_.Name -match '^(LICENSE|NOTICE)(\..*)?$' } |
+            Copy-Item -Destination desktop/native/bin/ -Force
+      - name: Verify native PDFium open and page rendering
+        run: node desktop/native/smoke-test.cjs
       - name: Build Windows installer and portable package
         working-directory: desktop
         run: npm run dist:win
