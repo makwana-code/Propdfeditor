@@ -9,6 +9,7 @@ const pdf = path.join(dir, 'smoke.pdf');
 const ppm = path.join(dir, 'page.ppm');
 
 function makePdf() {
+  const stream = 'BT /F1 18 Tf 30 100 Td (PDFium offline smoke test) Tj ET\\n';
   const objects = [
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
     '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
