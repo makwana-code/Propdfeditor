@@ -1,0 +1,36 @@
+export {};
+
+declare global {
+  interface Window {
+    proPdfDesktop?: {
+      getSystemInfo(): Promise<{
+        appVersion: string;
+        platform: string;
+        arch: string;
+        release: string;
+        totalMemoryBytes: number;
+        freeMemoryBytes: number;
+        cpuCores: number;
+        appDataPath: string;
+        tempPath: string;
+      }>;
+      openPdf(): Promise<null | {
+        documentId: string;
+        name: string;
+        sizeBytes: number;
+        modifiedMs: number;
+      }>;
+      readPdfRange(documentId: string, offset: number, length: number): Promise<{
+        offset: number;
+        bytesRead: number;
+        data: string;
+      }>;
+      closePdf(documentId: string): Promise<boolean>;
+      checkPath(filePath: string): Promise<{
+        sizeBytes: number;
+        isFile: boolean;
+        isDirectory: boolean;
+      }>;
+    };
+  }
+}
