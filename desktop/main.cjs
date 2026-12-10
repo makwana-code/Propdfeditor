@@ -150,9 +150,9 @@ ipcMain.handle('desktop:render-pdf-page', async (event, documentId, pageIndex) =
   try {
     const output = await runNativeEngine(['render', document.path, String(pageIndex), outputPath]);
     const stat = await fs.stat(outputPath);
-    if (!stat.isFile() || stat.size > 128 * 1024 * 1024) throw new Error('Rendered page exceeds the safe transfer limit.');
+    if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw new Error('Rendered page exceeds the 32 MB safe transfer limit.');
     const data = await fs.readFile(outputPath);
-    return { metadata: JSON.parse(output), data: data.toString('base64'), mimeType: 'image/x-portable-pixmap' };
+    return { metadata: JSON.parse(output), data: new Uint8Array(data), mimeType: 'image/x-portable-pixmap' };
   } finally {
     await fs.unlink(outputPath).catch(() => {});
   }
