@@ -28,6 +28,7 @@ declare global {
       }>;
       closePdf(documentId: string): Promise<boolean>;
       getPdfInfo(documentId: string): Promise<{ pageCount: number }>;
+      extractPdfPageText(documentId: string, pageIndex: number): Promise<string>;
       renderPdfPage(documentId: string, pageIndex: number): Promise<{
         metadata: { page: number; width: number; height: number; format: string };
         data: Uint8Array;
