@@ -563,11 +563,16 @@ function DesktopPdfWorkspace() {
   const [error, setError] = useState('');
   const [status, setStatus] = useState('Open a PDF stored on this computer.');
   const requestRef = useRef(0);
+  // Keep at most two rendered pages (current + one neighbour) in memory.
+  // This is a bounded LRU cache; it never grows with the document page count.
+  const pageCacheRef = useRef<Map<number, { dataUrl: string; usedAt: number }>>(new Map());
+  const cacheClockRef = useRef(0);
   const buttonStyle = { border: '1px solid #cbd5e1', borderRadius: 7, background: '#fff', padding: '8px 12px', color: '#17243b', cursor: 'pointer', fontWeight: 600 };
 
   async function closeCurrent() {
     requestRef.current++;
     setPreview(''); setExtractedText('');
+    pageCacheRef.current.clear();
     if (opened) await api.closePdf(opened.documentId).catch(() => false);
     setOpened(null); setPageCount(0); setPage(0);
     setStatus('Open a PDF stored on this computer.');
@@ -578,6 +583,7 @@ function DesktopPdfWorkspace() {
       const next = await api.openPdf();
       if (!next) return;
       if (opened) await api.closePdf(opened.documentId).catch(() => false);
+      pageCacheRef.current.clear();
       setOpened(next); setPreview(''); setExtractedText(''); setPage(0);
       const info = await api.getPdfInfo(next.documentId);
       setPageCount(info.pageCount);
@@ -649,14 +655,33 @@ function DesktopPdfWorkspace() {
     if (!opened || pageCount < 1) return;
     const request = ++requestRef.current;
     let active = true;
-    setBusy(true); setError('');
-    api.renderPdfPage(opened.documentId, page).then(result => {
-      if (!active || request !== requestRef.current) return;
-      setPreview(ppmToDataUrl(result.data));
-      setStatus(`Page ${page + 1} of ${pageCount.toLocaleString()} · ${result.metadata.width} × ${result.metadata.height} px`);
-    }).catch(e => {
-      if (active && request === requestRef.current) setError(e instanceof Error ? e.message : String(e));
-    }).finally(() => { if (active && request === requestRef.current) setBusy(false); });
+    const cached = pageCacheRef.current.get(page);
+    if (cached) {
+      cached.usedAt = ++cacheClockRef.current;
+      setPreview(cached.dataUrl);
+      setBusy(false);
+      setStatus(`Page ${page + 1} of ${pageCount.toLocaleString()} · loaded from local page cache`);
+    } else {
+      setBusy(true); setError('');
+      api.renderPdfPage(opened.documentId, page).then(result => {
+        if (!active || request !== requestRef.current) return;
+        const dataUrl = ppmToDataUrl(result.data);
+        pageCacheRef.current.set(page, { dataUrl, usedAt: ++cacheClockRef.current });
+        while (pageCacheRef.current.size > 2) {
+          let oldestPage = -1;
+          let oldestUse = Number.POSITIVE_INFINITY;
+          for (const [index, item] of pageCacheRef.current) {
+            if (item.usedAt < oldestUse) { oldestUse = item.usedAt; oldestPage = index; }
+          }
+          if (oldestPage < 0) break;
+          pageCacheRef.current.delete(oldestPage);
+        }
+        setPreview(dataUrl);
+        setStatus(`Page ${page + 1} of ${pageCount.toLocaleString()} · ${result.metadata.width} × ${result.metadata.height} px`);
+      }).catch(e => {
+        if (active && request === requestRef.current) setError(e instanceof Error ? e.message : String(e));
+      }).finally(() => { if (active && request === requestRef.current) setBusy(false); });
+    }
     return () => { active = false; };
   }, [opened?.documentId, page, pageCount, api]);
   useEffect(() => () => { if (opened) void api.closePdf(opened.documentId); }, [opened?.documentId]);
