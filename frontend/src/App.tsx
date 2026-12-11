@@ -1044,12 +1044,28 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
     if (!document) return;
     const key = document.file.name.toLocaleLowerCase() + '|' + document.file.size + '|' + document.file.lastModified;
     const snapshot: EditorSnapshot = { annotations, comments, strokes };
-    const timer = window.setTimeout(() => {
+    let writeInProgress = false;
+    const persistSnapshot = () => {
+      if (writeInProgress) return;
+      writeInProgress = true;
       void writeOfflineJournal(key, snapshot).catch(() => {
         setStatus('Local autosave could not be written. Please save or download your edited PDF.');
+      }).finally(() => {
+        writeInProgress = false;
       });
-    }, 900);
-    return () => window.clearTimeout(timer);
+    };
+    const timer = window.setTimeout(persistSnapshot, 900);
+    const onPageHide = () => persistSnapshot();
+    const onVisibilityChange = () => {
+      if (window.document.visibilityState === 'hidden') persistSnapshot();
+    };
+    window.addEventListener('pagehide', onPageHide);
+    window.document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', onPageHide);
+      window.document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [document?.file.name, document?.file.size, document?.file.lastModified, annotations, comments, strokes]);
 
   function undoEdit() {
