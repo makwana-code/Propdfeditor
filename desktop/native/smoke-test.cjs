@@ -47,7 +47,15 @@ try {
   if (render.width !== 300 || render.height !== 200) throw new Error('Unexpected page dimensions.');
   const image = fs.readFileSync(ppm);
   if (image.subarray(0, 3).toString('ascii') !== 'P6\n') throw new Error('Rendered output is not a PPM image.');
-  console.log('PDFium smoke test passed: open, page count, text extraction, add text, save, reopen, render, and PPM output.');
+  const largePdf = make150kPagePdf();
+  const largeInfo = JSON.parse(execFileSync(exe, ['info', largePdf], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trim());
+  if (largeInfo.pageCount !== 150000) throw new Error('Native PDFium did not report all 150,000 pages.');
+  const lastPageText = execFileSync(exe, ['text', largePdf, '149999'], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trim();
+  if (lastPageText.length !== 0) throw new Error('Expected the final blank fixture page to have no text.');
+  const lastPagePpm = path.join(dir, 'last-page.ppm');
+  const lastPageRender = JSON.parse(execFileSync(exe, ['render', largePdf, '149999', lastPagePpm], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trim());
+  if (lastPageRender.width !== 300 || lastPageRender.height !== 200) throw new Error('Could not render page 150,000 from the native large-page fixture.');
+  console.log('PDFium smoke test passed: normal open/edit/export/reopen/render plus native metadata, final-page text and final-page render for a 150,000-page fixture. This does not certify 30 GB files or the React editor UI.');
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
 }
