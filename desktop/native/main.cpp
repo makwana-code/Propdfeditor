@@ -6,11 +6,31 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include <cmath>
 
 using FPDF_DOCUMENT = void*;
 using FPDF_PAGE = void*;
 using FPDF_BITMAP = void*;
 using FPDF_TEXTPAGE = void*;
+using FPDF_PAGEOBJECT = void*;
+
+struct FPDF_FILEWRITE {
+  int version;
+  int (__cdecl *WriteBlock)(FPDF_FILEWRITE*, const void*, unsigned long);
+};
+struct FileWriterContext {
+  FPDF_FILEWRITE interface;
+  FILE* file;
+  bool failed;
+};
+static int __cdecl writePdfBlock(FPDF_FILEWRITE* writer, const void* data, unsigned long size) {
+  auto* context = reinterpret_cast<FileWriterContext*>(writer);
+  if (!context->file || std::fwrite(data, 1, size, context->file) != size) {
+    context->failed = true;
+    return 0;
+  }
+  return 1;
+}
 
 struct PdfiumApi {
   HMODULE dll = nullptr;
@@ -33,6 +53,14 @@ struct PdfiumApi {
   void (__cdecl *TextClosePage)(FPDF_TEXTPAGE) = nullptr;
   int (__cdecl *TextCountChars)(FPDF_TEXTPAGE) = nullptr;
   unsigned int (__cdecl *TextGetUnicode)(FPDF_TEXTPAGE, int) = nullptr;
+  FPDF_PAGEOBJECT (__cdecl *PageObjNewTextObj)(FPDF_DOCUMENT, const char*, float) = nullptr;
+  int (__cdecl *TextSetText)(FPDF_PAGEOBJECT, const unsigned short*) = nullptr;
+  int (__cdecl *PageObjSetFillColor)(FPDF_PAGEOBJECT, unsigned int, unsigned int, unsigned int, unsigned int) = nullptr;
+  void (__cdecl *PageObjTransform)(FPDF_PAGEOBJECT, double, double, double, double, double, double) = nullptr;
+  void (__cdecl *PageInsertObject)(FPDF_PAGE, FPDF_PAGEOBJECT) = nullptr;
+  int (__cdecl *PageGenerateContent)(FPDF_PAGE) = nullptr;
+  void (__cdecl *PageObjDestroy)(FPDF_PAGEOBJECT) = nullptr;
+  int (__cdecl *SaveAsCopy)(FPDF_DOCUMENT, FPDF_FILEWRITE*, unsigned long) = nullptr;
 
   template <typename T> bool bind(T& target, const char* name) {
     target = reinterpret_cast<T>(GetProcAddress(dll, name));
@@ -61,7 +89,15 @@ struct PdfiumApi {
       bind(TextLoadPage, "FPDFText_LoadPage") &&
       bind(TextClosePage, "FPDFText_ClosePage") &&
       bind(TextCountChars, "FPDFText_CountChars") &&
-      bind(TextGetUnicode, "FPDFText_GetUnicode");
+      bind(TextGetUnicode, "FPDFText_GetUnicode") &&
+      bind(PageObjNewTextObj, "FPDFPageObj_NewTextObj") &&
+      bind(TextSetText, "FPDFText_SetText") &&
+      bind(PageObjSetFillColor, "FPDFPageObj_SetFillColor") &&
+      bind(PageObjTransform, "FPDFPageObj_Transform") &&
+      bind(PageInsertObject, "FPDFPage_InsertObject") &&
+      bind(PageGenerateContent, "FPDFPage_GenerateContent") &&
+      bind(PageObjDestroy, "FPDFPageObj_Destroy") &&
+      bind(SaveAsCopy, "FPDF_SaveAsCopy");
   }
 
   ~PdfiumApi() { if (dll) FreeLibrary(dll); }
@@ -77,7 +113,7 @@ static std::string toUtf8(const std::wstring& value) {
 static void fail(const char* message) { std::cerr << message << std::endl; }
 
 int wmain(int argc, wchar_t** argv) {
-  if (argc < 3) { fail("Usage: propdf-native.exe info <file.pdf> | text <file.pdf> <zero-based-page> | render <file.pdf> <zero-based-page> <output.ppm>"); return 2; }
+  if (argc < 3) { fail("Usage: propdf-native.exe info <file.pdf> | text <file.pdf> <zero-based-page> | render <file.pdf> <zero-based-page> <output.ppm> | add-text <input.pdf> <output.pdf> <zero-based-page> <x> <y> <font-size> <text>"); return 2; }
   const std::wstring command = argv[1];
   const std::string filePath = toUtf8(argv[2]);
 
@@ -86,6 +122,50 @@ int wmain(int argc, wchar_t** argv) {
   pdf.InitLibrary();
   FPDF_DOCUMENT document = pdf.LoadDocument(filePath.c_str(), nullptr);
   if (!document) { fail("PDF_OPEN_FAILED"); pdf.DestroyLibrary(); return 3; }
+
+  if (command == L"add-text" && argc >= 9) {
+    wchar_t* end = nullptr;
+    const long pageIndex = wcstol(argv[4], &end, 10);
+    if (!end || *end != L'\\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document)) {
+      fail("PAGE_OUT_OF_RANGE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 4;
+    }
+    wchar_t* numberEnd = nullptr;
+    const double x = wcstod(argv[5], &numberEnd);
+    if (!numberEnd || *numberEnd != L'\\0' || !std::isfinite(x)) { fail("INVALID_X_COORDINATE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
+    const double y = wcstod(argv[6], &numberEnd);
+    if (!numberEnd || *numberEnd != L'\\0' || !std::isfinite(y)) { fail("INVALID_Y_COORDINATE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
+    const double fontSize = wcstod(argv[7], &numberEnd);
+    if (!numberEnd || *numberEnd != L'\\0' || !std::isfinite(fontSize) || fontSize < 1 || fontSize > 300) {
+      fail("FONT_SIZE_MUST_BE_1_TO_300"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14;
+    }
+    FPDF_PAGE page = pdf.LoadPage(document, (int)pageIndex);
+    if (!page) { fail("PAGE_LOAD_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 5; }
+    FPDF_PAGEOBJECT textObject = pdf.PageObjNewTextObj(document, "Helvetica", (float)fontSize);
+    if (!textObject) { fail("TEXT_OBJECT_CREATE_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 15; }
+    const int textSet = pdf.TextSetText(textObject, reinterpret_cast<const unsigned short*>(argv[8]));
+    if (!textSet || !pdf.PageObjSetFillColor(textObject, 0, 0, 0, 255)) {
+      fail("TEXT_OBJECT_CONFIGURATION_FAILED"); pdf.PageObjDestroy(textObject); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 16;
+    }
+    pdf.PageObjTransform(textObject, 1, 0, 0, 1, x, y);
+    pdf.PageInsertObject(page, textObject);
+    if (!pdf.PageGenerateContent(page)) {
+      fail("PAGE_CONTENT_GENERATION_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 17;
+    }
+    const std::string outputPath = toUtf8(argv[3]);
+    FILE* output = nullptr;
+    fopen_s(&output, outputPath.c_str(), "wb");
+    if (!output) { fail("OUTPUT_CREATE_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 8; }
+    FileWriterContext writer{{1, writePdfBlock}, output, false};
+    const int saved = pdf.SaveAsCopy(document, &writer.interface, 0);
+    const int flushed = std::fflush(output);
+    const int closed = std::fclose(output);
+    pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary();
+    if (!saved || writer.failed || flushed != 0 || closed != 0) {
+      std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+    }
+    std::cout << "{\\"saved\\":true,\\"page\\":" << pageIndex << "}" << std::endl;
+    return 0;
+  }
 
   if (command == L"info") {
     std::cout << "{\"pageCount\":" << pdf.GetPageCount(document) << "}" << std::endl;
