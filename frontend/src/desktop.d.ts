@@ -14,6 +14,7 @@ declare global {
         appDataPath: string;
         tempPath: string;
       }>;
+      savePdfCopy(documentId: string): Promise<null | { name: string; sizeBytes: number }>;
       openPdf(): Promise<null | {
         documentId: string;
         name: string;
