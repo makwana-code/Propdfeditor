@@ -558,6 +558,10 @@ function DesktopPdfWorkspace() {
   const [extractedText, setExtractedText] = useState('');
   const [textBusy, setTextBusy] = useState(false);
   const [findQuery, setFindQuery] = useState('');
+  const [insertText, setInsertText] = useState('');
+  const [insertX, setInsertX] = useState('40');
+  const [insertY, setInsertY] = useState('40');
+  const [insertFontSize, setInsertFontSize] = useState('14');
   const [findResult, setFindResult] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -598,6 +602,19 @@ function DesktopPdfWorkspace() {
       const saved = await api.savePdfCopy(opened.documentId);
       if (!saved) return;
       setStatus(`Saved copy · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function addTextToPdf() {
+    if (!opened || !insertText.trim()) return;
+    setBusy(true); setError('');
+    try {
+      const saved = await api.addText(opened.documentId, page, Number(insertX), Number(insertY), Number(insertFontSize), insertText);
+      if (!saved) return;
+      setStatus(`Exported edited PDF · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${saved.pageCount.toLocaleString()} pages. Original remains unchanged.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -713,6 +730,11 @@ function DesktopPdfWorkspace() {
       <span style={{color:'#64748b',fontSize:12}}>Local desktop workspace</span><span style={{flex:1}}/>
       <button style={buttonStyle} onClick={()=>void openPdf()} disabled={busy}>Open PDF</button>
       <button style={buttonStyle} onClick={()=>void saveCopy()} disabled={!opened||busy}>Save a Copy</button>
+      <input aria-label="Text to insert" placeholder="Text to add (English)" value={insertText} onChange={e=>setInsertText(e.target.value)} disabled={!opened||busy} style={{width:130,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <input aria-label="Text X position in points" title="X position (PDF points)" value={insertX} onChange={e=>setInsertX(e.target.value)} disabled={!opened||busy} style={{width:48,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <input aria-label="Text Y position in points" title="Y position (PDF points)" value={insertY} onChange={e=>setInsertY(e.target.value)} disabled={!opened||busy} style={{width:48,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <input aria-label="Inserted text font size" title="Font size (points)" value={insertFontSize} onChange={e=>setInsertFontSize(e.target.value)} disabled={!opened||busy} style={{width:42,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <button style={buttonStyle} onClick={()=>void addTextToPdf()} disabled={!opened||busy||!insertText.trim()}>Add Text & Export</button>
       <button style={buttonStyle} onClick={()=>void extractCurrentPageText()} disabled={!opened||busy||textBusy}>Extract Page Text</button>
       <input aria-label="Find text on current page" placeholder="Find on page…" value={findQuery} onChange={e=>setFindQuery(e.target.value)} disabled={!opened||busy} style={{width:145,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void findOnCurrentPage()} disabled={!opened||busy||textBusy||!findQuery.trim()}>Find</button>
