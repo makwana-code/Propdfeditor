@@ -2867,6 +2867,169 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
     void exportPdf(false);
   }
 
+  async function exportSecureRedactedPdf() {
+    if (!document || busy) return;
+    const masks = annotations.filter(item => item.kind === 'whiteout');
+    if (!masks.length) {
+      setStatus('Add at least one whiteout mask before creating a secure redacted copy.');
+      return;
+    }
+    const confirmed = window.confirm(
+      'Create a SECURE REDACTED copy? Every page will be flattened into a new image-only PDF. The selected whiteout regions will be burned into the page pixels. Text selection/search, links, forms, attachments, metadata and all non-whiteout editor changes will not be preserved. The original PDF will remain unchanged. Continue?'
+    );
+    if (!confirmed) return;
+
+    setBusy(true);
+    setStatus('Preparing secure redacted PDF…');
+    let sourceTask: any = null;
+    let verifyTask: any = null;
+    try {
+      sourceTask = pdfjs.getDocument({
+        data: new Uint8Array(document.bytes.slice(0)),
+        useSystemFonts: true,
+        isEvalSupported: false
+      });
+      const sourcePdf = await sourceTask.promise;
+      if (sourcePdf.numPages !== document.pages) {
+        throw new Error('Source page-count validation failed. No redacted file was created.');
+      }
+
+      const redactedPdf = await PDFDocument.create();
+      const masksByPage = new Map<number, TextAnnotation[]>();
+      for (const mask of masks) {
+        if (!Number.isInteger(mask.page) || mask.page < 1 || mask.page > sourcePdf.numPages ||
+            ![mask.x, mask.y, mask.w, mask.h].every(Number.isFinite) ||
+            mask.x < 0 || mask.y < 0 || mask.w <= 0 || mask.h <= 0 ||
+            mask.x + mask.w > 1.0001 || mask.y + mask.h > 1.0001) {
+          throw new Error('A redaction mask has invalid page coordinates. No file was exported.');
+        }
+        const pageMasks = masksByPage.get(mask.page) || [];
+        pageMasks.push(mask);
+        masksByPage.set(mask.page, pageMasks);
+      }
+
+      const verificationPoints: Array<{ page: number; x: number; y: number }> = [];
+      for (let pageNumber = 1; pageNumber <= sourcePdf.numPages; pageNumber++) {
+        setStatus('Flattening page ' + pageNumber.toLocaleString() + ' of ' + sourcePdf.numPages.toLocaleString() + '…');
+        const sourcePage = await sourcePdf.getPage(pageNumber);
+        const scale = 2;
+        const viewport = sourcePage.getViewport({ scale });
+        const canvas = window.document.createElement('canvas');
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        const context = canvas.getContext('2d', { alpha: false });
+        if (!context) throw new Error('Could not create a page rasterization surface.');
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        await sourcePage.render({
+          canvasContext: context,
+          viewport,
+          intent: 'print',
+          annotationMode: 2
+        }).promise;
+
+        const pageMasks = masksByPage.get(pageNumber) || [];
+        for (const mask of pageMasks) {
+          const left = Math.max(0, Math.floor(mask.x * viewport.width));
+          const top = Math.max(0, Math.floor(mask.y * viewport.height));
+          const right = Math.min(canvas.width, Math.ceil((mask.x + mask.w) * viewport.width));
+          const bottom = Math.min(canvas.height, Math.ceil((mask.y + mask.h) * viewport.height));
+          if (right <= left || bottom <= top) throw new Error('A redaction mask is too small or outside the visible page.');
+          context.save();
+          context.globalCompositeOperation = 'source-over';
+          context.fillStyle = '#ffffff';
+          context.fillRect(left, top, right - left, bottom - top);
+          context.restore();
+          verificationPoints.push({
+            page: pageNumber,
+            x: Math.min(canvas.width - 1, Math.max(0, Math.floor((left + right) / 2))),
+            y: Math.min(canvas.height - 1, Math.max(0, Math.floor((top + bottom) / 2)))
+          });
+        }
+
+        const pngBlob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not encode flattened page ' + pageNumber + '.')), 'image/png');
+        });
+        const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+        const image = await redactedPdf.embedPng(pngBytes);
+        const outputPage = redactedPdf.addPage([viewport.width / scale, viewport.height / scale]);
+        outputPage.drawImage(image, {
+          x: 0, y: 0,
+          width: viewport.width / scale,
+          height: viewport.height / scale
+        });
+        canvas.width = 0;
+        canvas.height = 0;
+        sourcePage.cleanup();
+      }
+      await sourcePdf.destroy();
+      sourceTask = null;
+
+      setStatus('Validating redacted PDF…');
+      const outputBytes = await redactedPdf.save({ useObjectStreams: false });
+      verifyTask = pdfjs.getDocument({
+        data: new Uint8Array(outputBytes.slice(0)),
+        isEvalSupported: false
+      });
+      const verifiedPdf = await verifyTask.promise;
+      if (verifiedPdf.numPages !== document.pages) {
+        throw new Error('Redacted output page-count verification failed.');
+      }
+      for (let pageNumber = 1; pageNumber <= verifiedPdf.numPages; pageNumber++) {
+        const verifiedPage = await verifiedPdf.getPage(pageNumber);
+        const textContent = await verifiedPage.getTextContent();
+        if (textContent.items.length !== 0) {
+          throw new Error('Redacted output still contains selectable text on page ' + pageNumber + '. Export was blocked.');
+        }
+        verifiedPage.cleanup();
+      }
+      for (const point of verificationPoints) {
+        const verifiedPage = await verifiedPdf.getPage(point.page);
+        const viewport = verifiedPage.getViewport({ scale: 2 });
+        const canvas = window.document.createElement('canvas');
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        const context = canvas.getContext('2d', { willReadFrequently: true });
+        if (!context) throw new Error('Could not verify the redacted page pixels.');
+        await verifiedPage.render({ canvasContext: context, viewport, intent: 'print', annotationMode: 0 }).promise;
+        const pixel = context.getImageData(
+          Math.min(canvas.width - 1, point.x),
+          Math.min(canvas.height - 1, point.y),
+          1, 1
+        ).data;
+        canvas.width = 0;
+        canvas.height = 0;
+        verifiedPage.cleanup();
+        if (pixel[0] < 250 || pixel[1] < 250 || pixel[2] < 250 || pixel[3] !== 255) {
+          throw new Error('A redaction mask did not remain opaque white after reopening the exported PDF.');
+        }
+      }
+      await verifiedPdf.destroy();
+      verifyTask = null;
+
+      const blob = new Blob([outputBytes], { type: 'application/pdf' });
+      if (blob.size < 100 || new TextDecoder().decode(new Uint8Array(outputBytes.slice(0, 5))) !== '%PDF-') {
+        throw new Error('Redacted output failed the PDF file validation.');
+      }
+      const baseName = document.file.name.replace(/\.pdf$/i, '') || 'document';
+      const downloadName = baseName + '-secure-redacted-flattened.pdf';
+      const url = URL.createObjectURL(blob);
+      const link = window.document.createElement('a');
+      link.href = url;
+      link.download = downloadName;
+      link.rel = 'noopener';
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      setStatus('Secure redacted copy created and reopened successfully. Page count, absence of selectable text and redaction pixels were verified. Original PDF unchanged.');
+    } catch (error) {
+      setStatus('Secure redaction export stopped: ' + (error instanceof Error ? error.message : 'Unknown error') + '. The original PDF and editor changes remain unchanged.');
+    } finally {
+      if (sourceTask) await sourceTask.destroy().catch(() => {});
+      if (verifyTask) await verifyTask.destroy().catch(() => {});
+      setBusy(false);
+    }
+  }
+
   async function exportPdf(saveToFile = false, downloadHandle: any = null) {
     if (!document) return;
     let saveHandle: any = downloadHandle || (saveToFile ? sourceFileHandleRef.current : null);
@@ -3850,6 +4013,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       <button className="toolbar-button" disabled={!document||busy} onClick={()=>void confirmAndSavePdf()}>💾 Save</button>
       {!isDesktopOffline && <button className="toolbar-button" disabled={!document||busy} onClick={()=>void saveToCloud()}>☁ Save to cloud</button>}
       <button className="toolbar-button primary-toolbar" disabled={!document||busy} onClick={startPdfDownload}>{busy?'Preparing…':'⬇ Download'}</button>
+      <button className="toolbar-button" disabled={!document||busy||!annotations.some(item=>item.kind==='whiteout')} onClick={()=>void exportSecureRedactedPdf()} title="Creates a new flattened image-only PDF with whiteout masks permanently burned into page pixels. Other editor changes are not included.">Secure Redact & Flatten</button>
       
     </nav>
 
