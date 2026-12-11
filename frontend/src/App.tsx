@@ -2425,8 +2425,8 @@ function WebApp() {
       const localAsset = (relativePath: string) => new URL('./tesseract/' + relativePath, window.location.href).toString();
       worker = await createWorker(ocrLanguage, 1, {
         workerPath: localAsset('worker.min.js'),
-        corePath: localAsset('core/'),
-        langPath: localAsset('lang/'),
+        corePath: localAsset('core'),
+        langPath: localAsset('lang'),
         workerBlobURL: false,
         logger: (message: any) => {
           if (message.status === 'recognizing text' && Number.isFinite(message.progress)) {
