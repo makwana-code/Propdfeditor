@@ -409,6 +409,61 @@ type EditorSnapshot = { annotations: TextAnnotation[]; comments: PdfComment[]; s
 type EditorHistoryItem = { id: string; label: string; createdAt: number; snapshot: EditorSnapshot };
 type ResizeSession = { id: string; edge: string; startX: number; startY: number; start: TextAnnotation; pageWidth: number; pageHeight: number };
 
+type OfflineJournalRecord = { key: string; updatedAt: number; snapshot: EditorSnapshot };
+const OFFLINE_JOURNAL_DB = 'propdf-offline-journal-v1';
+
+function openOfflineJournalDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = window.indexedDB.open(OFFLINE_JOURNAL_DB, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains('journals')) db.createObjectStore('journals', { keyPath: 'key' });
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Could not open local autosave storage.'));
+  });
+}
+
+async function readOfflineJournal(key: string): Promise<EditorSnapshot | null> {
+  const db = await openOfflineJournalDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('journals', 'readonly');
+    const request = tx.objectStore('journals').get(key);
+    let snapshot: EditorSnapshot | null = null;
+    request.onsuccess = () => {
+      const record = request.result as OfflineJournalRecord | undefined;
+      snapshot = record?.snapshot || null;
+    };
+    request.onerror = () => reject(request.error || new Error('Could not read local autosave.'));
+    tx.oncomplete = () => { db.close(); resolve(snapshot); };
+    tx.onerror = () => { db.close(); reject(tx.error || new Error('Could not read local autosave.')); };
+    tx.onabort = () => { db.close(); reject(tx.error || new Error('Local autosave read was interrupted.')); };
+  });
+}
+
+async function writeOfflineJournal(key: string, snapshot: EditorSnapshot): Promise<void> {
+  const db = await openOfflineJournalDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('journals', 'readwrite');
+    tx.objectStore('journals').put({ key, updatedAt: Date.now(), snapshot } satisfies OfflineJournalRecord);
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error || new Error('Could not write local autosave.')); };
+    tx.onabort = () => { db.close(); reject(tx.error || new Error('Local autosave write was interrupted.')); };
+  });
+}
+
+async function deleteOfflineJournal(key: string): Promise<void> {
+  const db = await openOfflineJournalDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('journals', 'readwrite');
+    tx.objectStore('journals').delete(key);
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error || new Error('Could not clear local autosave.')); };
+    tx.onabort = () => { db.close(); reject(tx.error || new Error('Clearing local autosave was interrupted.')); };
+  });
+}
+
+
 
 function officeXmlEscape(value: string) {
   return value.replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[char] as string))
@@ -766,6 +821,7 @@ function DesktopPdfWorkspace() {
 }
 
 function WebApp() {
+  const isDesktopOffline = typeof window !== 'undefined' && Boolean((window as any).proPdfDesktop);
   const [document, setDocument] = useState<PdfDocument | null>(null);
   const sourceFileHandleRef = useRef<any>(null);
   const documentInputRef = useRef<HTMLInputElement>(null);
@@ -978,6 +1034,21 @@ function WebApp() {
     lastSnapshotRef.current = current;
     setHistoryItems(items => [...items.slice(-99), {id:crypto.randomUUID(),label:'Edit step '+(items.length+1),createdAt:Date.now(),snapshot:current}]);
   }, [annotations, comments, strokes]);
+
+  // Persist edit operations locally in IndexedDB. The source PDF itself is never
+  // copied into the journal; recovery is offered only when the same file
+  // fingerprint (name, size and modified time) is opened again.
+  useEffect(() => {
+    if (!document) return;
+    const key = document.file.name.toLocaleLowerCase() + '|' + document.file.size + '|' + document.file.lastModified;
+    const snapshot: EditorSnapshot = { annotations, comments, strokes };
+    const timer = window.setTimeout(() => {
+      void writeOfflineJournal(key, snapshot).catch(() => {
+        setStatus('Local autosave could not be written. Please save or download your edited PDF.');
+      });
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [document?.file.name, document?.file.size, document?.file.lastModified, annotations, comments, strokes]);
 
   function undoEdit() {
     const previous = undoRef.current.pop(); if (!previous) return;
@@ -2110,6 +2181,18 @@ function WebApp() {
       const parsed = await PDFDocument.load(bytes);
       const pageCount = parsed.getPageCount();
       if (pageCount > MAX_PDF_PAGES) { setStatus('This PDF has '+pageCount.toLocaleString()+' pages. ProPDF currently supports up to 5,000 pages per PDF.'); return; }
+      const journalKey = file.name.toLocaleLowerCase() + '|' + file.size + '|' + file.lastModified;
+      let recoveredSnapshot: EditorSnapshot | null = null;
+      try {
+        const savedJournal = await readOfflineJournal(journalKey);
+        if (savedJournal) {
+          const restore = window.confirm('A local autosave was found for "' + file.name + '".\n\nRestore your unsaved text, image, whiteout, comment and drawing edits?');
+          if (restore) recoveredSnapshot = savedJournal;
+          else await deleteOfflineJournal(journalKey);
+        }
+      } catch {
+        setStatus('PDF opened. Local autosave storage is unavailable on this device.');
+      }
       setDocument({ file, bytes, pages: pageCount });
       setContinuousView(true);
       pageMetricsRef.current.clear();
@@ -2120,8 +2203,8 @@ function WebApp() {
       const entries:Array<{title:string;page:number}> = [];
       const visit = async (nodes:any[]) => { for (const node of nodes || []) { let target:any=node.dest; if (typeof target === 'string') target=await pdfView.getDestination(target); let targetPage=1; if (Array.isArray(target) && target[0]) { try { targetPage=(await pdfView.getPageIndex(target[0]))+1; } catch {} } entries.push({title:String(node.title||'Untitled bookmark'),page:targetPage}); if (node.items?.length) await visit(node.items); } };
       await visit(outline || []); setBookmarks(entries); setSearchResults([]); setTextHits([]);
-      setPage(1); setZoom(100); setActivePanel('pages'); setTool('edit'); setAnnotations([]); setComments([]); setStrokes([]); setOcrPages({}); setOcrWords({}); undoRef.current=[]; redoRef.current=[]; const cleanSnapshot: EditorSnapshot = {annotations:[],comments:[],strokes:[]}; lastSnapshotRef.current=cleanSnapshot; setSelectedId(null); setEditingTextId(null); setHistoryItems([{id:crypto.randomUUID(),label:'Document opened',createdAt:Date.now(),snapshot:cleanSnapshot}]); copiedAnnotationRef.current=null;
-      setStatus(file.name + ' · ' + parsed.getPageCount() + ' pages. Edit Text is active: click any existing PDF text to change it.');
+      setPage(1); setZoom(100); setActivePanel('pages'); setTool('edit'); const cleanSnapshot: EditorSnapshot = recoveredSnapshot || {annotations:[],comments:[],strokes:[]}; setAnnotations(cleanSnapshot.annotations); setComments(cleanSnapshot.comments); setStrokes(cleanSnapshot.strokes); setOcrPages({}); setOcrWords({}); undoRef.current=[]; redoRef.current=[]; lastSnapshotRef.current=cleanSnapshot; setSelectedId(null); setEditingTextId(null); setHistoryItems([{id:crypto.randomUUID(),label:recoveredSnapshot?'Recovered local edits':'Document opened',createdAt:Date.now(),snapshot:cleanSnapshot}]); copiedAnnotationRef.current=null;
+      setStatus(file.name + ' · ' + parsed.getPageCount() + ' pages. ' + (recoveredSnapshot?'Local autosave restored. ':'') + 'Edit Text is active: click any existing PDF text to change it.');
     } catch { setStatus('Could not open this PDF. It may be damaged or password protected.'); }
   }
 
@@ -3713,8 +3796,8 @@ function WebApp() {
 
   return <main className="app-shell pdf-studio">
     <header className="studio-header">
-      <div className="brand"><span className="logo">P</span><div><b>ProPDF</b><small>Edit PDFs in your browser</small></div></div>
-      <div className="cloud-account">{cloudUser ? <><span>{cloudUser.email || "Signed in"}</span><button className="sign-in" type="button" onClick={()=>void openFromCloud()}>My cloud files</button><button className="sign-in" type="button" onClick={()=>void signOutCloud()}>Sign out</button></> : <button className="sign-in" type="button" onClick={()=>void signInOrUp()}>Sign in</button>}</div>
+      <div className="brand"><span className="logo">P</span><div><b>ProPDF</b><small>{isDesktopOffline ? 'Offline PDF editor' : 'Edit PDFs in your browser'}</small></div></div>
+      {!isDesktopOffline && <div className="cloud-account">{cloudUser ? <><span>{cloudUser.email || "Signed in"}</span><button className="sign-in" type="button" onClick={()=>void openFromCloud()}>My cloud files</button><button className="sign-in" type="button" onClick={()=>void signOutCloud()}>Sign out</button></> : <button className="sign-in" type="button" onClick={()=>void signInOrUp()}>Sign in</button>}</div>
     </header>
 
     <nav className="studio-toolbar" aria-label="PDF editing toolbar">
@@ -3756,7 +3839,7 @@ function WebApp() {
       <label className="toolbar-zoom-control" title="Type 25–500 and press Enter"><input className="toolbar-zoom-input" aria-label="PDF zoom percentage" type="number" min="25" max="500" step="1" disabled={!document} value={zoomInput} onFocus={()=>setZoomInput(String(Math.round(fitZoom*zoom/100)))} onChange={event=>setZoomInput(event.target.value)} onBlur={()=>{const value=Number(zoomInput);if(Number.isFinite(value)&&value>=25&&value<=500)setZoom(Math.round(value/Math.max(1,fitZoom)*100));else setZoomInput(String(Math.round(fitZoom*zoom/100)));}} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();event.currentTarget.blur();}}}/> <span>%</span></label>
       <button className="toolbar-button" disabled={!document} onClick={()=>setZoom(z=>Math.min(300,z+10))}>＋</button>
       <button className="toolbar-button" disabled={!document||busy} onClick={()=>void confirmAndSavePdf()}>💾 Save</button>
-      <button className="toolbar-button" disabled={!document||busy} onClick={()=>void saveToCloud()}>☁ Save to cloud</button>
+      {!isDesktopOffline && <button className="toolbar-button" disabled={!document||busy} onClick={()=>void saveToCloud()}>☁ Save to cloud</button>}
       <button className="toolbar-button primary-toolbar" disabled={!document||busy} onClick={startPdfDownload}>{busy?'Preparing…':'⬇ Download'}</button>
       
     </nav>
