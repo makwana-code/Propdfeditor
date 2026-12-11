@@ -63,18 +63,21 @@ For each run record: app version, commit SHA, Windows edition/build, CPU, RAM, f
 Implemented on `feature/offline-30gb-150k-pages`:
 - Electron local-file open and PDFium page-count lookup.
 - Single-page raster rendering with an 8 MP raster limit.
+- Two-page LRU raster cache with one adjacent-page prefetch (partial viewer virtualization; not a thumbnail grid).
 - Page-level text extraction with a 500,000-character native page limit and 2 MB IPC output limit.
 - Current-page text search (not whole-document indexing/search).
 - Keyboard page navigation (arrow keys/PageUp/PageDown) and zoom (+/-).
 - Save a Copy using a disk-backed copy to a sibling temporary file, disk-space preflight, source-change checks, size verification and rename publication.
-- Native smoke fixture now verifies page text extraction in addition to open/page count/render.
+- Native smoke fixture verifies page text extraction, add-text, edited PDF save/reopen, and rendering.
+- Native text insertion supports printable ASCII text, a selected zero-based page, X/Y coordinates in PDF points, and font size 1–300 pt. Export is a separate file; the original is preserved.
+- The add-text export path reopens the output, checks page count and confirms the inserted text is extractable before publishing the destination.
 
 These are implementation notes, not acceptance PASS results. Windows CI compilation and smoke verification must pass on the latest commit, and the packaged application still needs manual Windows install/launch tests. Save a Copy duplicates the original PDF; it does not export edits.
 
 Still not implemented or not validated:
-- Editing existing PDF content and exporting edits.
+- Editing/replacing existing PDF content (current text tool only adds new text); image insertion, whiteout/redaction, drawing and page operations.
 - Autosave, undo/redo and crash recovery.
-- Lazy thumbnail/page virtualization and bounded LRU cache.
+- Full visible-page virtualization and lazy thumbnail grid (only the two-page raster cache/prefetch is implemented).
 - Whole-document search/indexing.
 - Encryption/password UX and broad malformed-PDF handling.
 - 30 GB / 150,000-page synthetic and representative stress tests.
