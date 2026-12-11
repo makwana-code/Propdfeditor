@@ -15,6 +15,7 @@ declare global {
         tempPath: string;
       }>;
       savePdfCopy(documentId: string): Promise<null | { name: string; sizeBytes: number }>;
+      addText(documentId: string, pageIndex: number, x: number, y: number, fontSize: number, text: string): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
       openPdf(): Promise<null | {
         documentId: string;
         name: string;
