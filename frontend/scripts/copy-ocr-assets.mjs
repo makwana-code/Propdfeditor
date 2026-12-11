@@ -1,20 +1,34 @@
 import { cp, mkdir, copyFile, access } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const modules = path.resolve(root, '..', 'node_modules'); // npm workspaces hoist dependencies to the repository root.
+const modules = path.join(root, 'node_modules');
 const publicRoot = path.join(root, 'public', 'tesseract');
 const languageRoot = path.join(publicRoot, 'lang');
 const coreSource = path.join(modules, 'tesseract.js-core');
-const workerSource = path.join(modules, 'tesseract.js', 'dist', 'worker.min.js');
+const workerEntry = path.join(modules, 'tesseract.js', 'src', 'worker-script', 'browser', 'index.js');
 
 await mkdir(languageRoot, { recursive: true });
 await mkdir(path.join(publicRoot, 'core'), { recursive: true });
-
-await access(workerSource);
 await access(coreSource);
-await copyFile(workerSource, path.join(publicRoot, 'worker.min.js'));
+await access(workerEntry);
+
+// The npm package intentionally ships worker source rather than the generated
+// dist/worker.min.js bundle. Build that browser worker locally with Vite's
+// esbuild dependency so the packaged desktop app never fetches a CDN worker.
+await build({
+  entryPoints: [workerEntry],
+  bundle: true,
+  minify: true,
+  platform: 'browser',
+  format: 'iife',
+  target: ['es2020'],
+  outfile: path.join(publicRoot, 'worker.min.js'),
+  define: { 'process.env.NODE_ENV': '"production"' }
+});
+
 await cp(coreSource, path.join(publicRoot, 'core'), { recursive: true, force: true });
 
 for (const language of ['eng', 'hin', 'guj']) {
