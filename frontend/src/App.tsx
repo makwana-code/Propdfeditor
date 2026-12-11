@@ -581,6 +581,19 @@ function DesktopPdfWorkspace() {
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
+  async function saveCopy() {
+    if (!opened) return;
+    setBusy(true); setError('');
+    try {
+      const saved = await api.savePdfCopy(opened.documentId);
+      if (!saved) return;
+      setStatus(`Saved copy · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   useEffect(() => {
     if (!opened || pageCount < 1) return;
     const request = ++requestRef.current;
@@ -602,6 +615,7 @@ function DesktopPdfWorkspace() {
       <strong style={{fontSize:18}}>ProPDF Studio <span style={{color:'#2563eb'}}>Offline</span></strong>
       <span style={{color:'#64748b',fontSize:12}}>Local desktop workspace</span><span style={{flex:1}}/>
       <button style={buttonStyle} onClick={()=>void openPdf()} disabled={busy}>Open PDF</button>
+      <button style={buttonStyle} onClick={()=>void saveCopy()} disabled={!opened||busy}>Save a Copy</button>
       <button style={buttonStyle} onClick={()=>void closeCurrent()} disabled={!opened||busy}>Close</button>
     </header>
     <nav style={{display:'flex',alignItems:'center',justifyContent:'center',gap:10,padding:10,background:'#f8fafc',borderBottom:'1px solid #dbe3ed'}}>
@@ -623,7 +637,7 @@ function DesktopPdfWorkspace() {
       {preview && <img src={preview} alt={`PDF page ${page+1}`} style={{display:'block',width:`${zoom}%`,maxWidth:'none',height:'auto',background:'#fff',boxShadow:'0 3px 18px rgba(15,23,42,.18)'}}/>}
       {error && <div role="alert" style={{position:'fixed',bottom:54,left:'50%',transform:'translateX(-50%)',maxWidth:'80vw',padding:12,background:'#fff1f2',border:'1px solid #fecdd3',color:'#9f1239',borderRadius:8}}>{error}</div>}
     </section>
-    <footer style={{minHeight:34,display:'flex',alignItems:'center',padding:'0 14px',background:'#fff',borderTop:'1px solid #dbe3ed',fontSize:12,color:'#64748b'}}>{status}<span style={{flex:1}}/>Source PDF is read-only</footer>
+    <footer style={{minHeight:34,display:'flex',alignItems:'center',padding:'0 14px',background:'#fff',borderTop:'1px solid #dbe3ed',fontSize:12,color:'#64748b'}}>{status}<span style={{flex:1}}/>Original PDF stays unchanged</footer>
   </main>;
 }
 
