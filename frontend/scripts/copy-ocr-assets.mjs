@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const modules = path.join(root, 'node_modules');
+const modules = path.resolve(root, '..', 'node_modules'); // npm workspaces hoist dependencies to the repository root.
 const publicRoot = path.join(root, 'public', 'tesseract');
 const languageRoot = path.join(publicRoot, 'lang');
 const coreSource = path.join(modules, 'tesseract.js-core');
