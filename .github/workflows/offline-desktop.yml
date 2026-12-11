@@ -1,4 +1,4 @@
-name: Offline desktop build
+name: ProPDF Studio Offline Windows Build
 
 on:
   workflow_dispatch:
