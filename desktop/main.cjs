@@ -162,6 +162,53 @@ ipcMain.handle('desktop:save-pdf-copy', async (event, documentId) => {
   }
 });
 
+ipcMain.handle('desktop:add-text', async (event, documentId, pageIndex, x, y, fontSize, text) => {
+  const document = getDocument(event, documentId);
+  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
+  for (const [name, value] of [['X', x], ['Y', y], ['font size', fontSize]]) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('Invalid ' + name + '.');
+  }
+  if (fontSize < 1 || fontSize > 300) throw new Error('Font size must be between 1 and 300 points.');
+  if (typeof text !== 'string' || !text.trim() || text.length > 1000 || /[^\\x20-\\x7E]/.test(text)) {
+    throw new Error('For this first version, enter 1–1000 printable English characters.');
+  }
+  const selection = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export PDF with Added Text',
+    defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + ' - Edited.pdf'),
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
+  });
+  if (selection.canceled || !selection.filePath) return null;
+  const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
+  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) {
+    throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  }
+  const temporaryPath = path.join(path.dirname(destination), '.propdf-edit-' + randomUUID() + '.tmp.pdf');
+  try {
+    const sourceBefore = await document.handle.stat();
+    if (sourceBefore.size !== document.sizeBytes || sourceBefore.mtimeMs !== document.modifiedMs) {
+      throw new Error('The original PDF changed after it was opened. Reopen it before editing.');
+    }
+    const info = JSON.parse(await runNativeEngine(['info', document.path]));
+    if (pageIndex >= info.pageCount) throw new Error('Page number is outside this PDF.');
+    await runNativeEngine(['add-text', document.path, temporaryPath, String(pageIndex), String(x), String(y), String(fontSize), text]);
+    const exportedInfo = JSON.parse(await runNativeEngine(['info', temporaryPath]));
+    if (exportedInfo.pageCount !== info.pageCount) throw new Error('Export validation failed: page count changed.');
+    const exportedText = await runNativeEngine(['text', temporaryPath, String(pageIndex)]);
+    if (!exportedText.includes(text)) throw new Error('Export validation failed: inserted text could not be found after reopening.');
+    const sourceAfter = await document.handle.stat();
+    if (sourceAfter.size !== sourceBefore.size || sourceAfter.mtimeMs !== sourceBefore.mtimeMs) {
+      throw new Error('The source PDF changed during editing. Export was cancelled.');
+    }
+    const resultStat = await fs.stat(temporaryPath);
+    if (!resultStat.isFile() || resultStat.size < 1) throw new Error('Export validation failed: output file is empty.');
+    await fs.rename(temporaryPath, destination);
+    return { name: path.basename(destination), sizeBytes: resultStat.size, pageCount: exportedInfo.pageCount };
+  } catch (error) {
+    await fs.unlink(temporaryPath).catch(() => {});
+    throw new Error('Could not export edited PDF: ' + String(error.message || error).slice(0, 400));
+  }
+});
+
 ipcMain.handle('desktop:read-pdf-range', async (event, documentId, offset, length) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(offset) || offset < 0 ||
