@@ -678,6 +678,27 @@ function DesktopPdfWorkspace() {
         }
         setPreview(dataUrl);
         setStatus(`Page ${page + 1} of ${pageCount.toLocaleString()} · ${result.metadata.width} × ${result.metadata.height} px`);
+        // Warm exactly one adjacent page in the background. The two-entry LRU
+        // keeps this prefetch bounded even when the document has 150k pages.
+        const neighbour = page + 1 < pageCount ? page + 1 : page - 1;
+        if (neighbour >= 0 && !pageCacheRef.current.has(neighbour)) {
+          void api.renderPdfPage(opened.documentId, neighbour).then(prefetched => {
+            if (!active || request !== requestRef.current || pageCacheRef.current.has(neighbour)) return;
+            pageCacheRef.current.set(neighbour, {
+              dataUrl: ppmToDataUrl(prefetched.data),
+              usedAt: ++cacheClockRef.current
+            });
+            while (pageCacheRef.current.size > 2) {
+              let oldestPage = -1;
+              let oldestUse = Number.POSITIVE_INFINITY;
+              for (const [index, item] of pageCacheRef.current) {
+                if (item.usedAt < oldestUse) { oldestUse = item.usedAt; oldestPage = index; }
+              }
+              if (oldestPage < 0) break;
+              pageCacheRef.current.delete(oldestPage);
+            }
+          }).catch(() => { /* Prefetch is optional; foreground rendering remains available. */ });
+        }
       }).catch(e => {
         if (active && request === requestRef.current) setError(e instanceof Error ? e.message : String(e));
       }).finally(() => { if (active && request === requestRef.current) setBusy(false); });
