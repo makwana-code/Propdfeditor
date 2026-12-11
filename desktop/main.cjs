@@ -38,7 +38,7 @@ async function runNativeEngine(args) {
     const { stdout } = await execFileAsync(executable, args, {
       windowsHide: true,
       timeout: 120000,
-      maxBuffer: 1024 * 1024
+      maxBuffer: 4 * 1024 * 1024
     });
     return stdout.trim();
   } catch (error) {
@@ -189,6 +189,16 @@ ipcMain.handle('desktop:get-pdf-info', async (event, documentId) => {
   try { info = JSON.parse(output); } catch { throw new Error('Native PDF engine returned invalid metadata.'); }
   if (!Number.isSafeInteger(info.pageCount) || info.pageCount < 1) throw new Error('PDF page count is invalid.');
   return { pageCount: info.pageCount };
+});
+
+ipcMain.handle('desktop:extract-pdf-page-text', async (event, documentId, pageIndex) => {
+  const document = getDocument(event, documentId);
+  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
+  const output = await runNativeEngine(['text', document.path, String(pageIndex)]);
+  if (Buffer.byteLength(output, 'utf8') > 2 * 1024 * 1024) {
+    throw new Error('Extracted page text exceeds the 2 MB transfer limit.');
+  }
+  return output;
 });
 
 ipcMain.handle('desktop:render-pdf-page', async (event, documentId, pageIndex) => {
