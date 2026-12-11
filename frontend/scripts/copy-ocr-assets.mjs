@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const modules = path.join(root, 'node_modules');
+const modules = path.resolve(root, '..', 'node_modules'); // dependencies are installed at the repository workspace root.
 const publicRoot = path.join(root, 'public', 'tesseract');
 const languageRoot = path.join(publicRoot, 'lang');
 const coreSource = path.join(modules, 'tesseract.js-core');
