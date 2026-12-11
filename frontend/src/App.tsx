@@ -2895,8 +2895,8 @@ function WebApp() {
       let sourceBytes = document.bytes.slice(0);
       let nativeEditsApplied = false;
       const originalEdits = annotations.filter(item => item.coverOriginal && item.sourceRect && item.originalText && !item.ocrRebuilt);
-      if (originalEdits.length) {
-        // Try the optional native-text endpoint when it is deployed. On the
+      if (originalEdits.length && !isDesktopOffline) {
+        // Try the optional native-text endpoint only in the connected web app. On the
         // static Vercel frontend this route may be rewritten to index.html;
         // detect that and continue with the in-browser whiteout + replacement.
         try {
