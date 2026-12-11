@@ -280,7 +280,7 @@ app.whenReady().then(async () => {
   await protocol.handle('app', (request) => {
     const requestUrl = new URL(request.url);
     if (requestUrl.hostname !== 'renderer') return new Response('Not found', { status: 404 });
-    const relativePath = decodeURIComponent(requestUrl.pathname).replace(/^\\/+/, '') || 'index.html';
+    const relativePath = decodeURIComponent(requestUrl.pathname).replace(/^\/+/, '') || 'index.html';
     const targetPath = path.resolve(rendererRoot, relativePath);
     if (targetPath !== rendererRoot && !targetPath.startsWith(rendererRoot + path.sep)) {
       return new Response('Not found', { status: 404 });
