@@ -27,7 +27,7 @@ End users should not need Node.js or Python after a verified installer has been 
 - Explicit close of local document sessions.
 - Context isolation, disabled renderer Node integration, and a restricted preload API.
 
-The range-read bridge is a low-level foundation. The React editor has not yet been migrated to consume it. Its current open/edit/export flow still materializes the full PDF in memory and retains the web editor's 1 GiB / 5,000-page limits.
+The Electron bridge currently exposes bounded byte-range reads and native page metadata, page text extraction and single-page rendering. However, the active React `WebApp` still reads the entire selected file with `file.arrayBuffer()`, parses it with `pdf-lib`, and renders through PDF.js. The native bridge is not yet the active document pipeline. The React editor therefore still retains the 1 GiB / 5,000-page limits, and the 150,000-page native smoke fixture does not establish large-file support in the editor UI.
 
 ## Remaining release blockers
 
@@ -36,7 +36,10 @@ The range-read bridge is a low-level foundation. The React editor has not yet be
 - Replace full-document pdf-lib edit/export paths with a tested page/object operation pipeline.
 - Implement local edit journal, autosave, recovery and verified atomic save/export.
 - Add format, encryption, corruption, cancellation and low-disk handling.
-- Run 30 GB / 150,000-page stress tests and cross-PC Windows 10/11 installer tests.
+- Integrate the native range-read/page-render bridge into the active React editor and virtualize thumbnails, search, continuous scrolling and page navigation.
+- Implement bounded-memory page operations and transactional export; do not buffer an entire 30 GB document in the renderer.
+- Add real 30 GB sparse/streamed-file tests and 150,000-page UI navigation/render tests (native smoke fixture alone is insufficient).
+- Run cross-PC Windows 10/11 installer tests.
 - Verify offline installation and operation on clean machines.
 
 **Do not advertise 30 GB or 150,000-page support until these release blockers pass.**
