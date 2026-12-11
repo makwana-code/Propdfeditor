@@ -57,4 +57,4 @@ A secure-redaction implementation is a separate release blocker. It must fail cl
 - Tests include overlapping glyphs, rotated/cropped pages, transparency, shared image resources, annotations, forms, attachments, encrypted PDFs, malformed PDFs, and multi-page selections.
 
 Until these checks pass, only **visual whiteout** is available; it must not be used to conceal confidential or personal information.
- Production web deployment remains separate and unchanged.
+
