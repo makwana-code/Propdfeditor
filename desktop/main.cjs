@@ -148,7 +148,7 @@ ipcMain.handle('desktop:read-pdf-range', async (event, documentId, offset, lengt
   }
   const buffer = Buffer.allocUnsafe(length);
   const { bytesRead } = await document.handle.read(buffer, 0, length, offset);
-  return { offset, bytesRead, data: buffer.subarray(0, bytesRead).toString('base64') };
+  return { offset, bytesRead, data: new Uint8Array(buffer.subarray(0, bytesRead)) };
 });
 
 ipcMain.handle('desktop:close-pdf', async (event, documentId) => {
