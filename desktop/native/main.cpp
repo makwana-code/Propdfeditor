@@ -10,6 +10,7 @@
 using FPDF_DOCUMENT = void*;
 using FPDF_PAGE = void*;
 using FPDF_BITMAP = void*;
+using FPDF_TEXTPAGE = void*;
 
 struct PdfiumApi {
   HMODULE dll = nullptr;
@@ -28,6 +29,10 @@ struct PdfiumApi {
   void (__cdecl *RenderPageBitmap)(FPDF_BITMAP, FPDF_PAGE, int, int, int, int, int, int) = nullptr;
   unsigned char* (__cdecl *BitmapGetBuffer)(FPDF_BITMAP) = nullptr;
   int (__cdecl *BitmapGetStride)(FPDF_BITMAP) = nullptr;
+  FPDF_TEXTPAGE (__cdecl *TextLoadPage)(FPDF_PAGE) = nullptr;
+  void (__cdecl *TextClosePage)(FPDF_TEXTPAGE) = nullptr;
+  int (__cdecl *TextCountChars)(FPDF_TEXTPAGE) = nullptr;
+  unsigned int (__cdecl *TextGetUnicode)(FPDF_TEXTPAGE, int) = nullptr;
 
   template <typename T> bool bind(T& target, const char* name) {
     target = reinterpret_cast<T>(GetProcAddress(dll, name));
@@ -52,7 +57,11 @@ struct PdfiumApi {
       bind(BitmapFillRect, "FPDFBitmap_FillRect") &&
       bind(RenderPageBitmap, "FPDF_RenderPageBitmap") &&
       bind(BitmapGetBuffer, "FPDFBitmap_GetBuffer") &&
-      bind(BitmapGetStride, "FPDFBitmap_GetStride");
+      bind(BitmapGetStride, "FPDFBitmap_GetStride") &&
+      bind(TextLoadPage, "FPDFText_LoadPage") &&
+      bind(TextClosePage, "FPDFText_ClosePage") &&
+      bind(TextCountChars, "FPDFText_CountChars") &&
+      bind(TextGetUnicode, "FPDFText_GetUnicode");
   }
 
   ~PdfiumApi() { if (dll) FreeLibrary(dll); }
@@ -68,7 +77,7 @@ static std::string toUtf8(const std::wstring& value) {
 static void fail(const char* message) { std::cerr << message << std::endl; }
 
 int wmain(int argc, wchar_t** argv) {
-  if (argc < 3) { fail("Usage: propdf-native.exe info <file.pdf> | render <file.pdf> <zero-based-page> <output.ppm>"); return 2; }
+  if (argc < 3) { fail("Usage: propdf-native.exe info <file.pdf> | text <file.pdf> <zero-based-page> | render <file.pdf> <zero-based-page> <output.ppm>"); return 2; }
   const std::wstring command = argv[1];
   const std::string filePath = toUtf8(argv[2]);
 
@@ -81,6 +90,38 @@ int wmain(int argc, wchar_t** argv) {
   if (command == L"info") {
     std::cout << "{\"pageCount\":" << pdf.GetPageCount(document) << "}" << std::endl;
     pdf.CloseDocument(document); pdf.DestroyLibrary(); return 0;
+  }
+
+  if (command == L"text" && argc >= 4) {
+    wchar_t* end = nullptr;
+    const long pageIndex = wcstol(argv[3], &end, 10);
+    if (!end || *end != L'\\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document)) {
+      fail("PAGE_OUT_OF_RANGE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 4;
+    }
+    FPDF_PAGE page = pdf.LoadPage(document, (int)pageIndex);
+    if (!page) { fail("PAGE_LOAD_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 5; }
+    FPDF_TEXTPAGE textPage = pdf.TextLoadPage(page);
+    if (!textPage) { fail("TEXT_PAGE_LOAD_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 12; }
+    const int count = pdf.TextCountChars(textPage);
+    if (count < 0 || count > 500000) {
+      fail("PAGE_TEXT_EXCEEDS_500K_CHAR_LIMIT"); pdf.TextClosePage(textPage); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 13;
+    }
+    std::wstring wide;
+    wide.reserve((size_t)count);
+    for (int i = 0; i < count; ++i) {
+      const unsigned int codepoint = pdf.TextGetUnicode(textPage, i);
+      if (codepoint == 0) continue;
+      if (codepoint <= 0xFFFF) wide.push_back((wchar_t)codepoint);
+      else if (codepoint <= 0x10FFFF) {
+        const unsigned int value = codepoint - 0x10000;
+        wide.push_back((wchar_t)(0xD800 + (value >> 10)));
+        wide.push_back((wchar_t)(0xDC00 + (value & 0x3FF)));
+      }
+    }
+    const std::string utf8 = toUtf8(wide);
+    std::cout.write(utf8.data(), (std::streamsize)utf8.size());
+    std::cout << std::endl;
+    pdf.TextClosePage(textPage); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 0;
   }
 
   if (command == L"render" && argc >= 5) {
