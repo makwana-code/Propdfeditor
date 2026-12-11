@@ -994,7 +994,9 @@ function WebApp() {
   // OCR is intentionally user-triggered from the OCR panel; opening a PDF never starts it.
 
   useEffect(() => {
-    if (!supabase) return;
+    // The Electron desktop build is deliberately local-only: never contact
+    // Supabase or attempt cloud session discovery from the offline app.
+    if (isDesktopOffline || !supabase) return;
     void supabase.auth.getSession().then(({data}) => setCloudUser(data.session?.user ? {id:data.session.user.id,email:data.session.user.email} : null));
     const {data:{subscription}} = supabase.auth.onAuthStateChange((_event,session) => setCloudUser(session?.user ? {id:session.user.id,email:session.user.email} : null));
     return () => subscription.unsubscribe();
