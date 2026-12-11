@@ -2717,7 +2717,7 @@ function WebApp() {
       if (w >= .004 && h >= .004) {
         const id=crypto.randomUUID();
         setAnnotations(old=>[...old,{id,page:drag.page,kind:'whiteout',text:'',x,y,w,h,font:'Arial',size:12,color:'#ffffff'}]);
-        setSelectedId(id); setStatus('Whiteout area added. It will cover the selected region in the exported PDF.');
+        setSelectedId(id); setStatus('Visual whiteout cover added. The original underlying PDF content is NOT securely removed and may still be extracted.');
       } else setStatus('Whiteout cancelled. Drag across an area to cover it.');
       return;
     }
@@ -3818,7 +3818,7 @@ function WebApp() {
       <button className={tool==='comment'?'toolbar-button active':'toolbar-button'} disabled={!document} onClick={()=>{setCommentDraft('');setTool('comment');setStatus('Comment mode: click the exact position on the PDF page, then enter your note.');}}>▤ Comment</button>
       <button className={tool==='text'?'toolbar-button active':'toolbar-button'} onClick={()=>{setTool('text');setStatus('Click anywhere on the PDF page to add a new text box.')}}>T&nbsp; Add text</button>
       <button className={tool==='draw'?'toolbar-button active':'toolbar-button'} onClick={()=>{setTool('draw');setStatus('Draw freehand on the PDF page. Drawing is included in the downloaded PDF.')}}>✎ Draw</button>
-      <button className={tool==='whiteout'?'toolbar-button active':'toolbar-button'} disabled={!document} onClick={()=>{setTool('whiteout');setSelectedId(null);setStatus('Whiteout: drag to place a rectangular white cover over the selected area.')}}>▱ Whiteout</button>
+      <button className={tool==='whiteout'?'toolbar-button active':'toolbar-button'} disabled={!document} onClick={()=>{if(!window.confirm('Visual whiteout only covers content on the page. It does NOT securely remove the original text, images, metadata or hidden PDF objects. Do not use it to hide confidential or sensitive information. Continue with a visual cover?'))return;setTool('whiteout');setSelectedId(null);setStatus('Visual whiteout only: this adds a white cover. Original PDF content underneath may still be extracted. Do not use for confidential information.')}}>▱ Whiteout (visual only)</button>
       <button className={tool==='erase'?'toolbar-button active':'toolbar-button'} disabled={!document} onClick={()=>{setTool('erase');setSelectedId(null);setStatus('Eraser: paint freely over the PDF with a white brush. Adjust brush size using the width control.')}}><svg aria-hidden="true" focusable="false" viewBox="0 0 237 195" width="22" height="18" style={{display:'inline-block',verticalAlign:'-4px',marginRight:5,flexShrink:0}}><path d="M85 95 55 125Q40 140 53 156L75 178Q84 187 98 186L119 184Q129 182 138 172L216 95Q223 88 216 80L164 28Q156 20 148 28Z" fill="#cfd8dc" stroke="#050505" strokeWidth="8" strokeLinejoin="round"/><path d="M85 95 156 27 217 89 147 158Z" fill="#2196ed" stroke="#050505" strokeWidth="8" strokeLinejoin="round"/><path d="m85 95 62 63" fill="none" stroke="#050505" strokeWidth="8" strokeLinecap="round"/></svg>Eraser Brush</button>
       <button className={continuousView?'toolbar-button active':'toolbar-button'} disabled={!document||!continuousUrl} onClick={()=>{setContinuousView(v=>!v);setStatus(continuousView?'Returned to single-page editor.':'Continuous Scroll: full editing tools are available on every page.')}}>▤ {continuousView?'Single-page view':'Continuous scroll · Full editor'}</button>
       <button className="toolbar-button" disabled={!canUndo} onClick={undoEdit}>↶ Undo</button>
