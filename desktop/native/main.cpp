@@ -95,7 +95,7 @@ int wmain(int argc, wchar_t** argv) {
   if (command == L"text" && argc >= 4) {
     wchar_t* end = nullptr;
     const long pageIndex = wcstol(argv[3], &end, 10);
-    if (!end || *end != L'\\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document)) {
+    if (!end || *end != L'\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document)) {
       fail("PAGE_OUT_OF_RANGE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 4;
     }
     FPDF_PAGE page = pdf.LoadPage(document, (int)pageIndex);
