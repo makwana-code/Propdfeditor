@@ -3797,7 +3797,7 @@ function WebApp() {
   return <main className="app-shell pdf-studio">
     <header className="studio-header">
       <div className="brand"><span className="logo">P</span><div><b>ProPDF</b><small>{isDesktopOffline ? 'Offline PDF editor' : 'Edit PDFs in your browser'}</small></div></div>
-      {!isDesktopOffline && <div className="cloud-account">{cloudUser ? <><span>{cloudUser.email || "Signed in"}</span><button className="sign-in" type="button" onClick={()=>void openFromCloud()}>My cloud files</button><button className="sign-in" type="button" onClick={()=>void signOutCloud()}>Sign out</button></> : <button className="sign-in" type="button" onClick={()=>void signInOrUp()}>Sign in</button>}</div>
+      {!isDesktopOffline && <div className="cloud-account">{cloudUser ? <><span>{cloudUser.email || "Signed in"}</span><button className="sign-in" type="button" onClick={()=>void openFromCloud()}>My cloud files</button><button className="sign-in" type="button" onClick={()=>void signOutCloud()}>Sign out</button></> : <button className="sign-in" type="button" onClick={()=>void signInOrUp()}>Sign in</button>}</div>}
     </header>
 
     <nav className="studio-toolbar" aria-label="PDF editing toolbar">
