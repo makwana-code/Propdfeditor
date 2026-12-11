@@ -3023,7 +3023,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       await verifiedPdf.destroy();
       verifyTask = null;
 
-      const blob = new Blob([outputBytes], { type: 'application/pdf' });
+      const blob = new Blob([outputBytes.buffer.slice(outputBytes.byteOffset, outputBytes.byteOffset + outputBytes.byteLength) as ArrayBuffer], { type: 'application/pdf' });
       if (blob.size < 100 || new TextDecoder().decode(new Uint8Array(outputBytes.slice(0, 5))) !== '%PDF-') {
         throw new Error('Redacted output failed the PDF file validation.');
       }
