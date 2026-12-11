@@ -126,16 +126,16 @@ int wmain(int argc, wchar_t** argv) {
   if (command == L"add-text" && argc >= 9) {
     wchar_t* end = nullptr;
     const long pageIndex = wcstol(argv[4], &end, 10);
-    if (!end || *end != L'\\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document)) {
+    if (!end || *end != L'\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document)) {
       fail("PAGE_OUT_OF_RANGE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 4;
     }
     wchar_t* numberEnd = nullptr;
     const double x = wcstod(argv[5], &numberEnd);
-    if (!numberEnd || *numberEnd != L'\\0' || !std::isfinite(x)) { fail("INVALID_X_COORDINATE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
+    if (!numberEnd || *numberEnd != L'\0' || !std::isfinite(x)) { fail("INVALID_X_COORDINATE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
     const double y = wcstod(argv[6], &numberEnd);
-    if (!numberEnd || *numberEnd != L'\\0' || !std::isfinite(y)) { fail("INVALID_Y_COORDINATE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
+    if (!numberEnd || *numberEnd != L'\0' || !std::isfinite(y)) { fail("INVALID_Y_COORDINATE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
     const double fontSize = wcstod(argv[7], &numberEnd);
-    if (!numberEnd || *numberEnd != L'\\0' || !std::isfinite(fontSize) || fontSize < 1 || fontSize > 300) {
+    if (!numberEnd || *numberEnd != L'\0' || !std::isfinite(fontSize) || fontSize < 1 || fontSize > 300) {
       fail("FONT_SIZE_MUST_BE_1_TO_300"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14;
     }
     FPDF_PAGE page = pdf.LoadPage(document, (int)pageIndex);
