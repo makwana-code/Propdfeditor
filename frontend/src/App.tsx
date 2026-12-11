@@ -3881,6 +3881,7 @@ function WebApp() {
 }
 
 export default function App() {
-  if (typeof window !== 'undefined' && window.proPdfDesktop) return <DesktopPdfWorkspace />;
+  // Electron runs the complete local editor so the existing editing tools are
+  // available offline. File open/save stays on-device; no backend is required.
   return <WebApp />;
 }
