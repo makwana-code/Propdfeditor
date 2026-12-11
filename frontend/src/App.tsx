@@ -2420,7 +2420,14 @@ function WebApp() {
         return await task.promise;
       })();
       const { createWorker } = await import('tesseract.js');
+      // All OCR runtime files and the selected language models are shipped
+      // with the desktop package; OCR must not fall back to a public CDN.
+      const localAsset = (relativePath: string) => new URL('./tesseract/' + relativePath, window.location.href).toString();
       worker = await createWorker(ocrLanguage, 1, {
+        workerPath: localAsset('worker.min.js'),
+        corePath: localAsset('core/'),
+        langPath: localAsset('lang/'),
+        workerBlobURL: false,
         logger: (message: any) => {
           if (message.status === 'recognizing text' && Number.isFinite(message.progress)) {
             const overall = Math.round(((ocrProgress / 100) + message.progress / Math.max(1, pdf.numPages)) * 100);
