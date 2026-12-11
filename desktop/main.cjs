@@ -114,6 +114,31 @@ ipcMain.handle('desktop:open-pdf', async (event) => {
   }
 });
 
+ipcMain.handle('desktop:save-pdf-copy', async (event, documentId) => {
+  const document = getDocument(event, documentId);
+  const selection = await dialog.showSaveDialog(mainWindow, {
+    title: 'Save a Copy of PDF',
+    defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + ' - Copy.pdf'),
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
+  });
+  if (selection.canceled || !selection.filePath) return null;
+  if (path.resolve(selection.filePath).toLowerCase() === path.resolve(document.path).toLowerCase()) {
+    throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  }
+  const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
+  const temporaryPath = path.join(path.dirname(destination), `.propdf-${randomUUID()}.tmp`);
+  try {
+    await fs.copyFile(document.path, temporaryPath);
+    const copied = await fs.stat(temporaryPath);
+    if (copied.size !== document.sizeBytes) throw new Error('The copied PDF size does not match the source file.');
+    await fs.rename(temporaryPath, destination);
+    return { name: path.basename(destination), sizeBytes: copied.size };
+  } catch (error) {
+    await fs.unlink(temporaryPath).catch(() => {});
+    throw new Error(`Could not save the PDF copy: ${String(error.message || error).slice(0, 400)}`);
+  }
+});
+
 ipcMain.handle('desktop:read-pdf-range', async (event, documentId, offset, length) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(offset) || offset < 0 ||
