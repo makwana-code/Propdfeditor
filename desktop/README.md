@@ -27,7 +27,7 @@ End users should not need Node.js or Python after a verified installer has been 
 - Explicit close of local document sessions.
 - Context isolation, disabled renderer Node integration, and a restricted preload API.
 
-The Electron bridge currently exposes bounded byte-range reads and native page metadata, page text extraction and single-page rendering. However, the active React `WebApp` still reads the entire selected file with `file.arrayBuffer()`, parses it with `pdf-lib`, and renders through PDF.js. The native bridge is not yet the active document pipeline. The React editor therefore still retains the 1 GiB / 5,000-page limits, and the 150,000-page native smoke fixture does not establish large-file support in the editor UI.
+The Electron bridge exposes bounded byte-range reads and native page metadata, page text extraction and single-page rendering. The full-feature React editor remains the default and still reads the entire selected file with `file.arrayBuffer()`, parses it with `pdf-lib`, and retains the 1 GiB / 5,000-page limits. A separate **Large PDF workspace (beta)** now exposes the native page-at-a-time viewer with page navigation, a two-page render cache, current-page text extraction/search, save-copy and limited add-text export. It is not feature-equivalent to the full editor and is not yet certified for 30 GB files. The native 150,000-page smoke fixture verifies engine metadata and final-page render, not full UI stress performance.
 
 ## Remaining release blockers
 
@@ -36,9 +36,9 @@ The Electron bridge currently exposes bounded byte-range reads and native page m
 - Replace full-document pdf-lib edit/export paths with a tested page/object operation pipeline.
 - Implement local edit journal, autosave, recovery and verified atomic save/export.
 - Add format, encryption, corruption, cancellation and low-disk handling.
-- Integrate the native range-read/page-render bridge into the active React editor and virtualize thumbnails, search, continuous scrolling and page navigation.
-- Implement bounded-memory page operations and transactional export; do not buffer an entire 30 GB document in the renderer.
-- Add real 30 GB sparse/streamed-file tests and 150,000-page UI navigation/render tests (native smoke fixture alone is insufficient).
+- Extend the native beta workspace beyond viewing, current-page search and limited text insertion to page deletion, rotation, reorder, merge/split, annotations and full edit/export parity.
+- Implement bounded-memory native page operations and transactional export; do not buffer an entire 30 GB document in the renderer.
+- Add genuine 30 GB PDF fixtures with large referenced streams and 150,000-page UI navigation/render stress tests (native smoke fixture alone is insufficient).
 - Run cross-PC Windows 10/11 installer tests.
 - Verify offline installation and operation on clean machines.
 
@@ -56,5 +56,5 @@ A secure-redaction implementation is a separate release blocker. It must fail cl
 - A second independent parser/reopen pass confirms that the redacted text and image content cannot be extracted, searched, copied, or recovered from the output.
 - Tests include overlapping glyphs, rotated/cropped pages, transparency, shared image resources, annotations, forms, attachments, encrypted PDFs, malformed PDFs, and multi-page selections.
 
-Until these checks pass, only **visual whiteout** is available; it must not be used to conceal confidential or personal information.
+A **Secure Redact & Flatten** export is now implemented in the full editor as an experimental path: it rasterizes every page, burns the whiteout masks into the pixels, creates a new image-only PDF, reopens it, checks that selectable text is absent, and samples the redacted pixels. It intentionally drops text selection/search, links, forms, attachments, source metadata and all non-whiteout editor changes. It still requires CI type-check, runtime tests with adversarial PDFs, and independent forensic recovery testing before it can be treated as production-certified secure redaction. The ordinary Whiteout tool remains visual-only and must not be used as a substitute for this export.
 
