@@ -1,11 +1,16 @@
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, protocol, net } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { pathToFileURL } = require('node:url');
 const execFileAsync = promisify(execFile);
+
+// A standard, secure app:// origin allows bundled workers, WASM and OCR language
+// assets to load locally without enabling remote access or disabling web security.
+protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 
 const MAX_RANGE_BYTES = 8 * 1024 * 1024;
 const openDocuments = new Map();
@@ -13,7 +18,7 @@ let mainWindow;
 
 function assertTrustedSender(event) {
   const url = event.senderFrame?.url || '';
-  const trusted = url.startsWith('file://') || url.startsWith('http://localhost:') || url.startsWith('http://127.0.0.1:');
+  const trusted = url.startsWith('app://renderer/') || url.startsWith('file://') || url.startsWith('http://localhost:') || url.startsWith('http://127.0.0.1:');
   if (!trusted) throw new Error('Blocked request from an untrusted application page.');
 }
 
@@ -66,7 +71,7 @@ function createWindow() {
   mainWindow.once('ready-to-show', () => mainWindow.show());
   const devUrl = process.env.PROPDF_DEV_SERVER_URL;
   if (devUrl) mainWindow.loadURL(devUrl);
-  else mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  else mainWindow.loadURL('app://renderer/index.html');
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://')) shell.openExternal(url);
@@ -270,7 +275,18 @@ ipcMain.handle('desktop:check-path', async (event, selectedPath) => {
   return { sizeBytes: stat.size, isFile: stat.isFile(), isDirectory: stat.isDirectory() };
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  const rendererRoot = path.resolve(__dirname, 'renderer');
+  await protocol.handle('app', (request) => {
+    const requestUrl = new URL(request.url);
+    if (requestUrl.hostname !== 'renderer') return new Response('Not found', { status: 404 });
+    const relativePath = decodeURIComponent(requestUrl.pathname).replace(/^\\/+/, '') || 'index.html';
+    const targetPath = path.resolve(rendererRoot, relativePath);
+    if (targetPath !== rendererRoot && !targetPath.startsWith(rendererRoot + path.sep)) {
+      return new Response('Not found', { status: 404 });
+    }
+    return net.fetch(pathToFileURL(targetPath).toString());
+  });
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
