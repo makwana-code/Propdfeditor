@@ -27,6 +27,9 @@ jobs:
       - name: Install desktop packaging dependencies
         working-directory: desktop
         run: npm install
+      - name: Type-check frontend editor
+        working-directory: frontend
+        run: npm run typecheck
       - name: Download pinned PDFium Windows x64 package
         run: nuget install bblanchon.PDFium.Win32 -Version 160.0.8193 -OutputDirectory desktop/native/vendor -ExcludeVersion
       - name: Configure native PDFium host
