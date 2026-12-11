@@ -35,11 +35,13 @@ try {
   makePdf();
   const info = JSON.parse(execFileSync(exe, ['info', pdf], { encoding: 'utf8' }).trim());
   if (info.pageCount !== 1) throw new Error('Expected exactly one page.');
+  const extracted = execFileSync(exe, ['text', pdf, '0'], { encoding: 'utf8' }).trim();
+  if (!extracted.includes('PDFium offline smoke test')) throw new Error('Native text extraction did not return the fixture text.');
   const render = JSON.parse(execFileSync(exe, ['render', pdf, '0', ppm], { encoding: 'utf8' }).trim());
   if (render.width !== 300 || render.height !== 200) throw new Error('Unexpected page dimensions.');
   const image = fs.readFileSync(ppm);
   if (image.subarray(0, 3).toString('ascii') !== 'P6\n') throw new Error('Rendered output is not a PPM image.');
-  console.log('PDFium smoke test passed: open, page count, render, and PPM output.');
+  console.log('PDFium smoke test passed: open, page count, text extraction, render, and PPM output.');
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
 }
