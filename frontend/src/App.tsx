@@ -603,7 +603,7 @@ function ppmToDataUrl(bytes: Uint8Array) {
   return canvas.toDataURL('image/png');
 }
 
-function DesktopPdfWorkspace() {
+function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const api = window.proPdfDesktop!;
   const [opened, setOpened] = useState<NativeDesktopDocument | null>(null);
   const [pageCount, setPageCount] = useState(0);
@@ -782,7 +782,7 @@ function DesktopPdfWorkspace() {
   return <main style={{height:'100vh',display:'flex',flexDirection:'column',background:'#eef2f7',color:'#17243b',fontFamily:'Segoe UI,Arial,sans-serif'}}>
     <header style={{height:58,flex:'0 0 58px',display:'flex',alignItems:'center',gap:10,padding:'0 18px',background:'#fff',borderBottom:'1px solid #dbe3ed'}}>
       <strong style={{fontSize:18}}>ProPDF Studio <span style={{color:'#2563eb'}}>Offline</span></strong>
-      <span style={{color:'#64748b',fontSize:12}}>Local desktop workspace</span><span style={{flex:1}}/>
+      <span style={{color:'#64748b',fontSize:12}}>Local native page workspace</span><button style={buttonStyle} onClick={onBack}>Full editor</button><span style={{flex:1}}/>
       <button style={buttonStyle} onClick={()=>void openPdf()} disabled={busy}>Open PDF</button>
       <button style={buttonStyle} onClick={()=>void saveCopy()} disabled={!opened||busy}>Save a Copy</button>
       <input aria-label="Text to insert" placeholder="Text to add (English)" value={insertText} onChange={e=>setInsertText(e.target.value)} disabled={!opened||busy} style={{width:130,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
@@ -820,7 +820,7 @@ function DesktopPdfWorkspace() {
   </main>;
 }
 
-function WebApp() {
+function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
   const isDesktopOffline = typeof window !== 'undefined' && Boolean((window as any).proPdfDesktop);
   const [document, setDocument] = useState<PdfDocument | null>(null);
   const sourceFileHandleRef = useRef<any>(null);
@@ -3805,7 +3805,7 @@ function WebApp() {
 
   return <main className="app-shell pdf-studio">
     <header className="studio-header">
-      <div className="brand"><span className="logo">P</span><div><b>ProPDF</b><small>{isDesktopOffline ? 'Offline PDF editor' : 'Edit PDFs in your browser'}</small></div></div>
+      <div className="brand"><span className="logo">P</span><div><b>ProPDF</b><small>{isDesktopOffline ? 'Offline PDF editor' : 'Edit PDFs in your browser'}</small></div></div>{isDesktopOffline && onOpenLargePdf && <button className="sign-in" type="button" onClick={onOpenLargePdf} title="Opens the native page-at-a-time workspace. It currently supports local viewing, page text extraction and limited text insertion/export.">Large PDF workspace (beta)</button>}
       {!isDesktopOffline && <div className="cloud-account">{cloudUser ? <><span>{cloudUser.email || "Signed in"}</span><button className="sign-in" type="button" onClick={()=>void openFromCloud()}>My cloud files</button><button className="sign-in" type="button" onClick={()=>void signOutCloud()}>Sign out</button></> : <button className="sign-in" type="button" onClick={()=>void signInOrUp()}>Sign in</button>}</div>}
     </header>
 
@@ -3973,7 +3973,13 @@ function WebApp() {
 }
 
 export default function App() {
-  // Electron runs the complete local editor so the existing editing tools are
-  // available offline. File open/save stays on-device; no backend is required.
-  return <WebApp />;
+  // Keep the full-feature editor as the default. Electron users can explicitly
+  // switch to the native page-at-a-time workspace for very large page counts.
+  // The native workspace is currently a limited beta, not a 30 GB certification.
+  const isDesktopOffline = typeof window !== 'undefined' && Boolean((window as any).proPdfDesktop);
+  const [useNativeWorkspace, setUseNativeWorkspace] = useState(false);
+  if (isDesktopOffline && useNativeWorkspace) {
+    return <DesktopPdfWorkspace onBack={() => setUseNativeWorkspace(false)} />;
+  }
+  return <WebApp onOpenLargePdf={isDesktopOffline ? () => setUseNativeWorkspace(true) : undefined} />;
 }
