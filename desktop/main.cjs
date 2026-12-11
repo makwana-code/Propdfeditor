@@ -122,15 +122,38 @@ ipcMain.handle('desktop:save-pdf-copy', async (event, documentId) => {
     filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
   });
   if (selection.canceled || !selection.filePath) return null;
-  if (path.resolve(selection.filePath).toLowerCase() === path.resolve(document.path).toLowerCase()) {
+  const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
+  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) {
     throw new Error('Choose a different destination so the original PDF remains unchanged.');
   }
-  const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
+
   const temporaryPath = path.join(path.dirname(destination), `.propdf-${randomUUID()}.tmp`);
   try {
+    const [sourceBefore, destinationFs] = await Promise.all([
+      document.handle.stat(),
+      fs.statfs(path.dirname(destination))
+    ]);
+    if (sourceBefore.size !== document.sizeBytes || sourceBefore.mtimeMs !== document.modifiedMs) {
+      throw new Error('The original PDF changed after it was opened. Close and reopen it before saving a copy.');
+    }
+    const availableBytes = Number(destinationFs.bavail) * Number(destinationFs.bsize);
+    if (!Number.isFinite(availableBytes) || availableBytes < document.sizeBytes + 64 * 1024 * 1024) {
+      throw new Error('Not enough free disk space to save a safe PDF copy. Keep at least the PDF size plus 64 MB free.');
+    }
+
     await fs.copyFile(document.path, temporaryPath);
-    const copied = await fs.stat(temporaryPath);
-    if (copied.size !== document.sizeBytes) throw new Error('The copied PDF size does not match the source file.');
+    const [copied, sourceAfter, currentPath] = await Promise.all([
+      fs.stat(temporaryPath),
+      document.handle.stat(),
+      fs.stat(document.path)
+    ]);
+    if (copied.size !== document.sizeBytes ||
+        sourceAfter.size !== sourceBefore.size ||
+        sourceAfter.mtimeMs !== sourceBefore.mtimeMs ||
+        currentPath.size !== sourceBefore.size ||
+        currentPath.mtimeMs !== sourceBefore.mtimeMs) {
+      throw new Error('The source PDF changed during copying or the copy is incomplete. The destination was not published.');
+    }
     await fs.rename(temporaryPath, destination);
     return { name: path.basename(destination), sizeBytes: copied.size };
   } catch (error) {
