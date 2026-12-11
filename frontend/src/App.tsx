@@ -555,6 +555,8 @@ function DesktopPdfWorkspace() {
   const [page, setPage] = useState(0);
   const [zoom, setZoom] = useState(100);
   const [preview, setPreview] = useState('');
+  const [extractedText, setExtractedText] = useState('');
+  const [textBusy, setTextBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('Open a PDF stored on this computer.');
@@ -563,7 +565,7 @@ function DesktopPdfWorkspace() {
 
   async function closeCurrent() {
     requestRef.current++;
-    setPreview('');
+    setPreview(''); setExtractedText('');
     if (opened) await api.closePdf(opened.documentId).catch(() => false);
     setOpened(null); setPageCount(0); setPage(0);
     setStatus('Open a PDF stored on this computer.');
@@ -574,7 +576,7 @@ function DesktopPdfWorkspace() {
       const next = await api.openPdf();
       if (!next) return;
       if (opened) await api.closePdf(opened.documentId).catch(() => false);
-      setOpened(next); setPreview(''); setPage(0);
+      setOpened(next); setPreview(''); setExtractedText(''); setPage(0);
       const info = await api.getPdfInfo(next.documentId);
       setPageCount(info.pageCount);
       setStatus(`Opened locally · ${info.pageCount.toLocaleString()} pages · ${(next.sizeBytes / (1024 * 1024)).toFixed(1)} MB`);
@@ -592,6 +594,19 @@ function DesktopPdfWorkspace() {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
+    }
+  }
+  async function extractCurrentPageText() {
+    if (!opened) return;
+    setTextBusy(true); setError('');
+    try {
+      const text = await api.extractPdfPageText(opened.documentId, page);
+      setExtractedText(text);
+      setStatus(`Extracted text from page ${page + 1} · ${text.length.toLocaleString()} characters`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTextBusy(false);
     }
   }
   useEffect(() => {
@@ -616,6 +631,7 @@ function DesktopPdfWorkspace() {
       <span style={{color:'#64748b',fontSize:12}}>Local desktop workspace</span><span style={{flex:1}}/>
       <button style={buttonStyle} onClick={()=>void openPdf()} disabled={busy}>Open PDF</button>
       <button style={buttonStyle} onClick={()=>void saveCopy()} disabled={!opened||busy}>Save a Copy</button>
+      <button style={buttonStyle} onClick={()=>void extractCurrentPageText()} disabled={!opened||busy||textBusy}>Extract Page Text</button>
       <button style={buttonStyle} onClick={()=>void closeCurrent()} disabled={!opened||busy}>Close</button>
     </header>
     <nav style={{display:'flex',alignItems:'center',justifyContent:'center',gap:10,padding:10,background:'#f8fafc',borderBottom:'1px solid #dbe3ed'}}>
@@ -635,6 +651,7 @@ function DesktopPdfWorkspace() {
       </div>}
       {opened && !preview && busy && <p style={{color:'#64748b'}}>Rendering page…</p>}
       {preview && <img src={preview} alt={`PDF page ${page+1}`} style={{display:'block',width:`${zoom}%`,maxWidth:'none',height:'auto',background:'#fff',boxShadow:'0 3px 18px rgba(15,23,42,.18)'}}/>}
+      {extractedText !== '' && <aside style={{position:'fixed',right:16,bottom:48,width:'min(520px,45vw)',maxHeight:'38vh',overflow:'auto',padding:12,background:'#fff',border:'1px solid #cbd5e1',borderRadius:8,boxShadow:'0 4px 18px rgba(15,23,42,.12)'}}><div style={{display:'flex',justifyContent:'space-between',fontWeight:700,marginBottom:8}}>Extracted page text <button style={buttonStyle} onClick={()=>setExtractedText('')}>Close</button></div><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontFamily:'Segoe UI,Arial,sans-serif',fontSize:13,margin:0}}>{extractedText}</pre></aside>}
       {error && <div role="alert" style={{position:'fixed',bottom:54,left:'50%',transform:'translateX(-50%)',maxWidth:'80vw',padding:12,background:'#fff1f2',border:'1px solid #fecdd3',color:'#9f1239',borderRadius:8}}>{error}</div>}
     </section>
     <footer style={{minHeight:34,display:'flex',alignItems:'center',padding:'0 14px',background:'#fff',borderTop:'1px solid #dbe3ed',fontSize:12,color:'#64748b'}}>{status}<span style={{flex:1}}/>Original PDF stays unchanged</footer>
