@@ -1,4 +1,4 @@
-name: ProPDF Studio Offline Windows Build (verified assets)
+name: ProPDF Studio Offline Windows Build (local text export)
 
 on:
   workflow_dispatch:
