@@ -7,6 +7,7 @@ const exe = path.resolve(__dirname, 'bin/propdf-native.exe');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'propdf-native-smoke-'));
 const pdf = path.join(dir, 'smoke.pdf');
 const ppm = path.join(dir, 'page.ppm');
+const editedPdf = path.join(dir, 'edited.pdf');
 
 function makePdf() {
   const stream = 'BT /F1 18 Tf 30 100 Td (PDFium offline smoke test) Tj ET\n';
@@ -37,11 +38,16 @@ try {
   if (info.pageCount !== 1) throw new Error('Expected exactly one page.');
   const extracted = execFileSync(exe, ['text', pdf, '0'], { encoding: 'utf8' }).trim();
   if (!extracted.includes('PDFium offline smoke test')) throw new Error('Native text extraction did not return the fixture text.');
-  const render = JSON.parse(execFileSync(exe, ['render', pdf, '0', ppm], { encoding: 'utf8' }).trim());
+  execFileSync(exe, ['add-text', pdf, editedPdf, '0', '30', '40', '14', 'Inserted by offline editor'], { encoding: 'utf8' });
+  const editedInfo = JSON.parse(execFileSync(exe, ['info', editedPdf], { encoding: 'utf8' }).trim());
+  if (editedInfo.pageCount !== 1) throw new Error('Edited PDF did not reopen with the expected page count.');
+  const editedText = execFileSync(exe, ['text', editedPdf, '0'], { encoding: 'utf8' }).trim();
+  if (!editedText.includes('Inserted by offline editor')) throw new Error('Inserted text was not preserved after save and reopen.');
+  const render = JSON.parse(execFileSync(exe, ['render', editedPdf, '0', ppm], { encoding: 'utf8' }).trim());
   if (render.width !== 300 || render.height !== 200) throw new Error('Unexpected page dimensions.');
   const image = fs.readFileSync(ppm);
   if (image.subarray(0, 3).toString('ascii') !== 'P6\n') throw new Error('Rendered output is not a PPM image.');
-  console.log('PDFium smoke test passed: open, page count, text extraction, render, and PPM output.');
+  console.log('PDFium smoke test passed: open, page count, text extraction, add text, save, reopen, render, and PPM output.');
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
 }
