@@ -131,6 +131,42 @@ int wmain(int argc, wchar_t** argv) {
   PdfiumApi pdf;
   if (!pdf.load()) return 11;
   pdf.InitLibrary();
+  if (command == L"merge-pdfs" && argc >= 4) {
+    FPDF_DOCUMENT merged = pdf.CreateNewDocument();
+    if (!merged) { fail("CREATE_DOCUMENT_FAILED"); pdf.DestroyLibrary(); return 24; }
+    int totalPages = 0;
+    for (int inputIndex = 3; inputIndex < argc; ++inputIndex) {
+      const std::string inputPath = toUtf8(argv[inputIndex]);
+      FPDF_DOCUMENT source = pdf.LoadDocument(inputPath.c_str(), nullptr);
+      if (!source) {
+        pdf.CloseDocument(merged); pdf.DestroyLibrary(); fail("MERGE_SOURCE_OPEN_FAILED"); return 28;
+      }
+      const int sourcePages = pdf.GetPageCount(source);
+      const bool imported = sourcePages > 0 && pdf.ImportPages(merged, source, nullptr, totalPages);
+      pdf.CloseDocument(source);
+      if (!imported) {
+        pdf.CloseDocument(merged); pdf.DestroyLibrary(); fail("PDF_MERGE_FAILED"); return 29;
+      }
+      totalPages += sourcePages;
+    }
+    if (totalPages < 1 || pdf.GetPageCount(merged) != totalPages) {
+      pdf.CloseDocument(merged); pdf.DestroyLibrary(); fail("PDF_MERGE_PAGE_COUNT_MISMATCH"); return 30;
+    }
+    FILE* output = nullptr;
+    fopen_s(&output, filePath.c_str(), "wb");
+    if (!output) { pdf.CloseDocument(merged); pdf.DestroyLibrary(); fail("OUTPUT_CREATE_FAILED"); return 8; }
+    FileWriterContext writer{{1, writePdfBlock}, output, false};
+    const int saved = pdf.SaveAsCopy(merged, &writer.interface, 0);
+    const int flushed = std::fflush(output);
+    const int closed = std::fclose(output);
+    pdf.CloseDocument(merged); pdf.DestroyLibrary();
+    if (!saved || writer.failed || flushed != 0 || closed != 0) {
+      std::remove(filePath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+    }
+    std::cout << "{\\"saved\\":true,\\"pageCount\\":" << totalPages << "}" << std::endl;
+    return 0;
+  }
+
   FPDF_DOCUMENT document = pdf.LoadDocument(filePath.c_str(), nullptr);
   if (!document) { fail("PDF_OPEN_FAILED"); pdf.DestroyLibrary(); return 3; }
 
