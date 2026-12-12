@@ -66,6 +66,14 @@ try {
   const extracted = execFileSync(exe, ['text', pdf, '0'], { encoding: 'utf8' }).trim();
   if (!extracted.includes('PDFium offline smoke test')) throw new Error('Native text extraction did not return the fixture text.');
   execFileSync(exe, ['add-text', pdf, editedPdf, '0', '30', '40', '14', 'Inserted by offline editor'], { encoding: 'utf8' });
+  const rotatedPdf = path.join(dir, 'rotated.pdf');
+  execFileSync(exe, ['rotate', pdf, rotatedPdf, '0', '1'], { encoding: 'utf8' });
+  const rotation = JSON.parse(execFileSync(exe, ['rotation', rotatedPdf, '0'], { encoding: 'utf8' }).trim());
+  if (rotation.rotation !== 1) throw new Error('Native page rotation was not preserved after save and reopen.');
+  let invalidRotationRejected = false;
+  try { execFileSync(exe, ['rotate', pdf, path.join(dir, 'invalid-rotation.pdf'), '0', '4'], { encoding: 'utf8' }); }
+  catch (error) { invalidRotationRejected = String(error.stderr || '').includes('ROTATION_MUST_BE_0_TO_3'); }
+  if (!invalidRotationRejected) throw new Error('Native page rotation accepted an invalid quarter-turn value.');
   const editedInfo = JSON.parse(execFileSync(exe, ['info', editedPdf], { encoding: 'utf8' }).trim());
   if (editedInfo.pageCount !== 1) throw new Error('Edited PDF did not reopen with the expected page count.');
   const editedText = execFileSync(exe, ['text', editedPdf, '0'], { encoding: 'utf8' }).trim();
