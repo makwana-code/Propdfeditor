@@ -125,7 +125,7 @@ try {
   const originalForWhiteout = path.join(dir, 'whiteout-original.ppm');
   execFileSync(exe, ['render', pdf, '0', originalForWhiteout], { encoding: 'utf8' });
   if (whiteoutImage.equals(fs.readFileSync(originalForWhiteout))) throw new Error('Visual whiteout rectangle did not change rendered page pixels.');
-  const ppmHeader = /^P6\\n(\\d+) (\\d+)\\n255\\n/.exec(whiteoutImage.toString('ascii', 0, 64));
+  const ppmHeader = /^P6\n(\d+) (\d+)\n255\n/.exec(whiteoutImage.toString('ascii', 0, 64));
   if (!ppmHeader) throw new Error('Could not parse visual whiteout PPM output.');
   const ppmDataOffset = ppmHeader[0].length;
   const sampleX = 50, sampleY = 100;
