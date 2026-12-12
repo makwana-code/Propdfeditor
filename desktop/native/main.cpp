@@ -183,6 +183,39 @@ int wmain(int argc, wchar_t** argv) {
     return 0;
   }
 
+  if (command == L"split-pages" && argc >= 6) {
+    const int sourceCount = pdf.GetPageCount(document);
+    wchar_t* startEnd = nullptr;
+    wchar_t* finishEnd = nullptr;
+    const long firstPage = wcstol(argv[4], &startEnd, 10);
+    const long lastPage = wcstol(argv[5], &finishEnd, 10);
+    if (!startEnd || *startEnd != L'\\0' || !finishEnd || *finishEnd != L'\\0' ||
+        firstPage < 1 || lastPage < firstPage || lastPage > sourceCount) {
+      fail("INVALID_PAGE_RANGE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 26;
+    }
+    FPDF_DOCUMENT split = pdf.CreateNewDocument();
+    if (!split) { fail("CREATE_DOCUMENT_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 24; }
+    const std::string range = std::to_string(firstPage) + "-" + std::to_string(lastPage);
+    if (!pdf.ImportPages(split, document, range.c_str(), 0) ||
+        pdf.GetPageCount(split) != lastPage - firstPage + 1) {
+      pdf.CloseDocument(split); pdf.CloseDocument(document); pdf.DestroyLibrary(); fail("PAGE_SPLIT_FAILED"); return 27;
+    }
+    const std::string outputPath = toUtf8(argv[3]);
+    FILE* output = nullptr;
+    fopen_s(&output, outputPath.c_str(), "wb");
+    if (!output) { pdf.CloseDocument(split); pdf.CloseDocument(document); pdf.DestroyLibrary(); fail("OUTPUT_CREATE_FAILED"); return 8; }
+    FileWriterContext writer{{1, writePdfBlock}, output, false};
+    const int saved = pdf.SaveAsCopy(split, &writer.interface, 0);
+    const int flushed = std::fflush(output);
+    const int closed = std::fclose(output);
+    pdf.CloseDocument(split); pdf.CloseDocument(document); pdf.DestroyLibrary();
+    if (!saved || writer.failed || flushed != 0 || closed != 0) {
+      std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+    }
+    std::cout << "{\\"saved\\":true,\\"pageCount\\":" << (lastPage - firstPage + 1) << "}" << std::endl;
+    return 0;
+  }
+
   if (command == L"delete-page" && argc >= 5) {
     wchar_t* pageEnd = nullptr;
     const long pageIndex = wcstol(argv[4], &pageEnd, 10);
