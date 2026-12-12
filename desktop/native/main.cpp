@@ -175,7 +175,7 @@ int wmain(int argc, wchar_t** argv) {
     const bool writeRotation = command == L"rotate";
     wchar_t* pageEnd = nullptr;
     const long pageIndex = wcstol(argv[writeRotation ? 4 : 3], &pageEnd, 10);
-    if (!pageEnd || *pageEnd != L'\\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document)) {
+    if (!pageEnd || *pageEnd != L'\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document)) {
       fail("PAGE_OUT_OF_RANGE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 4;
     }
     FPDF_PAGE page = pdf.LoadPage(document, (int)pageIndex);
@@ -183,7 +183,7 @@ int wmain(int argc, wchar_t** argv) {
     if (writeRotation) {
       wchar_t* rotationEnd = nullptr;
       const long rotation = wcstol(argv[5], &rotationEnd, 10);
-      if (!rotationEnd || *rotationEnd != L'\\0' || rotation < 0 || rotation > 3) {
+      if (!rotationEnd || *rotationEnd != L'\0' || rotation < 0 || rotation > 3) {
         fail("ROTATION_MUST_BE_0_TO_3"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 19;
       }
       pdf.PageSetRotation(page, (int)rotation);
