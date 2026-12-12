@@ -93,6 +93,58 @@ function make150kPagePdf() {
   return largePdf;
 }
 
+
+function make30GiBSparsePdf() {
+  const largePdf = path.join(dir, '30-gib-sparse.pdf');
+  const streamLength = 30 * 1024 * 1024 * 1024;
+  const fd = fs.openSync(largePdf, 'w');
+  execFileSync('fsutil', ['sparse', 'setflag', largePdf], { stdio: 'pipe' });
+  const offsets = [0];
+  let position = 0;
+  const write = (value) => {
+    const buffer = Buffer.isBuffer(value) ? value : Buffer.from(value, 'ascii');
+    fs.writeSync(fd, buffer, 0, buffer.length, position);
+    position += buffer.length;
+  };
+  try {
+    write('%PDF-1.5\n');
+    offsets.push(position);
+    write('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+    offsets.push(position);
+    write('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
+    offsets.push(position);
+    write('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents 4 0 R >>\nendobj\n');
+    offsets.push(position);
+    const content = 'q Q\n';
+    write('4 0 obj\n<< /Length ' + Buffer.byteLength(content, 'ascii') + ' >>\nstream\n' + content + 'endstream\nendobj\n');
+    offsets.push(position);
+    write('5 0 obj\n<< /Type /EmbeddedFile /Length ' + streamLength + ' >>\nstream\n');
+    const streamEnd = position + streamLength;
+    fs.ftruncateSync(fd, streamEnd);
+    position = streamEnd;
+    write('\nendstream\nendobj\n');
+    offsets.push(position);
+    const xrefOffset = position;
+    const xrefData = Buffer.alloc(7 * 11);
+    xrefData[0] = 0;
+    xrefData.writeBigUInt64BE(0n, 1);
+    xrefData.writeUInt16BE(65535, 9);
+    for (let objectNumber = 1; objectNumber <= 6; objectNumber++) {
+      const entry = objectNumber * 11;
+      xrefData[entry] = 1;
+      xrefData.writeBigUInt64BE(BigInt(offsets[objectNumber]), entry + 1);
+      xrefData.writeUInt16BE(0, entry + 9);
+    }
+    write('6 0 obj\n<< /Type /XRef /Size 7 /Root 1 0 R /W [1 8 2] /Length ' + xrefData.length + ' >>\nstream\n');
+    write(xrefData);
+    write('\nendstream\nendobj\nstartxref\n' + xrefOffset + '\n%%EOF\n');
+    fs.ftruncateSync(fd, position);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return largePdf;
+}
+
 try {
   if (!fs.existsSync(exe)) throw new Error('Native PDFium executable is missing: ' + exe);
   makePdf();
@@ -271,7 +323,20 @@ try {
   const lastPagePpm = path.join(dir, 'last-page.ppm');
   const lastPageRender = JSON.parse(execFileSync(exe, ['render', largePdf, '149999', lastPagePpm], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trim());
   if (lastPageRender.width !== 300 || lastPageRender.height !== 200) throw new Error('Could not render page 150,000 from the native large-page fixture.');
-  console.log('PDFium smoke test passed: normal open/edit/delete/rotation/export/reopen/render plus native metadata, final-page text and final-page render for a 150,000-page fixture. This does not certify 30 GB files or the React editor UI.');
+
+  const sparse30GiB = make30GiBSparsePdf();
+  const sparseSize = fs.statSync(sparse30GiB).size;
+  if (sparseSize < 30 * 1024 * 1024 * 1024) throw new Error('30 GiB sparse PDF fixture was not created at the expected logical size.');
+  const sparseInfo = JSON.parse(execFileSync(exe, ['info', sparse30GiB], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trim());
+  if (sparseInfo.pageCount !== 1) throw new Error('PDFium could not open the 30 GiB sparse PDF through the path-based file API.');
+  if (!sparseInfo.memoryMeasured || sparseInfo.peakWorkingSetBytes > 2 * 1024 * 1024 * 1024) throw new Error('30 GiB sparse PDF open memory measurement failed or exceeded 2 GiB.');
+  const sparsePpm = path.join(dir, '30-gib-page.ppm');
+  const sparseRender = JSON.parse(execFileSync(exe, ['render', sparse30GiB, '0', sparsePpm], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trim());
+  if (sparseRender.width !== 300 || sparseRender.height !== 200) throw new Error('Could not render the page from the 30 GiB sparse PDF.');
+  if (!sparseRender.memoryMeasured || sparseRender.peakWorkingSetBytes > 2 * 1024 * 1024 * 1024) throw new Error('30 GiB sparse PDF render memory measurement failed or exceeded 2 GiB.');
+  console.log('30 GiB sparse PDF · logical size ' + (sparseSize / (1024 * 1024 * 1024)).toFixed(1) + ' GiB · open peak working set ' + (sparseInfo.peakWorkingSetBytes / (1024 * 1024)).toFixed(1) + ' MB · render peak working set ' + (sparseRender.peakWorkingSetBytes / (1024 * 1024)).toFixed(1) + ' MB.');
+
+  console.log('PDFium smoke test passed: normal open/edit/delete/rotation/export/reopen/render plus native metadata, final-page text and final-page render for a 150,000-page fixture. The 30 GiB case uses a sparse PDF with a 30 GiB unreferenced stream; it validates large-file addressing and bounded metadata/page rendering, not dense 30 GiB content or full UI integration.');
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
 }
