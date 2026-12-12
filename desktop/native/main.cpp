@@ -625,7 +625,7 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
     std::fclose(output);
-    std::cout << "{\"page\":" << pageIndex << ",\"width\":" << width << ",\"height\":" << height << ",\"format\":\"ppm\"}" << std::endl;
+    std::cout << "{\"page\":" << pageIndex << ",\"width\":" << width << ",\"height\":" << height << ",\"widthPoints\":" << pdf.GetPageWidthF(page) << ",\"heightPoints\":" << pdf.GetPageHeightF(page) << ",\"format\":\"ppm\"}" << std::endl;
     pdf.BitmapDestroy(bitmap); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 0;
   }
   fail("UNKNOWN_COMMAND"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 10;
