@@ -32,6 +32,29 @@ function makePdf() {
 }
 
 
+function makeTwoPagePdf(filePath) {
+  const stream = 'BT /F1 18 Tf 30 100 Td (Two page delete fixture) Tj ET\\n';
+  const objects = [
+    '1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n',
+    '2 0 obj\\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\\nendobj\\n',
+    '3 0 obj\\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\\nendobj\\n',
+    '4 0 obj\\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\\nendobj\\n',
+    '5 0 obj\\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\\nendobj\\n',
+    '6 0 obj\\n<< /Length ' + Buffer.byteLength(stream, 'ascii') + ' >>\\nstream\\n' + stream + 'endstream\\nendobj\\n'
+  ];
+  let body = '%PDF-1.4\\n';
+  const offsets = [0];
+  for (const object of objects) {
+    offsets.push(Buffer.byteLength(body, 'ascii'));
+    body += object;
+  }
+  const xref = Buffer.byteLength(body, 'ascii');
+  body += 'xref\\n0 7\\n0000000000 65535 f \\n';
+  for (let i = 1; i <= 6; i++) body += String(offsets[i]).padStart(10, '0') + ' 00000 n \\n';
+  body += 'trailer\\n<< /Size 7 /Root 1 0 R >>\\nstartxref\\n' + xref + '\\n%%EOF\\n';
+  fs.writeFileSync(filePath, body, 'ascii');
+}
+
 function make150kPagePdf() {
   const pageCount = 150000;
   const content = 'q 1 1 1 rg 0 0 300 200 re f Q\n';
@@ -82,6 +105,18 @@ try {
   if (render.width !== 300 || render.height !== 200) throw new Error('Unexpected page dimensions.');
   const image = fs.readFileSync(ppm);
   if (image.subarray(0, 3).toString('ascii') !== 'P6\n') throw new Error('Rendered output is not a PPM image.');
+  const twoPagePdf = path.join(dir, 'two-pages.pdf');
+  const onePagePdf = path.join(dir, 'one-page-after-delete.pdf');
+  makeTwoPagePdf(twoPagePdf);
+  const twoPageInfo = JSON.parse(execFileSync(exe, ['info', twoPagePdf], { encoding: 'utf8' }).trim());
+  if (twoPageInfo.pageCount !== 2) throw new Error('Expected two-page deletion fixture.');
+  execFileSync(exe, ['delete-page', twoPagePdf, onePagePdf, '0'], { encoding: 'utf8' });
+  const onePageInfo = JSON.parse(execFileSync(exe, ['info', onePagePdf], { encoding: 'utf8' }).trim());
+  if (onePageInfo.pageCount !== 1) throw new Error('Deleting one page did not produce a one-page PDF.');
+  let lastPageDeleteRejected = false;
+  try { execFileSync(exe, ['delete-page', onePagePdf, path.join(dir, 'empty.pdf'), '0'], { encoding: 'utf8' }); }
+  catch (error) { lastPageDeleteRejected = String(error.stderr || '').includes('CANNOT_DELETE_LAST_PAGE'); }
+  if (!lastPageDeleteRejected) throw new Error('Native page deletion allowed deleting the last remaining page.');
   const largePdf = make150kPagePdf();
   const largeInfo = JSON.parse(execFileSync(exe, ['info', largePdf], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trim());
   if (largeInfo.pageCount !== 150000) throw new Error('Native PDFium did not report all 150,000 pages.');
@@ -90,7 +125,7 @@ try {
   const lastPagePpm = path.join(dir, 'last-page.ppm');
   const lastPageRender = JSON.parse(execFileSync(exe, ['render', largePdf, '149999', lastPagePpm], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trim());
   if (lastPageRender.width !== 300 || lastPageRender.height !== 200) throw new Error('Could not render page 150,000 from the native large-page fixture.');
-  console.log('PDFium smoke test passed: normal open/edit/export/reopen/render plus native metadata, final-page text and final-page render for a 150,000-page fixture. This does not certify 30 GB files or the React editor UI.');
+  console.log('PDFium smoke test passed: normal open/edit/delete/rotation/export/reopen/render plus native metadata, final-page text and final-page render for a 150,000-page fixture. This does not certify 30 GB files or the React editor UI.');
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
 }
