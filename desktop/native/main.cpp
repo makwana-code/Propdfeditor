@@ -41,6 +41,8 @@ struct PdfiumApi {
   void (__cdecl *CloseDocument)(FPDF_DOCUMENT) = nullptr;
   FPDF_PAGE (__cdecl *LoadPage)(FPDF_DOCUMENT, int) = nullptr;
   void (__cdecl *ClosePage)(FPDF_PAGE) = nullptr;
+  int (__cdecl *PageGetRotation)(FPDF_PAGE) = nullptr;
+  void (__cdecl *PageSetRotation)(FPDF_PAGE, int) = nullptr;
   float (__cdecl *GetPageWidthF)(FPDF_PAGE) = nullptr;
   float (__cdecl *GetPageHeightF)(FPDF_PAGE) = nullptr;
   FPDF_BITMAP (__cdecl *BitmapCreate)(int, int, int) = nullptr;
@@ -78,6 +80,8 @@ struct PdfiumApi {
       bind(CloseDocument, "FPDF_CloseDocument") &&
       bind(LoadPage, "FPDF_LoadPage") &&
       bind(ClosePage, "FPDF_ClosePage") &&
+      bind(PageGetRotation, "FPDFPage_GetRotation") &&
+      bind(PageSetRotation, "FPDFPage_SetRotation") &&
       bind(GetPageWidthF, "FPDF_GetPageWidthF") &&
       bind(GetPageHeightF, "FPDF_GetPageHeightF") &&
       bind(BitmapCreate, "FPDFBitmap_Create") &&
@@ -113,7 +117,7 @@ static std::string toUtf8(const std::wstring& value) {
 static void fail(const char* message) { std::cerr << message << std::endl; }
 
 int wmain(int argc, wchar_t** argv) {
-  if (argc < 3) { fail("Usage: propdf-native.exe info <file.pdf> | text <file.pdf> <zero-based-page> | render <file.pdf> <zero-based-page> <output.ppm> | add-text <input.pdf> <output.pdf> <zero-based-page> <x> <y> <font-size> <text>"); return 2; }
+  if (argc < 3) { fail("Usage: propdf-native.exe info <file.pdf> | text <file.pdf> <zero-based-page> | render <file.pdf> <zero-based-page> <output.ppm> | rotate <input.pdf> <output.pdf> <zero-based-page> <quarter-turns-0-to-3> | rotation <file.pdf> <zero-based-page> | add-text <input.pdf> <output.pdf> <zero-based-page> <x> <y> <font-size> <text>"); return 2; }
   const std::wstring command = argv[1];
   const std::string filePath = toUtf8(argv[2]);
 
@@ -164,6 +168,43 @@ int wmain(int argc, wchar_t** argv) {
       std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
     }
     std::cout << "{\"saved\":true,\"page\":" << pageIndex << "}" << std::endl;
+    return 0;
+  }
+
+  if ((command == L"rotate" && argc >= 6) || (command == L"rotation" && argc >= 4)) {
+    const bool writeRotation = command == L"rotate";
+    wchar_t* pageEnd = nullptr;
+    const long pageIndex = wcstol(argv[writeRotation ? 4 : 3], &pageEnd, 10);
+    if (!pageEnd || *pageEnd != L'\\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document)) {
+      fail("PAGE_OUT_OF_RANGE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 4;
+    }
+    FPDF_PAGE page = pdf.LoadPage(document, (int)pageIndex);
+    if (!page) { fail("PAGE_LOAD_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 5; }
+    if (writeRotation) {
+      wchar_t* rotationEnd = nullptr;
+      const long rotation = wcstol(argv[5], &rotationEnd, 10);
+      if (!rotationEnd || *rotationEnd != L'\\0' || rotation < 0 || rotation > 3) {
+        fail("ROTATION_MUST_BE_0_TO_3"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 19;
+      }
+      pdf.PageSetRotation(page, (int)rotation);
+      const std::string outputPath = toUtf8(argv[3]);
+      FILE* output = nullptr;
+      fopen_s(&output, outputPath.c_str(), "wb");
+      if (!output) { fail("OUTPUT_CREATE_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 8; }
+      FileWriterContext writer{{1, writePdfBlock}, output, false};
+      const int saved = pdf.SaveAsCopy(document, &writer.interface, 0);
+      const int flushed = std::fflush(output);
+      const int closed = std::fclose(output);
+      pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary();
+      if (!saved || writer.failed || flushed != 0 || closed != 0) {
+        std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+      }
+      std::cout << "{\\"saved\\":true,\\"page\\":" << pageIndex << ",\\"rotation\\":" << rotation << "}" << std::endl;
+      return 0;
+    }
+    const int rotation = pdf.PageGetRotation(page);
+    pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary();
+    std::cout << "{\\"page\\":" << pageIndex << ",\\"rotation\\":" << rotation << "}" << std::endl;
     return 0;
   }
 
