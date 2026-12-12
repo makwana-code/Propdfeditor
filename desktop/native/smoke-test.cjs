@@ -323,6 +323,7 @@ try {
   const lastPagePpm = path.join(dir, 'last-page.ppm');
   const lastPageRender = JSON.parse(execFileSync(exe, ['render', largePdf, '149999', lastPagePpm], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trim());
   if (lastPageRender.width !== 300 || lastPageRender.height !== 200) throw new Error('Could not render page 150,000 from the native large-page fixture.');
+  if (!lastPageRender.memoryMeasured || lastPageRender.peakWorkingSetBytes > 2 * 1024 * 1024 * 1024) throw new Error('150000-page final-page render memory measurement failed or exceeded 2 GiB.');
 
   const sparse30GiB = make30GiBSparsePdf();
   const sparseSize = fs.statSync(sparse30GiB).size;
