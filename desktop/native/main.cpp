@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include <cmath>
+#include <cstdlib>
 
 using FPDF_DOCUMENT = void*;
 using FPDF_PAGE = void*;
