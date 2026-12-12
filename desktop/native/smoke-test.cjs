@@ -103,6 +103,16 @@ try {
   if (editedInfo.pageCount !== 1) throw new Error('Edited PDF did not reopen with the expected page count.');
   const editedText = execFileSync(exe, ['text', editedPdf, '0'], { encoding: 'utf8' }).trim();
   if (!editedText.includes('Inserted by offline editor')) throw new Error('Inserted text was not preserved after save and reopen.');
+  const drawnPdf = path.join(dir, 'drawn-line.pdf');
+  execFileSync(exe, ['draw-line', pdf, drawnPdf, '0', '40', '40', '180', '140', '2', '220', '38', '38'], { encoding: 'utf8' });
+  const drawnInfo = JSON.parse(execFileSync(exe, ['info', drawnPdf], { encoding: 'utf8' }).trim());
+  if (drawnInfo.pageCount !== 1) throw new Error('Drawing export did not preserve the page count.');
+  const drawnPpm = path.join(dir, 'drawn-line.ppm');
+  execFileSync(exe, ['render', drawnPdf, '0', drawnPpm], { encoding: 'utf8' });
+  const drawnImage = fs.readFileSync(drawnPpm);
+  const originalPpm = path.join(dir, 'original.ppm');
+  execFileSync(exe, ['render', pdf, '0', originalPpm], { encoding: 'utf8' });
+  if (drawnImage.equals(fs.readFileSync(originalPpm))) throw new Error('Vector line drawing did not change the rendered page.');
   const render = JSON.parse(execFileSync(exe, ['render', editedPdf, '0', ppm], { encoding: 'utf8' }).trim());
   if (render.width !== 300 || render.height !== 200) throw new Error('Unexpected page dimensions.');
   const image = fs.readFileSync(ppm);
