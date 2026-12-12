@@ -167,6 +167,40 @@ ipcMain.handle('desktop:save-pdf-copy', async (event, documentId) => {
   }
 });
 
+ipcMain.handle('desktop:whiteout-rect', async (event, documentId, pageIndex, x, y, width, height) => {
+  const document = getDocument(event, documentId);
+  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
+  const values = [x, y, width, height];
+  if (values.some(value => typeof value !== 'number' || !Number.isFinite(value)) || Math.abs(x) > 100000 || Math.abs(y) > 100000 || width <= 0 || height <= 0 || width > 100000 || height > 100000) throw new Error('Invalid whiteout rectangle coordinates or dimensions.');
+  const selection = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export PDF with Visual Whiteout',
+    defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + ' - Visual Whiteout.pdf'),
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
+  });
+  if (selection.canceled || !selection.filePath) return null;
+  const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
+  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  const temporaryPath = path.join(path.dirname(destination), '.propdf-whiteout-' + randomUUID() + '.tmp.pdf');
+  try {
+    const before = await document.handle.stat();
+    if (before.size !== document.sizeBytes || before.mtimeMs !== document.modifiedMs) throw new Error('The original PDF changed after it was opened. Reopen it before editing.');
+    const info = JSON.parse(await runNativeEngine(['info', document.path]));
+    if (pageIndex >= info.pageCount) throw new Error('Page number is outside this PDF.');
+    await runNativeEngine(['whiteout-rect', document.path, temporaryPath, String(pageIndex), String(x), String(y), String(width), String(height)]);
+    const exported = JSON.parse(await runNativeEngine(['info', temporaryPath]));
+    if (exported.pageCount !== info.pageCount) throw new Error('Whiteout export changed the page count.');
+    const after = await document.handle.stat();
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error('The source PDF changed during export.');
+    const stat = await fs.stat(temporaryPath);
+    if (!stat.isFile() || stat.size < 1) throw new Error('Whiteout export is empty.');
+    await fs.rename(temporaryPath, destination);
+    return { name: path.basename(destination), sizeBytes: stat.size, pageCount: exported.pageCount, visualOnly: true };
+  } catch (error) {
+    await fs.unlink(temporaryPath).catch(() => {});
+    throw new Error('Could not export visual whiteout: ' + String(error.message || error).slice(0, 400));
+  }
+});
+
 ipcMain.handle('desktop:draw-line', async (event, documentId, pageIndex, x1, y1, x2, y2, width, red, green, blue) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
