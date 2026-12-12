@@ -526,6 +526,77 @@ int wmain(int argc, wchar_t** argv) {
     return 0;
   }
 
+  if (command == L"draw-freehand" && argc >= 13 && (argc % 2) == 1) {
+    wchar_t* pageEnd = nullptr;
+    wchar_t* widthEnd = nullptr;
+    wchar_t* redEnd = nullptr;
+    wchar_t* greenEnd = nullptr;
+    wchar_t* blueEnd = nullptr;
+    const long pageIndex = wcstol(argv[4], &pageEnd, 10);
+    const double strokeWidth = wcstod(argv[5], &widthEnd);
+    const long red = wcstol(argv[6], &redEnd, 10);
+    const long green = wcstol(argv[7], &greenEnd, 10);
+    const long blue = wcstol(argv[8], &blueEnd, 10);
+    const int pointCount = (argc - 9) / 2;
+    if (!pageEnd || *pageEnd != L'\0' || !widthEnd || *widthEnd != L'\0' ||
+        !redEnd || *redEnd != L'\0' || !greenEnd || *greenEnd != L'\0' ||
+        !blueEnd || *blueEnd != L'\0' || pointCount < 2 || pointCount > 500 ||
+        pageIndex < 0 || pageIndex >= pdf.GetPageCount(document) ||
+        !std::isfinite(strokeWidth) || strokeWidth < 0.1 || strokeWidth > 100 ||
+        red < 0 || red > 255 || green < 0 || green > 255 || blue < 0 || blue > 255) {
+      fail("INVALID_FREEHAND_ARGUMENT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 41;
+    }
+    std::vector<float> coordinates;
+    coordinates.reserve((size_t)pointCount * 2);
+    for (int point = 0; point < pointCount; ++point) {
+      wchar_t* xEnd = nullptr;
+      wchar_t* yEnd = nullptr;
+      const double x = wcstod(argv[9 + point * 2], &xEnd);
+      const double y = wcstod(argv[10 + point * 2], &yEnd);
+      if (!xEnd || *xEnd != L'\0' || !yEnd || *yEnd != L'\0' ||
+          !std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 100000 || std::abs(y) > 100000) {
+        fail("INVALID_FREEHAND_POINT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 42;
+      }
+      if (coordinates.empty() || x != coordinates[coordinates.size() - 2] || y != coordinates.back()) {
+        coordinates.push_back((float)x);
+        coordinates.push_back((float)y);
+      }
+    }
+    if (coordinates.size() < 4) {
+      fail("FREEHAND_NEEDS_TWO_DISTINCT_POINTS"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 43;
+    }
+    FPDF_PAGE page = pdf.LoadPage(document, (int)pageIndex);
+    if (!page) { fail("PAGE_LOAD_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 5; }
+    FPDF_PAGEOBJECT stroke = pdf.PathNew(coordinates[0], coordinates[1]);
+    bool pathOk = stroke != nullptr;
+    for (size_t i = 2; i + 1 < coordinates.size() && pathOk; i += 2) {
+      pathOk = pdf.PathLineTo(stroke, coordinates[i], coordinates[i + 1]);
+    }
+    if (!pathOk || !pdf.PageObjSetStrokeColor(stroke, (unsigned int)red, (unsigned int)green, (unsigned int)blue, 255) ||
+        !pdf.PageObjSetStrokeWidth(stroke, (float)strokeWidth) || !pdf.PathSetDrawMode(stroke, 0, 1)) {
+      if (stroke) pdf.PageObjDestroy(stroke);
+      fail("FREEHAND_CREATE_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 44;
+    }
+    pdf.PageInsertObject(page, stroke);
+    if (!pdf.PageGenerateContent(page)) {
+      fail("PAGE_CONTENT_GENERATION_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 17;
+    }
+    const std::string outputPath = toUtf8(argv[3]);
+    FILE* output = nullptr;
+    fopen_s(&output, outputPath.c_str(), "wb");
+    if (!output) { pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); fail("OUTPUT_CREATE_FAILED"); return 8; }
+    FileWriterContext writer{{1, writePdfBlock}, output, false};
+    const int saved = pdf.SaveAsCopy(document, &writer.interface, 0);
+    const int flushed = std::fflush(output);
+    const int closed = std::fclose(output);
+    pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary();
+    if (!saved || writer.failed || flushed != 0 || closed != 0) {
+      std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+    }
+    std::cout << "{\"saved\":true,\"page\":" << pageIndex << ",\"points\":" << (coordinates.size() / 2) << "}" << std::endl;
+    return 0;
+  }
+
   if (command == L"draw-line" && argc >= 13) {
     wchar_t* ends[8] = {};
     const long pageIndex = wcstol(argv[4], &ends[0], 10);
