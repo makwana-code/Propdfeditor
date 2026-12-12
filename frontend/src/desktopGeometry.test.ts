@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pdfRectToScreenRect, screenPointToPdfPoint, screenRectToPdfRect } from './desktopGeometry.ts';
+import { pageNumberToIndex, pdfRectToScreenRect, screenPointToPdfPoint, screenRectToPdfRect } from './desktopGeometry.ts';
 
 test('screen rectangle maps to PDF points with bottom-left PDF origin', () => {
   assert.deepEqual(
@@ -33,4 +33,12 @@ test('PDF rectangle round-trips through screen coordinates', () => {
 test('invalid and out-of-page rectangles are rejected', () => {
   assert.throws(() => screenRectToPdfRect({ x: 1, y: 1, width: 0, height: 2 }, { width: 100, height: 100 }, { width: 300, height: 200 }));
   assert.throws(() => screenRectToPdfRect({ x: 120, y: 1, width: 20, height: 2 }, { width: 100, height: 100 }, { width: 300, height: 200 }));
+});
+
+test('150000-page desktop navigation accepts the final page and rejects invalid input', () => {
+  assert.equal(pageNumberToIndex('150000', 150000), 149999);
+  assert.equal(pageNumberToIndex('1', 150000), 0);
+  assert.equal(pageNumberToIndex('0', 150000), null);
+  assert.equal(pageNumberToIndex('150001', 150000), null);
+  assert.equal(pageNumberToIndex('12.5', 150000), null);
 });
