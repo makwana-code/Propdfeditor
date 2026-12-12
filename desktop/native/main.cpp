@@ -473,10 +473,10 @@ int wmain(int argc, wchar_t** argv) {
     const long green = wcstol(argv[11], &ends[7], 10);
     wchar_t* blueEnd = nullptr;
     const long blue = wcstol(argv[12], &blueEnd, 10);
-    for (int i = 0; i < 8; ++i) if (!ends[i] || *ends[i] != L'\\0') {
+    for (int i = 0; i < 8; ++i) if (!ends[i] || *ends[i] != L'\0') {
       fail("INVALID_DRAW_SHAPE_ARGUMENT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 38;
     }
-    if (!blueEnd || *blueEnd != L'\\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document) ||
+    if (!blueEnd || *blueEnd != L'\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document) ||
         !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height) ||
         !std::isfinite(strokeWidth) || width <= 0 || height <= 0 || width > 100000 || height > 100000 ||
         std::abs(x) > 100000 || std::abs(y) > 100000 || strokeWidth < 0.1 || strokeWidth > 100 ||
