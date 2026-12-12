@@ -163,7 +163,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!saved || writer.failed || flushed != 0 || closed != 0) {
       std::remove(filePath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
     }
-    std::cout << "{\\"saved\\":true,\\"pageCount\\":" << totalPages << "}" << std::endl;
+    std::cout << "{\"saved\":true,\"pageCount\":" << totalPages << "}" << std::endl;
     return 0;
   }
 
