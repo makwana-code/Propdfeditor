@@ -257,6 +257,48 @@ ipcMain.handle('desktop:rotate-page', async (event, documentId, pageIndex, quart
   }
 });
 
+ipcMain.handle('desktop:reorder-pages', async (event, documentId, pageOrder) => {
+  const document = getDocument(event, documentId);
+  if (!Array.isArray(pageOrder) || pageOrder.some(n => !Number.isSafeInteger(n))) {
+    throw new Error('Page order must be a list of page numbers.');
+  }
+  const selection = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export PDF with Reordered Pages',
+    defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + ' - Reordered.pdf'),
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
+  });
+  if (selection.canceled || !selection.filePath) return null;
+  const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
+  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) {
+    throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  }
+  const temporaryPath = path.join(path.dirname(destination), '.propdf-reorder-' + randomUUID() + '.tmp.pdf');
+  try {
+    const sourceBefore = await document.handle.stat();
+    if (sourceBefore.size !== document.sizeBytes || sourceBefore.mtimeMs !== document.modifiedMs) {
+      throw new Error('The original PDF changed after it was opened. Reopen it before editing.');
+    }
+    const info = JSON.parse(await runNativeEngine(['info', document.path]));
+    if (pageOrder.length !== info.pageCount || pageOrder.some(n => n < 1 || n > info.pageCount) || new Set(pageOrder).size !== info.pageCount) {
+      throw new Error('Enter every page number exactly once, from 1 to ' + info.pageCount + '.');
+    }
+    await runNativeEngine(['reorder-pages', document.path, temporaryPath, pageOrder.join(',')]);
+    const exportedInfo = JSON.parse(await runNativeEngine(['info', temporaryPath]));
+    if (exportedInfo.pageCount !== info.pageCount) throw new Error('Export validation failed: page count changed.');
+    const sourceAfter = await document.handle.stat();
+    if (sourceAfter.size !== sourceBefore.size || sourceAfter.mtimeMs !== sourceBefore.mtimeMs) {
+      throw new Error('The source PDF changed during reordering. Export was cancelled.');
+    }
+    const resultStat = await fs.stat(temporaryPath);
+    if (!resultStat.isFile() || resultStat.size < 1) throw new Error('Export validation failed: output file is empty.');
+    await fs.rename(temporaryPath, destination);
+    return { name: path.basename(destination), sizeBytes: resultStat.size, pageCount: exportedInfo.pageCount };
+  } catch (error) {
+    await fs.unlink(temporaryPath).catch(() => {});
+    throw new Error('Could not export reordered PDF: ' + String(error.message || error).slice(0, 400));
+  }
+});
+
 ipcMain.handle('desktop:delete-page', async (event, documentId, pageIndex) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
