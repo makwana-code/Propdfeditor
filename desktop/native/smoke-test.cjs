@@ -119,6 +119,16 @@ try {
   if (!reorderedFirstText.includes('PAGE TWO') || !reorderedSecondText.includes('PAGE ONE')) {
     throw new Error('Reordered PDF content order was not preserved.');
   }
+  const mergedPdf = path.join(dir, 'merged.pdf');
+  execFileSync(exe, ['merge-pdfs', mergedPdf, twoPagePdf, pdf], { encoding: 'utf8' });
+  const mergedInfo = JSON.parse(execFileSync(exe, ['info', mergedPdf], { encoding: 'utf8' }).trim());
+  if (mergedInfo.pageCount !== 3) throw new Error('Merging two PDFs did not preserve the expected combined page count.');
+  const mergedFirst = execFileSync(exe, ['text', mergedPdf, '0'], { encoding: 'utf8' }).trim();
+  const mergedSecond = execFileSync(exe, ['text', mergedPdf, '1'], { encoding: 'utf8' }).trim();
+  const mergedThird = execFileSync(exe, ['text', mergedPdf, '2'], { encoding: 'utf8' }).trim();
+  if (!mergedFirst.includes('PAGE ONE') || !mergedSecond.includes('PAGE TWO') || !mergedThird.includes('PDFium offline smoke test')) {
+    throw new Error('Merged PDF page content/order does not match the selected source sequence.');
+  }
   const splitPdf = path.join(dir, 'split-page-two.pdf');
   execFileSync(exe, ['split-pages', twoPagePdf, splitPdf, '2', '2'], { encoding: 'utf8' });
   const splitInfo = JSON.parse(execFileSync(exe, ['info', splitPdf], { encoding: 'utf8' }).trim());
