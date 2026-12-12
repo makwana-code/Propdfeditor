@@ -169,6 +169,8 @@ try {
   if (redactedInfo.pageCount !== 1) throw new Error('Secure redaction changed the page count.');
   const redactedText = execFileSync(exe, ['text', redactedPdf, '0'], { encoding: 'utf8' }).trim();
   if (redactedText.includes('PDFium offline smoke test')) throw new Error('Redacted page still exposes the original searchable text.');
+  if (fs.readFileSync(redactedPdf).includes(Buffer.from('PDFium offline smoke test', 'ascii'))) throw new Error('Original searchable phrase remains in the redacted PDF bytes.');
+  if (!execFileSync(exe, ['text', pdf, '0'], { encoding: 'utf8' }).includes('PDFium offline smoke test')) throw new Error('Secure redaction modified the original source PDF.');
   const redactedPpm = path.join(dir, 'secure-redacted.ppm');
   const redactedRender = JSON.parse(execFileSync(exe, ['render', redactedPdf, '0', redactedPpm], { encoding: 'utf8' }).trim());
   const redactedImage = fs.readFileSync(redactedPpm);
@@ -210,6 +212,12 @@ try {
   const twoPagePdf = path.join(dir, 'two-pages.pdf');
   const onePagePdf = path.join(dir, 'one-page-after-delete.pdf');
   makeTwoPagePdf(twoPagePdf);
+  const redactedTwoPagePdf = path.join(dir, 'two-pages-with-one-redacted-page.pdf');
+  execFileSync(exe, ['redact-raster', twoPagePdf, redactedTwoPagePdf, '0', '20', '80', '200', '40'], { encoding: 'utf8' });
+  const redactedFirstPageText = execFileSync(exe, ['text', redactedTwoPagePdf, '0'], { encoding: 'utf8' }).trim();
+  const preservedSecondPageText = execFileSync(exe, ['text', redactedTwoPagePdf, '1'], { encoding: 'utf8' }).trim();
+  if (redactedFirstPageText.includes('PAGE ONE')) throw new Error('Redaction left original text on the selected page.');
+  if (!preservedSecondPageText.includes('PAGE TWO')) throw new Error('Redaction damaged the non-selected page.');
   const reorderedPdf = path.join(dir, 'reordered-pages.pdf');
   execFileSync(exe, ['reorder-pages', twoPagePdf, reorderedPdf, '2,1'], { encoding: 'utf8' });
   const reorderedInfo = JSON.parse(execFileSync(exe, ['info', reorderedPdf], { encoding: 'utf8' }).trim());
