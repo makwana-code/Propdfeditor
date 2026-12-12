@@ -6,6 +6,8 @@
 #pragma comment(lib, "Gdiplus.lib")
 #pragma comment(lib, "Psapi.lib")
 #include <cstdio>
+#include <algorithm>
+#include <cwchar>
 #include <cstdint>
 #include <iostream>
 #include <string>
