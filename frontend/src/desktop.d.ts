@@ -16,6 +16,7 @@ declare global {
       }>;
       savePdfCopy(documentId: string): Promise<null | { name: string; sizeBytes: number }>;
       addText(documentId: string, pageIndex: number, x: number, y: number, fontSize: number, text: string): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
+      drawLine(documentId: string, pageIndex: number, x1: number, y1: number, x2: number, y2: number, width: number, red: number, green: number, blue: number): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
       rotatePage(documentId: string, pageIndex: number, quarterTurns: number): Promise<null | { name: string; sizeBytes: number; pageCount: number; rotation: number }>;
       mergePdfs(): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
       splitPages(documentId: string, firstPage: number, lastPage: number): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
