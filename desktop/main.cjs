@@ -214,6 +214,49 @@ ipcMain.handle('desktop:add-text', async (event, documentId, pageIndex, x, y, fo
   }
 });
 
+ipcMain.handle('desktop:rotate-page', async (event, documentId, pageIndex, quarterTurns) => {
+  const document = getDocument(event, documentId);
+  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
+  if (!Number.isSafeInteger(quarterTurns) || quarterTurns < 1 || quarterTurns > 3) {
+    throw new Error('Rotation must be 90, 180, or 270 degrees clockwise.');
+  }
+  const selection = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export PDF with Rotated Page',
+    defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + ' - Rotated.pdf'),
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
+  });
+  if (selection.canceled || !selection.filePath) return null;
+  const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
+  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) {
+    throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  }
+  const temporaryPath = path.join(path.dirname(destination), '.propdf-rotate-' + randomUUID() + '.tmp.pdf');
+  try {
+    const sourceBefore = await document.handle.stat();
+    if (sourceBefore.size !== document.sizeBytes || sourceBefore.mtimeMs !== document.modifiedMs) {
+      throw new Error('The original PDF changed after it was opened. Reopen it before editing.');
+    }
+    const info = JSON.parse(await runNativeEngine(['info', document.path]));
+    if (pageIndex >= info.pageCount) throw new Error('Page number is outside this PDF.');
+    await runNativeEngine(['rotate', document.path, temporaryPath, String(pageIndex), String(quarterTurns)]);
+    const rotation = JSON.parse(await runNativeEngine(['rotation', temporaryPath, String(pageIndex)]));
+    if (rotation.rotation !== quarterTurns) throw new Error('Export validation failed: page rotation was not preserved.');
+    const exportedInfo = JSON.parse(await runNativeEngine(['info', temporaryPath]));
+    if (exportedInfo.pageCount !== info.pageCount) throw new Error('Export validation failed: page count changed.');
+    const sourceAfter = await document.handle.stat();
+    if (sourceAfter.size !== sourceBefore.size || sourceAfter.mtimeMs !== sourceBefore.mtimeMs) {
+      throw new Error('The source PDF changed during rotation. Export was cancelled.');
+    }
+    const resultStat = await fs.stat(temporaryPath);
+    if (!resultStat.isFile() || resultStat.size < 1) throw new Error('Export validation failed: output file is empty.');
+    await fs.rename(temporaryPath, destination);
+    return { name: path.basename(destination), sizeBytes: resultStat.size, pageCount: exportedInfo.pageCount, rotation: quarterTurns };
+  } catch (error) {
+    await fs.unlink(temporaryPath).catch(() => {});
+    throw new Error('Could not export rotated PDF: ' + String(error.message || error).slice(0, 400));
+  }
+});
+
 ipcMain.handle('desktop:read-pdf-range', async (event, documentId, offset, length) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(offset) || offset < 0 ||
