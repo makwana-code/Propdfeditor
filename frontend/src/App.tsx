@@ -680,7 +680,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     if (!opened) return;
     setBusy(true); setError('');
     try {
-      const saved = await api.rotatePage(opened.documentId, page, 1);
+      const saved = await api.rotatePage(opened.documentId, page, quarterTurns);
       if (!saved) return;
       setStatus(`Exported PDF with page ${page + 1} rotated ${quarterTurns * 90}° clockwise · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${saved.pageCount.toLocaleString()} pages. Original remains unchanged.`);
     } catch (e) {
