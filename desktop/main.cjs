@@ -290,6 +290,46 @@ ipcMain.handle('desktop:draw-line', async (event, documentId, pageIndex, x1, y1,
   }
 });
 
+ipcMain.handle('desktop:draw-shape', async (event, documentId, pageIndex, shape, x, y, width, height, strokeWidth, red, green, blue) => {
+  const document = getDocument(event, documentId);
+  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
+  if (shape !== 'rectangle' && shape !== 'ellipse') throw new Error('Unsupported drawing shape.');
+  const values = [x, y, width, height, strokeWidth];
+  if (values.some(value => typeof value !== 'number' || !Number.isFinite(value))) throw new Error('Shape coordinates and stroke width must be finite numbers.');
+  if (width <= 0 || height <= 0 || width > 100000 || height > 100000 || Math.abs(x) > 100000 || Math.abs(y) > 100000 || strokeWidth < 0.1 || strokeWidth > 100) throw new Error('Shape dimensions or stroke width are outside the supported range.');
+  for (const [name, value] of [['red', red], ['green', green], ['blue', blue]]) {
+    if (!Number.isInteger(value) || value < 0 || value > 255) throw new Error('Invalid ' + name + ' colour component.');
+  }
+  const selection = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export PDF with ' + (shape === 'rectangle' ? 'Rectangle' : 'Ellipse'),
+    defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + ' - ' + (shape === 'rectangle' ? 'Rectangle' : 'Ellipse') + '.pdf'),
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
+  });
+  if (selection.canceled || !selection.filePath) return null;
+  const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
+  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  const temporaryPath = path.join(path.dirname(destination), '.propdf-shape-' + randomUUID() + '.tmp.pdf');
+  try {
+    const before = await document.handle.stat();
+    if (before.size !== document.sizeBytes || before.mtimeMs !== document.modifiedMs) throw new Error('The original PDF changed after it was opened. Reopen it before editing.');
+    const info = JSON.parse(await runNativeEngine(['info', document.path]));
+    if (pageIndex >= info.pageCount) throw new Error('Page number is outside this PDF.');
+    const nativeCommand = shape === 'rectangle' ? 'draw-rect' : 'draw-ellipse';
+    await runNativeEngine([nativeCommand, document.path, temporaryPath, String(pageIndex), String(x), String(y), String(width), String(height), String(strokeWidth), String(red), String(green), String(blue)]);
+    const exported = JSON.parse(await runNativeEngine(['info', temporaryPath]));
+    if (exported.pageCount !== info.pageCount) throw new Error('Shape export changed the page count.');
+    const after = await document.handle.stat();
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error('The source PDF changed during shape drawing.');
+    const stat = await fs.stat(temporaryPath);
+    if (!stat.isFile() || stat.size < 1) throw new Error('Shape export is empty.');
+    await fs.rename(temporaryPath, destination);
+    return { name: path.basename(destination), sizeBytes: stat.size, pageCount: exported.pageCount };
+  } catch (error) {
+    await fs.unlink(temporaryPath).catch(() => {});
+    throw new Error('Could not export shape: ' + String(error.message || error).slice(0, 400));
+  }
+});
+
 ipcMain.handle('desktop:add-text', async (event, documentId, pageIndex, x, y, fontSize, text) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
