@@ -689,6 +689,19 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       setBusy(false);
     }
   }
+  async function deleteCurrentPage() {
+    if (!opened || pageCount <= 1) return;
+    setBusy(true); setError('');
+    try {
+      const saved = await api.deletePage(opened.documentId, page);
+      if (!saved) return;
+      setStatus(`Exported PDF without page ${page + 1} · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${saved.pageCount.toLocaleString()} pages. Original remains unchanged.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   async function extractCurrentPageText() {
     if (!opened) return;
     setTextBusy(true); setError('');
@@ -806,6 +819,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} onClick={()=>void rotateCurrentPage(1)} disabled={!opened||busy}>Rotate 90° & Export</button>
       <button style={buttonStyle} onClick={()=>void rotateCurrentPage(2)} disabled={!opened||busy}>Rotate 180° & Export</button>
       <button style={buttonStyle} onClick={()=>void rotateCurrentPage(3)} disabled={!opened||busy}>Rotate 270° & Export</button>
+      <button style={buttonStyle} onClick={()=>void deleteCurrentPage()} disabled={!opened||pageCount<=1||busy}>Delete Current Page & Export</button>
       <button style={buttonStyle} onClick={()=>void extractCurrentPageText()} disabled={!opened||busy||textBusy}>Extract Page Text</button>
       <input aria-label="Find text on current page" placeholder="Find on page…" value={findQuery} onChange={e=>setFindQuery(e.target.value)} disabled={!opened||busy} style={{width:145,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void findOnCurrentPage()} disabled={!opened||busy||textBusy||!findQuery.trim()}>Find</button>
