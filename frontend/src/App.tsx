@@ -634,7 +634,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const requestRef = useRef(0);
   // Keep at most two rendered pages (current + one neighbour) in memory.
   // This is a bounded LRU cache; it never grows with the document page count.
-  const pageCacheRef = useRef<Map<number, { dataUrl: string; usedAt: number }>>(new Map());
+  const pageCacheRef = useRef<Map<number, { dataUrl: string; metadata: { width: number; height: number; widthPoints: number; heightPoints: number }; usedAt: number }>>(new Map());
   const cacheClockRef = useRef(0);
   const buttonStyle = { border: '1px solid #cbd5e1', borderRadius: 7, background: '#fff', padding: '8px 12px', color: '#17243b', cursor: 'pointer', fontWeight: 600 };
 
@@ -864,6 +864,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     if (cached) {
       cached.usedAt = ++cacheClockRef.current;
       setPreview(cached.dataUrl);
+      setPageDimensions(cached.metadata);
       setBusy(false);
       setStatus(`Page ${page + 1} of ${pageCount.toLocaleString()} · loaded from local page cache`);
     } else {
@@ -872,7 +873,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
         if (!active || request !== requestRef.current) return;
         const dataUrl = ppmToDataUrl(result.data);
         setPageDimensions({ width: result.metadata.width, height: result.metadata.height, widthPoints: result.metadata.widthPoints, heightPoints: result.metadata.heightPoints });
-        pageCacheRef.current.set(page, { dataUrl, usedAt: ++cacheClockRef.current });
+        pageCacheRef.current.set(page, { dataUrl, metadata: { width: result.metadata.width, height: result.metadata.height, widthPoints: result.metadata.widthPoints, heightPoints: result.metadata.heightPoints }, usedAt: ++cacheClockRef.current });
         while (pageCacheRef.current.size > 2) {
           let oldestPage = -1;
           let oldestUse = Number.POSITIVE_INFINITY;
@@ -892,6 +893,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
             if (!active || request !== requestRef.current || pageCacheRef.current.has(neighbour)) return;
             pageCacheRef.current.set(neighbour, {
               dataUrl: ppmToDataUrl(prefetched.data),
+              metadata: { width: prefetched.metadata.width, height: prefetched.metadata.height, widthPoints: prefetched.metadata.widthPoints, heightPoints: prefetched.metadata.heightPoints },
               usedAt: ++cacheClockRef.current
             });
             while (pageCacheRef.current.size > 2) {
