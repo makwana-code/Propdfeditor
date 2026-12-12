@@ -743,6 +743,23 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
+  async function applySecureRedaction() {
+    if (!opened) return;
+    const values = whiteoutRect.split(',').map(part => Number(part.trim()));
+    if (values.length !== 4 || values.some(value => !Number.isFinite(value)) || values[0] < 0 || values[1] < 0 || values[2] <= 0 || values[3] <= 0) {
+      setError('Enter redaction as X,Y,width,height in PDF points (example: 20,80,150,40).'); return;
+    }
+    const confirmed = window.confirm('SECURE REDACTION WARNING\\n\\nThe selected page will be permanently converted to a 144 DPI image. The selected area will be replaced with opaque white pixels and searchable text on that page will be removed. This reduces quality and removes selectable text from the entire page. The source PDF is kept unchanged.\\n\\nContinue?');
+    if (!confirmed) return;
+    setBusy(true); setError('');
+    try {
+      const saved = await api.secureRedactRect(opened.documentId, page, values[0], values[1], values[2], values[3]);
+      if (!saved) return;
+      markDocumentChanged(saved);
+      setStatus('Rasterized redaction exported · ' + saved.name + ' · Page ' + (saved.redactedPageIndex + 1) + ' · 144 DPI. Searchable content removed from the entire redacted page; source file unchanged.');
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  }
   async function insertImageIntoPdf() {
     if (!opened) return;
     const values = imagePlacement.split(',').map(part => Number(part.trim()));
@@ -1009,6 +1026,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={{...buttonStyle,background:freehandMode?'#fee2e2':'#fff',borderColor:freehandMode?'#dc2626':'#cbd5e1'}} onClick={()=>{setFreehandMode(value=>!value);freehandPointsRef.current=[];setFreehandPoints([]);setStatus(freehandMode?'Freehand drawing mode disabled.':'Freehand mode enabled. Drag on the PDF page to draw, then release to export.');}} disabled={!opened||busy}>{freehandMode?'Finish Freehand Mode':'Freehand Draw Mode'}</button>
       <input aria-label="Whiteout rectangle coordinates" title="X,Y,width,height in PDF points" placeholder="X,Y,W,H" value={whiteoutRect} onChange={e=>setWhiteoutRect(e.target.value)} disabled={!opened||busy} style={{width:112,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void applyVisualWhiteout()} disabled={!opened||busy}>Visual Whiteout & Export</button>
+      <button style={{...buttonStyle,borderColor:'#b91c1c',color:'#991b1b'}} onClick={()=>void applySecureRedaction()} disabled={!opened||busy}>Secure Redact Page & Export</button>
       <button style={buttonStyle} onClick={()=>void rotateCurrentPage(1)} disabled={!opened||busy}>Rotate 90° & Export</button>
       <button style={buttonStyle} onClick={()=>void rotateCurrentPage(2)} disabled={!opened||busy}>Rotate 180° & Export</button>
       <button style={buttonStyle} onClick={()=>void rotateCurrentPage(3)} disabled={!opened||busy}>Rotate 270° & Export</button>
