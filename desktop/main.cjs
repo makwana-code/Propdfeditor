@@ -299,6 +299,49 @@ ipcMain.handle('desktop:reorder-pages', async (event, documentId, pageOrder) => 
   }
 });
 
+ipcMain.handle('desktop:merge-pdfs', async (event) => {
+  assertTrustedSender(event);
+  const selection = await dialog.showOpenDialog(mainWindow, {
+    title: 'Select PDFs to Merge (in selected order)',
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
+  });
+  if (selection.canceled || selection.filePaths.length < 2) return null;
+  const sources = selection.filePaths;
+  const statsBefore = await Promise.all(sources.map(filePath => fs.stat(filePath)));
+  if (statsBefore.some(stat => !stat.isFile() || stat.size < 1)) throw new Error('Every selected source must be a non-empty PDF file.');
+  const save = await dialog.showSaveDialog(mainWindow, {
+    title: 'Save Merged PDF',
+    defaultPath: path.join(path.dirname(sources[0]), 'Merged PDF.pdf'),
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
+  });
+  if (save.canceled || !save.filePath) return null;
+  const destination = save.filePath.toLowerCase().endsWith('.pdf') ? save.filePath : save.filePath + '.pdf';
+  if (sources.some(source => path.resolve(source).toLowerCase() === path.resolve(destination).toLowerCase())) {
+    throw new Error('Choose a new output file; source PDFs must remain unchanged.');
+  }
+  const temporaryPath = path.join(path.dirname(destination), '.propdf-merge-' + randomUUID() + '.tmp.pdf');
+  try {
+    const infos = await Promise.all(sources.map(source => runNativeEngine(['info', source]).then(JSON.parse)));
+    const expectedPages = infos.reduce((sum, info) => sum + info.pageCount, 0);
+    if (expectedPages < 1) throw new Error('Selected PDFs contain no pages.');
+    await runNativeEngine(['merge-pdfs', temporaryPath, ...sources]);
+    const exported = JSON.parse(await runNativeEngine(['info', temporaryPath]));
+    if (exported.pageCount !== expectedPages) throw new Error('Merge validation failed: expected ' + expectedPages + ' pages but found ' + exported.pageCount + '.');
+    const statsAfter = await Promise.all(sources.map(source => fs.stat(source)));
+    if (statsAfter.some((stat, index) => stat.size !== statsBefore[index].size || stat.mtimeMs !== statsBefore[index].mtimeMs)) {
+      throw new Error('A source PDF changed during merging. Export cancelled.');
+    }
+    const outputStat = await fs.stat(temporaryPath);
+    if (!outputStat.isFile() || outputStat.size < 1) throw new Error('Merge validation failed: output file is empty.');
+    await fs.rename(temporaryPath, destination);
+    return { name: path.basename(destination), sizeBytes: outputStat.size, pageCount: exported.pageCount };
+  } catch (error) {
+    await fs.unlink(temporaryPath).catch(() => {});
+    throw new Error('Could not merge PDFs: ' + String(error.message || error).slice(0, 400));
+  }
+});
+
 ipcMain.handle('desktop:split-pages', async (event, documentId, firstPage, lastPage) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(firstPage) || !Number.isSafeInteger(lastPage) || firstPage < 1 || lastPage < firstPage) {
