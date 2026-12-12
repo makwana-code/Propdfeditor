@@ -632,6 +632,9 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [pageOrderInput, setPageOrderInput] = useState('');
   const [splitRangeInput, setSplitRangeInput] = useState('1-2');
   const [findResult, setFindResult] = useState('');
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+  const [documentRevision, setDocumentRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('Open a PDF stored on this computer.');
@@ -647,7 +650,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText('');
     pageCacheRef.current.clear();
     if (opened) await api.closePdf(opened.documentId).catch(() => false);
-    setOpened(null); setPageCount(0); setPage(0);
+    setOpened(null); setPageCount(0); setPage(0); setCanUndo(false); setCanRedo(false); setDocumentRevision(value=>value+1);
     setStatus('Open a PDF stored on this computer.');
   }
   async function openPdf() {
@@ -657,7 +660,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       if (!next) return;
       if (opened) await api.closePdf(opened.documentId).catch(() => false);
       pageCacheRef.current.clear();
-      setOpened(next); setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setPage(0);
+      setOpened(next); setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setPage(0); setCanUndo(false); setCanRedo(false); setDocumentRevision(value=>value+1);
       const info = await api.getPdfInfo(next.documentId);
       setPageCount(info.pageCount);
       setStatus(`Opened locally · ${info.pageCount.toLocaleString()} pages · ${(next.sizeBytes / (1024 * 1024)).toFixed(1)} MB`);
@@ -677,12 +680,47 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       setBusy(false);
     }
   }
+  function markDocumentChanged(saved: {pageCount?:number}) {
+    pageCacheRef.current.clear();
+    setCanUndo(true);
+    setCanRedo(false);
+    if (Number.isSafeInteger(saved.pageCount) && (saved.pageCount as number) > 0) {
+      setPageCount(saved.pageCount as number);
+      setPage(current => Math.min(current, (saved.pageCount as number) - 1));
+    }
+    setDocumentRevision(value => value + 1);
+  }
+  async function undoPdfEdit() {
+    if (!opened || !canUndo) return;
+    setBusy(true); setError('');
+    try {
+      const result = await api.undo(opened.documentId);
+      if (!result) return;
+      setCanUndo(result.canUndo); setCanRedo(result.canRedo);
+      markDocumentChanged(result);
+      setStatus('Undo completed · restored ' + result.name + '.');
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  }
+  async function redoPdfEdit() {
+    if (!opened || !canRedo) return;
+    setBusy(true); setError('');
+    try {
+      const result = await api.redo(opened.documentId);
+      if (!result) return;
+      setCanUndo(result.canUndo); setCanRedo(result.canRedo);
+      markDocumentChanged(result);
+      setStatus('Redo completed · restored ' + result.name + '.');
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  }
   async function addTextToPdf() {
     if (!opened || !insertText.trim()) return;
     setBusy(true); setError('');
     try {
       const saved = await api.addText(opened.documentId, page, Number(insertX), Number(insertY), Number(insertFontSize), insertText);
       if (!saved) return;
+      markDocumentChanged(saved);
       setStatus(`Exported edited PDF · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${saved.pageCount.toLocaleString()} pages. Original remains unchanged.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -700,6 +738,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     try {
       const saved = await api.whiteoutRect(opened.documentId, page, values[0], values[1], values[2], values[3]);
       if (!saved) return;
+      markDocumentChanged(saved);
       setStatus('Exported visual whiteout · ' + saved.name + '. WARNING: underlying text/content remains in the PDF; this is NOT secure redaction.');
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
@@ -714,6 +753,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     try {
       const saved = await api.insertImage(opened.documentId, page, values[0], values[1], values[2], values[3]);
       if (!saved) return;
+      markDocumentChanged(saved);
       setStatus('Embedded JPEG image in exported PDF · ' + saved.name + ' · ' + saved.pageCount.toLocaleString() + ' pages. Original remains unchanged.');
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
@@ -732,6 +772,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     try {
       const saved = await api.drawLine(opened.documentId, page, start[0], start[1], end[0], end[1], width, 220, 38, 38);
       if (!saved) return;
+      markDocumentChanged(saved);
       setStatus('Exported PDF with red vector line · ' + saved.name + ' · ' + saved.pageCount.toLocaleString() + ' pages. Original remains unchanged.');
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
@@ -753,6 +794,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     try {
       const saved = await api.drawShape(opened.documentId, page, shape, x, y, width, height, stroke, 20, 80, 220);
       if (!saved) return;
+      markDocumentChanged(saved);
       setStatus('Exported PDF with blue vector ' + shape + ' · ' + saved.name + ' · ' + saved.pageCount.toLocaleString() + ' pages. Original remains unchanged.');
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
@@ -763,6 +805,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     try {
       const saved = await api.rotatePage(opened.documentId, page, quarterTurns);
       if (!saved) return;
+      markDocumentChanged(saved);
       setStatus(`Exported PDF with page ${page + 1} rotated ${quarterTurns * 90}° clockwise · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${saved.pageCount.toLocaleString()} pages. Original remains unchanged.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -776,6 +819,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     try {
       const saved = await api.deletePage(opened.documentId, page);
       if (!saved) return;
+      markDocumentChanged(saved);
       setStatus(`Exported PDF without page ${page + 1} · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${saved.pageCount.toLocaleString()} pages. Original remains unchanged.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -794,6 +838,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     try {
       const saved = await api.reorderPages(opened.documentId, order);
       if (!saved) return;
+      markDocumentChanged(saved);
       setStatus(`Exported reordered PDF · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${saved.pageCount.toLocaleString()} pages. Original remains unchanged.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -937,7 +982,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       }).finally(() => { if (active && request === requestRef.current) setBusy(false); });
     }
     return () => { active = false; };
-  }, [opened?.documentId, page, pageCount, api]);
+  }, [opened?.documentId, page, pageCount, api, documentRevision]);
   useEffect(() => () => { if (opened) void api.closePdf(opened.documentId); }, [opened?.documentId]);
 
   return <main style={{height:'100vh',display:'flex',flexDirection:'column',background:'#eef2f7',color:'#17243b',fontFamily:'Segoe UI,Arial,sans-serif'}}>
@@ -946,6 +991,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <span style={{color:'#64748b',fontSize:12}}>Local native page workspace</span><button style={buttonStyle} onClick={onBack}>Full editor</button><span style={{flex:1}}/>
       <button style={buttonStyle} onClick={()=>void openPdf()} disabled={busy}>Open PDF</button>
       <button style={buttonStyle} onClick={()=>void saveCopy()} disabled={!opened||busy}>Save a Copy</button>
+      <button style={buttonStyle} onClick={()=>void undoPdfEdit()} disabled={!opened||busy||!canUndo}>Undo</button>
+      <button style={buttonStyle} onClick={()=>void redoPdfEdit()} disabled={!opened||busy||!canRedo}>Redo</button>
       <input aria-label="Text to insert" placeholder="Text to add (English)" value={insertText} onChange={e=>setInsertText(e.target.value)} disabled={!opened||busy} style={{width:130,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <input aria-label="Text X position in points" title="X position (PDF points)" value={insertX} onChange={e=>setInsertX(e.target.value)} disabled={!opened||busy} style={{width:48,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <input aria-label="Text Y position in points" title="Y position (PDF points)" value={insertY} onChange={e=>setInsertY(e.target.value)} disabled={!opened||busy} style={{width:48,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
@@ -995,7 +1042,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       {preview && <div style={{position:'relative',width:`${zoom}%`,maxWidth:'none',flex:'0 0 auto',touchAction:'none',userSelect:'none'}}
           onPointerDown={event=>{if(!opened||busy)return;const r=event.currentTarget.getBoundingClientRect();const x=Math.max(0,Math.min(r.width,event.clientX-r.left));const y=Math.max(0,Math.min(r.height,event.clientY-r.top));if(freehandMode){const first=[{x,y}];freehandPointsRef.current=first;setFreehandPoints(first);event.currentTarget.setPointerCapture(event.pointerId);event.preventDefault();return;}setImageDrag({x,y,width:0,height:0});setImageDragStart({x,y});event.currentTarget.setPointerCapture(event.pointerId);}}
           onPointerMove={event=>{const r=event.currentTarget.getBoundingClientRect();const x=Math.max(0,Math.min(r.width,event.clientX-r.left));const y=Math.max(0,Math.min(r.height,event.clientY-r.top));if(freehandMode&&freehandPointsRef.current.length){const current=freehandPointsRef.current;const last=current[current.length-1];if(Math.hypot(x-last.x,y-last.y)>=2&&current.length<500){const next=[...current,{x,y}];freehandPointsRef.current=next;setFreehandPoints(next);}return;}if(imageResizeStart){const dx=event.clientX-imageResizeStart.pointerX,dy=event.clientY-imageResizeStart.pointerY,old=imageResizeStart.rect;let left=old.x,top=old.y,right=old.x+old.width,bottom=old.y+old.height;if(imageResizeStart.corner.includes('w'))left=Math.max(0,Math.min(right-8,old.x+dx));else right=Math.max(left+8,Math.min(r.width,old.x+old.width+dx));if(imageResizeStart.corner.includes('n'))top=Math.max(0,Math.min(bottom-8,old.y+dy));else bottom=Math.max(top+8,Math.min(r.height,old.y+old.height+dy));setImageDrag({x:left,y:top,width:right-left,height:bottom-top});return;}if(!imageDragStart)return;setImageDrag({x:Math.min(imageDragStart.x,x),y:Math.min(imageDragStart.y,y),width:Math.abs(x-imageDragStart.x),height:Math.abs(y-imageDragStart.y)});}}
-          onPointerUp={async event=>{const r=event.currentTarget.getBoundingClientRect();if(freehandMode&&freehandPointsRef.current.length>=2&&pageDimensions&&opened){const pixelPoints=freehandPointsRef.current;freehandPointsRef.current=[];setFreehandPoints([]);const points=pixelPoints.map(point=>({x:point.x/r.width*pageDimensions.widthPoints,y:pageDimensions.heightPoints-point.y/r.height*pageDimensions.heightPoints}));setBusy(true);setError('');try{const saved=await api.drawFreehand(opened.documentId,page,points,Math.max(0.1,Number(lineWidth)||2),220,38,38);if(saved)setStatus('Exported PDF with freehand vector drawing · '+saved.name+' · '+saved.pageCount.toLocaleString()+' pages. Original remains unchanged.');}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}return;}if(freehandMode){freehandPointsRef.current=[];setFreehandPoints([]);return;}if(imageResizeStart&&imageDrag&&pageDimensions){const pw=pageDimensions.widthPoints,ph=pageDimensions.heightPoints;const px=imageDrag.x/r.width*pw,py=ph-imageDrag.y/r.height*ph-imageDrag.height/r.height*ph,ww=imageDrag.width/r.width*pw,hh=imageDrag.height/r.height*ph;setImagePlacement([px,py,ww,hh].map(v=>String(Math.round(v*100)/100)).join(','));setStatus('Image placement resized. Choose Insert JPEG Image & Export to embed the JPEG.');setImageResizeStart(null);setImageDragStart(null);return;}if(!imageDragStart||!pageDimensions)return;const x=Math.max(0,Math.min(r.width,event.clientX-r.left));const y=Math.max(0,Math.min(r.height,event.clientY-r.top));const left=Math.min(imageDragStart.x,x),top=Math.min(imageDragStart.y,y),w=Math.abs(x-imageDragStart.x),h=Math.abs(y-imageDragStart.y);if(w>=8&&h>=8){const pw=pageDimensions.widthPoints,ph=pageDimensions.heightPoints;const px=left/r.width*pw,py=ph-top/r.height*ph-h/r.height*ph,ww=w/r.width*pw,hh=h/r.height*ph;setImagePlacement([px,py,ww,hh].map(v=>String(Math.round(v*100)/100)).join(','));setStatus('Image placement selected by dragging on the page. Drag a blue handle to resize. Choose Insert JPEG Image & Export to embed the JPEG.');}setImageDragStart(null);}}
+          onPointerUp={async event=>{const r=event.currentTarget.getBoundingClientRect();if(freehandMode&&freehandPointsRef.current.length>=2&&pageDimensions&&opened){const pixelPoints=freehandPointsRef.current;freehandPointsRef.current=[];setFreehandPoints([]);const points=pixelPoints.map(point=>({x:point.x/r.width*pageDimensions.widthPoints,y:pageDimensions.heightPoints-point.y/r.height*pageDimensions.heightPoints}));setBusy(true);setError('');try{const saved=await api.drawFreehand(opened.documentId,page,points,Math.max(0.1,Number(lineWidth)||2),220,38,38);if(saved){markDocumentChanged(saved);setStatus('Exported PDF with freehand vector drawing · '+saved.name+' · '+saved.pageCount.toLocaleString()+' pages. Original remains unchanged.');}}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}return;}if(freehandMode){freehandPointsRef.current=[];setFreehandPoints([]);return;}if(imageResizeStart&&imageDrag&&pageDimensions){const pw=pageDimensions.widthPoints,ph=pageDimensions.heightPoints;const px=imageDrag.x/r.width*pw,py=ph-imageDrag.y/r.height*ph-imageDrag.height/r.height*ph,ww=imageDrag.width/r.width*pw,hh=imageDrag.height/r.height*ph;setImagePlacement([px,py,ww,hh].map(v=>String(Math.round(v*100)/100)).join(','));setStatus('Image placement resized. Choose Insert JPEG Image & Export to embed the JPEG.');setImageResizeStart(null);setImageDragStart(null);return;}if(!imageDragStart||!pageDimensions)return;const x=Math.max(0,Math.min(r.width,event.clientX-r.left));const y=Math.max(0,Math.min(r.height,event.clientY-r.top));const left=Math.min(imageDragStart.x,x),top=Math.min(imageDragStart.y,y),w=Math.abs(x-imageDragStart.x),h=Math.abs(y-imageDragStart.y);if(w>=8&&h>=8){const pw=pageDimensions.widthPoints,ph=pageDimensions.heightPoints;const px=left/r.width*pw,py=ph-top/r.height*ph-h/r.height*ph,ww=w/r.width*pw,hh=h/r.height*ph;setImagePlacement([px,py,ww,hh].map(v=>String(Math.round(v*100)/100)).join(','));setStatus('Image placement selected by dragging on the page. Drag a blue handle to resize. Choose Insert JPEG Image & Export to embed the JPEG.');}setImageDragStart(null);}}
           onPointerCancel={()=>{setImageDragStart(null);setImageResizeStart(null);freehandPointsRef.current=[];setFreehandPoints([]);}}>
           <img src={preview} alt={`PDF page ${page+1}`} draggable={false} style={{display:'block',width:'100%',height:'auto',background:'#fff',boxShadow:'0 3px 18px rgba(15,23,42,.18)',pointerEvents:'none'}}/>
           {freehandPoints.length>1&&pageDimensions&&<svg aria-label="Freehand drawing preview" viewBox={'0 0 '+pageDimensions.width+' '+pageDimensions.height} preserveAspectRatio="none" style={{position:'absolute',inset:0,width:'100%',height:'100%',pointerEvents:'none'}}><polyline points={freehandPoints.map(point=>point.x+','+point.y).join(' ')} fill="none" stroke="#dc2626" strokeWidth={Math.max(1,Number(lineWidth)||2)} strokeLinecap="round" strokeLinejoin="round"/></svg>}
