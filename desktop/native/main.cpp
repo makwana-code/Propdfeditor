@@ -2,6 +2,8 @@
 #define NOMINMAX
 #include <windows.h>
 #include <psapi.h>
+#include <gdiplus.h>
+#pragma comment(lib, "Gdiplus.lib")
 #pragma comment(lib, "Psapi.lib")
 #include <cstdio>
 #include <cstdint>
@@ -77,7 +79,6 @@ struct PdfiumApi {
   FPDF_PAGEOBJECT (__cdecl *PageObjNewTextObj)(FPDF_DOCUMENT, const char*, float) = nullptr;
   FPDF_PAGEOBJECT (__cdecl *PageObjNewImageObj)(FPDF_DOCUMENT) = nullptr;
   int (__cdecl *ImageLoadJpegInline)(FPDF_PAGE*, int, FPDF_PAGEOBJECT, FPDF_FILEACCESS*) = nullptr;
-  int (__cdecl *ImageLoadBitmap)(FPDF_PAGE*, int, FPDF_PAGEOBJECT, FPDF_BITMAP) = nullptr;
   int (__cdecl *ImageSetMatrix)(FPDF_PAGEOBJECT, double, double, double, double, double, double) = nullptr;
   int (__cdecl *TextSetText)(FPDF_PAGEOBJECT, const unsigned short*) = nullptr;
   int (__cdecl *PageObjSetFillColor)(FPDF_PAGEOBJECT, unsigned int, unsigned int, unsigned int, unsigned int) = nullptr;
@@ -130,7 +131,6 @@ struct PdfiumApi {
       bind(PageObjNewTextObj, "FPDFPageObj_NewTextObj") &&
       bind(PageObjNewImageObj, "FPDFPageObj_NewImageObj") &&
       bind(ImageLoadJpegInline, "FPDFImageObj_LoadJpegFileInline") &&
-      bind(ImageLoadBitmap, "FPDFImageObj_LoadBitmap") &&
       bind(ImageSetMatrix, "FPDFImageObj_SetMatrix") &&
       bind(TextSetText, "FPDFText_SetText") &&
       bind(PageObjSetFillColor, "FPDFPageObj_SetFillColor") &&
@@ -425,20 +425,72 @@ int wmain(int argc, wchar_t** argv) {
       const int maskHeight = static_cast<int>(std::ceil(height * scale));
       pdf.BitmapFillRect(bitmap, left, top, maskWidth, maskHeight, 0xFFFFFFFF);
 
-      FPDF_PAGE outputPage = pdf.PageNew(output, index, pageWidth, pageHeight);
-      FPDF_PAGEOBJECT imageObject = outputPage ? pdf.PageObjNewImageObj(output) : nullptr;
-      FPDF_PAGE outputPages[1] = { outputPage };
-      const bool imageLoaded = outputPage && imageObject && pdf.ImageLoadBitmap(outputPages, 1, imageObject, bitmap);
-      const bool imagePlaced = imageLoaded && pdf.ImageSetMatrix(imageObject, pageWidth, 0, 0, pageHeight, 0, 0);
-      if (imagePlaced) {
-        pdf.PageInsertObject(outputPage, imageObject);
-        if (!pdf.PageGenerateContent(outputPage)) success = false;
-      } else {
-        if (imageObject) pdf.PageObjDestroy(imageObject);
+      const std::wstring jpegPath = std::wstring(argv[3]) + L".redaction-temp.jpg";
+      Gdiplus::GdiplusStartupInput gdiplusInput;
+      ULONG_PTR gdiplusToken = 0;
+      const bool gdiplusStarted = Gdiplus::GdiplusStartup(&gdiplusToken, &gdiplusInput, nullptr) == Gdiplus::Ok;
+      bool jpegSaved = false;
+      if (gdiplusStarted) {
+        Gdiplus::Bitmap raster(pixelWidth, pixelHeight, pdf.BitmapGetStride(bitmap),
+          PixelFormat32bppRGB, pdf.BitmapGetBuffer(bitmap));
+        UINT encoderBytes = 0;
+        UINT encoderCount = 0;
+        if (raster.GetLastStatus() == Gdiplus::Ok &&
+            Gdiplus::GetImageEncodersSize(&encoderCount, &encoderBytes) == Gdiplus::Ok && encoderBytes > 0) {
+          std::vector<unsigned char> encoderBuffer(encoderBytes);
+          auto* encoders = reinterpret_cast<Gdiplus::ImageCodecInfo*>(encoderBuffer.data());
+          if (Gdiplus::GetImageEncoders(encoderCount, encoderBytes, encoders) == Gdiplus::Ok) {
+            CLSID jpegEncoder{};
+            bool foundJpeg = false;
+            for (UINT encoderIndex = 0; encoderIndex < encoderCount; ++encoderIndex) {
+              if (std::wcscmp(encoders[encoderIndex].MimeType, L"image/jpeg") == 0) {
+                jpegEncoder = encoders[encoderIndex].Clsid; foundJpeg = true; break;
+              }
+            }
+            if (foundJpeg) {
+              ULONG quality = 100;
+              Gdiplus::EncoderParameters parameters{};
+              parameters.Count = 1;
+              parameters.Parameter[0].Guid = Gdiplus::EncoderQuality;
+              parameters.Parameter[0].Type = Gdiplus::EncoderParameterValueTypeLong;
+              parameters.Parameter[0].NumberOfValues = 1;
+              parameters.Parameter[0].Value = &quality;
+              jpegSaved = raster.Save(jpegPath.c_str(), &jpegEncoder, &parameters) == Gdiplus::Ok;
+            }
+          }
+        }
+      }
+      if (gdiplusStarted) Gdiplus::GdiplusShutdown(gdiplusToken);
+
+      FILE* jpegFile = nullptr;
+      if (jpegSaved) _wfopen_s(&jpegFile, jpegPath.c_str(), L"rb");
+      long jpegLength = 0;
+      if (jpegFile && std::fseek(jpegFile, 0, SEEK_END) == 0) jpegLength = std::ftell(jpegFile);
+      if (jpegFile) std::rewind(jpegFile);
+      if (!jpegFile || jpegLength <= 0 || static_cast<unsigned long long>(jpegLength) > 0xFFFFFFFFULL) {
+        if (jpegFile) std::fclose(jpegFile);
+        std::remove(toUtf8(jpegPath).c_str());
+        fail("REDACTION_JPEG_ENCODING_FAILED");
         success = false;
+      } else {
+        ImageFileContext jpegContext{jpegFile};
+        FPDF_FILEACCESS jpegAccess{static_cast<unsigned long>(jpegLength), readImageBlock, &jpegContext};
+        FPDF_PAGE outputPage = pdf.PageNew(output, index, pageWidth, pageHeight);
+        FPDF_PAGEOBJECT imageObject = outputPage ? pdf.PageObjNewImageObj(output) : nullptr;
+        const int imageLoaded = imageObject && pdf.ImageLoadJpegInline(nullptr, 0, imageObject, &jpegAccess);
+        const int imagePlaced = imageLoaded && pdf.ImageSetMatrix(imageObject, pageWidth, 0, 0, pageHeight, 0, 0);
+        if (imagePlaced) {
+          pdf.PageInsertObject(outputPage, imageObject);
+          if (!pdf.PageGenerateContent(outputPage)) success = false;
+        } else {
+          if (imageObject) pdf.PageObjDestroy(imageObject);
+          success = false;
+        }
+        if (outputPage) pdf.ClosePage(outputPage);
+        std::fclose(jpegFile);
+        std::remove(toUtf8(jpegPath).c_str());
       }
       if (!success) fail("REDACTION_IMAGE_EMBED_FAILED");
-      if (outputPage) pdf.ClosePage(outputPage);
       pdf.BitmapDestroy(bitmap);
       pdf.ClosePage(sourcePage);
     }
