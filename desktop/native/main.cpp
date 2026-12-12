@@ -939,7 +939,14 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
     std::fclose(output);
-    std::cout << "{\"page\":" << pageIndex << ",\"width\":" << width << ",\"height\":" << height << ",\"widthPoints\":" << pdf.GetPageWidthF(page) << ",\"heightPoints\":" << pdf.GetPageHeightF(page) << ",\"format\":\"ppm\"}" << std::endl;
+    PROCESS_MEMORY_COUNTERS_EX renderMemory{};
+    renderMemory.cb = sizeof(renderMemory);
+    const BOOL renderMemoryMeasured = GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&renderMemory), sizeof(renderMemory));
+    std::cout << "{\\"page\\":" << pageIndex << ",\\"width\\":" << width << ",\\"height\\":" << height
+      << ",\\"widthPoints\\":" << pdf.GetPageWidthF(page) << ",\\"heightPoints\\":" << pdf.GetPageHeightF(page)
+      << ",\\"format\\":\\"ppm\\",\\"memoryMeasured\\":" << (renderMemoryMeasured ? "true" : "false")
+      << ",\\"peakWorkingSetBytes\\":" << (renderMemoryMeasured ? renderMemory.PeakWorkingSetSize : 0)
+      << ",\\"privateBytes\\":" << (renderMemoryMeasured ? renderMemory.PrivateUsage : 0) << "}" << std::endl;
     pdf.BitmapDestroy(bitmap); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 0;
   }
   fail("UNKNOWN_COMMAND"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 10;
