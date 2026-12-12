@@ -123,7 +123,9 @@ struct PdfiumApi {
       bind(TextCountChars, "FPDFText_CountChars") &&
       bind(TextGetUnicode, "FPDFText_GetUnicode") &&
       bind(PageObjNewTextObj, "FPDFPageObj_NewTextObj") &&
-      bind(PageObjNewImageObj, "FPDFPageObj_NewImageObj") &&\n      bind(ImageLoadJpegInline, "FPDFImageObj_LoadJpegFileInline") &&\n      bind(ImageSetMatrix, "FPDFImageObj_SetMatrix") &&
+      bind(PageObjNewImageObj, "FPDFPageObj_NewImageObj") &&
+      bind(ImageLoadJpegInline, "FPDFImageObj_LoadJpegFileInline") &&
+      bind(ImageSetMatrix, "FPDFImageObj_SetMatrix") &&
       bind(TextSetText, "FPDFText_SetText") &&
       bind(PageObjSetFillColor, "FPDFPageObj_SetFillColor") &&
       bind(PathNew, "FPDFPageObj_CreateNewPath") &&
