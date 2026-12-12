@@ -30,6 +30,34 @@ function getDocument(event, documentId) {
   return openDocuments.get(documentId);
 }
 
+async function switchDocumentVersion(document, targetPath) {
+  const nextHandle = await fs.open(targetPath, 'r');
+  try {
+    const stat = await nextHandle.stat();
+    if (!stat.isFile() || stat.size < 1) throw new Error('The selected session version is not a valid PDF file.');
+    const previousHandle = document.handle;
+    document.handle = nextHandle;
+    document.path = targetPath;
+    document.sizeBytes = stat.size;
+    document.modifiedMs = stat.mtimeMs;
+    await previousHandle.close();
+    return { name: path.basename(targetPath), sizeBytes: stat.size };
+  } catch (error) {
+    await nextHandle.close().catch(() => {});
+    throw error;
+  }
+}
+
+async function adoptExportedPdf(document, destination) {
+  document.undoStack ||= [];
+  document.redoStack ||= [];
+  const previousPath = document.path;
+  await switchDocumentVersion(document, destination);
+  document.undoStack.push(previousPath);
+  if (document.undoStack.length > 50) document.undoStack.shift();
+  document.redoStack.length = 0;
+  return { name: path.basename(destination), sizeBytes: document.sizeBytes };
+}
 
 function nativeEnginePath() {
   return app.isPackaged
@@ -194,6 +222,7 @@ ipcMain.handle('desktop:whiteout-rect', async (event, documentId, pageIndex, x, 
     const stat = await fs.stat(temporaryPath);
     if (!stat.isFile() || stat.size < 1) throw new Error('Whiteout export is empty.');
     await fs.rename(temporaryPath, destination);
+    await adoptExportedPdf(document, destination);
     return { name: path.basename(destination), sizeBytes: stat.size, pageCount: exported.pageCount, visualOnly: true };
   } catch (error) {
     await fs.unlink(temporaryPath).catch(() => {});
@@ -244,6 +273,7 @@ ipcMain.handle('desktop:insert-image', async (event, documentId, pageIndex, x, y
     const stat = await fs.stat(temporaryPath);
     if (!stat.isFile() || stat.size < 1) throw new Error('Image export is empty.');
     await fs.rename(temporaryPath, destination);
+    await adoptExportedPdf(document, destination);
     return { name: path.basename(destination), sizeBytes: stat.size, pageCount: exported.pageCount, imageEmbedded: true };
   } catch (error) {
     await fs.unlink(temporaryPath).catch(() => {});
@@ -283,6 +313,7 @@ ipcMain.handle('desktop:draw-line', async (event, documentId, pageIndex, x1, y1,
     const stat = await fs.stat(temporaryPath);
     if (!stat.isFile() || stat.size < 1) throw new Error('Drawing export is empty.');
     await fs.rename(temporaryPath, destination);
+    await adoptExportedPdf(document, destination);
     return { name: path.basename(destination), sizeBytes: stat.size, pageCount: exported.pageCount };
   } catch (error) {
     await fs.unlink(temporaryPath).catch(() => {});
@@ -328,6 +359,7 @@ ipcMain.handle('desktop:draw-freehand', async (event, documentId, pageIndex, poi
     const stat = await fs.stat(temporaryPath);
     if (!stat.isFile() || stat.size < 1) throw new Error('Freehand export is empty.');
     await fs.rename(temporaryPath, destination);
+    await adoptExportedPdf(document, destination);
     return { name: path.basename(destination), sizeBytes: stat.size, pageCount: exported.pageCount, points: points.length };
   } catch (error) {
     await fs.unlink(temporaryPath).catch(() => {});
@@ -368,6 +400,7 @@ ipcMain.handle('desktop:draw-shape', async (event, documentId, pageIndex, shape,
     const stat = await fs.stat(temporaryPath);
     if (!stat.isFile() || stat.size < 1) throw new Error('Shape export is empty.');
     await fs.rename(temporaryPath, destination);
+    await adoptExportedPdf(document, destination);
     return { name: path.basename(destination), sizeBytes: stat.size, pageCount: exported.pageCount };
   } catch (error) {
     await fs.unlink(temporaryPath).catch(() => {});
@@ -415,6 +448,7 @@ ipcMain.handle('desktop:add-text', async (event, documentId, pageIndex, x, y, fo
     const resultStat = await fs.stat(temporaryPath);
     if (!resultStat.isFile() || resultStat.size < 1) throw new Error('Export validation failed: output file is empty.');
     await fs.rename(temporaryPath, destination);
+    await adoptExportedPdf(document, destination);
     return { name: path.basename(destination), sizeBytes: resultStat.size, pageCount: exportedInfo.pageCount };
   } catch (error) {
     await fs.unlink(temporaryPath).catch(() => {});
@@ -458,6 +492,7 @@ ipcMain.handle('desktop:rotate-page', async (event, documentId, pageIndex, quart
     const resultStat = await fs.stat(temporaryPath);
     if (!resultStat.isFile() || resultStat.size < 1) throw new Error('Export validation failed: output file is empty.');
     await fs.rename(temporaryPath, destination);
+    await adoptExportedPdf(document, destination);
     return { name: path.basename(destination), sizeBytes: resultStat.size, pageCount: exportedInfo.pageCount, rotation: quarterTurns };
   } catch (error) {
     await fs.unlink(temporaryPath).catch(() => {});
@@ -500,6 +535,7 @@ ipcMain.handle('desktop:reorder-pages', async (event, documentId, pageOrder) => 
     const resultStat = await fs.stat(temporaryPath);
     if (!resultStat.isFile() || resultStat.size < 1) throw new Error('Export validation failed: output file is empty.');
     await fs.rename(temporaryPath, destination);
+    await adoptExportedPdf(document, destination);
     return { name: path.basename(destination), sizeBytes: resultStat.size, pageCount: exportedInfo.pageCount };
   } catch (error) {
     await fs.unlink(temporaryPath).catch(() => {});
@@ -616,6 +652,7 @@ ipcMain.handle('desktop:delete-page', async (event, documentId, pageIndex) => {
     const resultStat = await fs.stat(temporaryPath);
     if (!resultStat.isFile() || resultStat.size < 1) throw new Error('Export validation failed: output file is empty.');
     await fs.rename(temporaryPath, destination);
+    await adoptExportedPdf(document, destination);
     return { name: path.basename(destination), sizeBytes: resultStat.size, pageCount: exportedInfo.pageCount };
   } catch (error) {
     await fs.unlink(temporaryPath).catch(() => {});
@@ -633,6 +670,32 @@ ipcMain.handle('desktop:read-pdf-range', async (event, documentId, offset, lengt
   const buffer = Buffer.allocUnsafe(length);
   const { bytesRead } = await document.handle.read(buffer, 0, length, offset);
   return { offset, bytesRead, data: new Uint8Array(buffer.subarray(0, bytesRead)) };
+});
+
+ipcMain.handle('desktop:undo', async (event, documentId) => {
+  const document = getDocument(event, documentId);
+  document.undoStack ||= [];
+  document.redoStack ||= [];
+  if (!document.undoStack.length) return null;
+  const targetPath = document.undoStack[document.undoStack.length - 1];
+  const currentPath = document.path;
+  const result = await switchDocumentVersion(document, targetPath);
+  document.undoStack.pop();
+  document.redoStack.push(currentPath);
+  return { ...result, canUndo: document.undoStack.length > 0, canRedo: true };
+});
+
+ipcMain.handle('desktop:redo', async (event, documentId) => {
+  const document = getDocument(event, documentId);
+  document.undoStack ||= [];
+  document.redoStack ||= [];
+  if (!document.redoStack.length) return null;
+  const targetPath = document.redoStack[document.redoStack.length - 1];
+  const currentPath = document.path;
+  const result = await switchDocumentVersion(document, targetPath);
+  document.redoStack.pop();
+  document.undoStack.push(currentPath);
+  return { ...result, canUndo: true, canRedo: document.redoStack.length > 0 };
 });
 
 ipcMain.handle('desktop:close-pdf', async (event, documentId) => {
