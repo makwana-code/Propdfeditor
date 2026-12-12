@@ -8,10 +8,12 @@
 #undef interface
 #endif
 #pragma comment(lib, "Gdiplus.lib")
+#pragma comment(lib, "Ole32.lib")
 #pragma comment(lib, "Psapi.lib")
 #include <cstdio>
 #include <algorithm>
 #include <cwchar>
+#include <cstring>
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -35,6 +37,14 @@ struct FPDF_FILEACCESS {
   void* m_Param;
 };
 struct ImageFileContext { FILE* file; };
+struct MemoryImageContext { const unsigned char* data; unsigned long length; };
+static int __cdecl readMemoryImageBlock(void* param, unsigned long position, unsigned char* buffer, unsigned long size) {
+  auto* context = reinterpret_cast<MemoryImageContext*>(param);
+  if (!context || !context->data || position > context->length || size > context->length - position) return 0;
+  std::memcpy(buffer, context->data + position, size);
+  return 1;
+}
+
 static int __cdecl readImageBlock(void* param, unsigned long position, unsigned char* buffer, unsigned long size) {
   auto* context = reinterpret_cast<ImageFileContext*>(param);
   if (!context || !context->file || std::fseek(context->file, static_cast<long>(position), SEEK_SET) != 0) return 0;
@@ -432,12 +442,12 @@ int wmain(int argc, wchar_t** argv) {
       const int bottom = static_cast<int>(std::ceil(std::min(pageHeight, pageHeight - y + padding) * scale));
       pdf.BitmapFillRect(bitmap, left, top, right - left, bottom - top, 0xFFFFFFFF);
 
-      const std::wstring jpegPath = std::wstring(argv[3]) + L".redaction-temp-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".jpg";
       Gdiplus::GdiplusStartupInput gdiplusInput;
       ULONG_PTR gdiplusToken = 0;
       const bool gdiplusStarted = Gdiplus::GdiplusStartup(&gdiplusToken, &gdiplusInput, nullptr) == Gdiplus::Ok;
-      bool jpegSaved = false;
-      if (gdiplusStarted) {
+      bool imageEmbedded = false;
+      IStream* imageStream = nullptr;
+      if (gdiplusStarted && CreateStreamOnHGlobal(nullptr, TRUE, &imageStream) == S_OK && imageStream) {
         Gdiplus::Bitmap raster(pixelWidth, pixelHeight, pdf.BitmapGetStride(bitmap),
           PixelFormat32bppRGB, pdf.BitmapGetBuffer(bitmap));
         UINT encoderBytes = 0;
@@ -462,40 +472,40 @@ int wmain(int argc, wchar_t** argv) {
               parameters.Parameter[0].Type = Gdiplus::EncoderParameterValueTypeLong;
               parameters.Parameter[0].NumberOfValues = 1;
               parameters.Parameter[0].Value = &quality;
-              jpegSaved = raster.Save(jpegPath.c_str(), &jpegEncoder, &parameters) == Gdiplus::Ok;
+              if (raster.Save(imageStream, &jpegEncoder, &parameters) == Gdiplus::Ok) {
+                STATSTG streamStat{};
+                HGLOBAL imageGlobal = nullptr;
+                if (imageStream->Stat(&streamStat, STATFLAG_NONAME) == S_OK &&
+                    streamStat.cbSize.QuadPart > 0 && streamStat.cbSize.QuadPart <= 0xFFFFFFFFULL &&
+                    GetHGlobalFromStream(imageStream, &imageGlobal) == S_OK && imageGlobal) {
+                  const auto* imageData = static_cast<const unsigned char*>(GlobalLock(imageGlobal));
+                  if (imageData) {
+                    MemoryImageContext imageContext{imageData, static_cast<unsigned long>(streamStat.cbSize.QuadPart)};
+                    FPDF_FILEACCESS imageAccess{imageContext.length, readMemoryImageBlock, &imageContext};
+                    FPDF_PAGE outputPage = pdf.PageNew(output, index, pageWidth, pageHeight);
+                    FPDF_PAGEOBJECT imageObject = outputPage ? pdf.PageObjNewImageObj(output) : nullptr;
+                    const int imageLoaded = imageObject && pdf.ImageLoadJpegInline(nullptr, 0, imageObject, &imageAccess);
+                    const int imagePlaced = imageLoaded && pdf.ImageSetMatrix(imageObject, pageWidth, 0, 0, pageHeight, 0, 0);
+                    if (imagePlaced) {
+                      pdf.PageInsertObject(outputPage, imageObject);
+                      imageEmbedded = pdf.PageGenerateContent(outputPage) != 0;
+                    } else if (imageObject) {
+                      pdf.PageObjDestroy(imageObject);
+                    }
+                    if (outputPage) pdf.ClosePage(outputPage);
+                    GlobalUnlock(imageGlobal);
+                  }
+                }
+              }
             }
           }
         }
       }
+      if (imageStream) imageStream->Release();
       if (gdiplusStarted) Gdiplus::GdiplusShutdown(gdiplusToken);
-
-      FILE* jpegFile = nullptr;
-      if (jpegSaved) _wfopen_s(&jpegFile, jpegPath.c_str(), L"rb");
-      long jpegLength = 0;
-      if (jpegFile && std::fseek(jpegFile, 0, SEEK_END) == 0) jpegLength = std::ftell(jpegFile);
-      if (jpegFile) std::rewind(jpegFile);
-      if (!jpegFile || jpegLength <= 0 || static_cast<unsigned long long>(jpegLength) > 0xFFFFFFFFULL) {
-        if (jpegFile) std::fclose(jpegFile);
-        _wremove(jpegPath.c_str());
-        fail("REDACTION_JPEG_ENCODING_FAILED");
+      if (!imageEmbedded) {
+        fail("REDACTION_JPEG_ENCODING_OR_EMBED_FAILED");
         success = false;
-      } else {
-        ImageFileContext jpegContext{jpegFile};
-        FPDF_FILEACCESS jpegAccess{static_cast<unsigned long>(jpegLength), readImageBlock, &jpegContext};
-        FPDF_PAGE outputPage = pdf.PageNew(output, index, pageWidth, pageHeight);
-        FPDF_PAGEOBJECT imageObject = outputPage ? pdf.PageObjNewImageObj(output) : nullptr;
-        const int imageLoaded = imageObject && pdf.ImageLoadJpegInline(nullptr, 0, imageObject, &jpegAccess);
-        const int imagePlaced = imageLoaded && pdf.ImageSetMatrix(imageObject, pageWidth, 0, 0, pageHeight, 0, 0);
-        if (imagePlaced) {
-          pdf.PageInsertObject(outputPage, imageObject);
-          if (!pdf.PageGenerateContent(outputPage)) success = false;
-        } else {
-          if (imageObject) pdf.PageObjDestroy(imageObject);
-          success = false;
-        }
-        if (outputPage) pdf.ClosePage(outputPage);
-        std::fclose(jpegFile);
-        std::remove(toUtf8(jpegPath).c_str());
       }
       if (!success) fail("REDACTION_IMAGE_EMBED_FAILED");
       pdf.BitmapDestroy(bitmap);
