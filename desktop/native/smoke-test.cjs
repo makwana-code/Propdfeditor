@@ -59,7 +59,7 @@ function makeTwoPagePdf(filePath) {
 
 function make150kPagePdf() {
   const pageCount = 150000;
-  const content = 'q 1 1 1 rg 0 0 300 200 re f Q\\n';
+  const content = 'q 1 1 1 rg 0 0 300 200 re f Q\n';
   const largePdf = path.join(dir, '150k-pages.pdf');
   const fd = fs.openSync(largePdf, 'w');
   const offsets = [0];
@@ -70,23 +70,23 @@ function make150kPagePdf() {
     position += buffer.length;
   };
   try {
-    write('%PDF-1.4\\n');
+    write('%PDF-1.4\n');
     offsets.push(position);
-    write('1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n');
+    write('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
     offsets.push(position);
-    write('2 0 obj\\n<< /Type /Pages /Kids [');
+    write('2 0 obj\n<< /Type /Pages /Kids [');
     for (let i = 0; i < pageCount; i++) write((i + 3) + ' 0 R ');
-    write('] /Count ' + pageCount + ' >>\\nendobj\\n');
+    write('] /Count ' + pageCount + ' >>\nendobj\n');
     for (let i = 0; i < pageCount; i++) {
       offsets.push(position);
-      write((i + 3) + ' 0 obj\\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents ' + (pageCount + 3) + ' 0 R >>\\nendobj\\n');
+      write((i + 3) + ' 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents ' + (pageCount + 3) + ' 0 R >>\nendobj\n');
     }
     offsets.push(position);
-    write((pageCount + 3) + ' 0 obj\\n<< /Length ' + Buffer.byteLength(content, 'ascii') + ' >>\\nstream\\n' + content + 'endstream\\nendobj\\n');
+    write((pageCount + 3) + ' 0 obj\n<< /Length ' + Buffer.byteLength(content, 'ascii') + ' >>\nstream\n' + content + 'endstream\nendobj\n');
     const xref = position;
-    write('xref\\n0 ' + offsets.length + '\\n0000000000 65535 f \\n');
-    for (let i = 1; i < offsets.length; i++) write(String(offsets[i]).padStart(10, '0') + ' 00000 n \\n');
-    write('trailer\\n<< /Size ' + offsets.length + ' /Root 1 0 R >>\\nstartxref\\n' + xref + '\\n%%EOF\\n');
+    write('xref\n0 ' + offsets.length + '\n0000000000 65535 f \n');
+    for (let i = 1; i < offsets.length; i++) write(String(offsets[i]).padStart(10, '0') + ' 00000 n \n');
+    write('trailer\n<< /Size ' + offsets.length + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n');
   } finally {
     fs.closeSync(fd);
   }
