@@ -66,6 +66,7 @@ test('session recovery safely ignores corrupt journals and invalid version files
   await fs.writeFile(originalPath, 'original');
   await fs.writeFile(editedPath, 'edited');
   const originalStat = await fs.stat(originalPath);
+  await fs.mkdir(path.dirname(journalPath), { recursive: true });
   await fs.writeFile(journalPath, '{broken json');
   let recovered = await recoverDocumentSession({ journalPath, originalPath, originalStat, validatePdf: async () => ({ pageCount: 1 }) });
   assert.equal(recovered.currentPath, originalPath);
