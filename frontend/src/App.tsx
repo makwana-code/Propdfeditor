@@ -610,6 +610,9 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [page, setPage] = useState(0);
   const [zoom, setZoom] = useState(100);
   const [preview, setPreview] = useState('');
+  const [pageDimensions, setPageDimensions] = useState<{ width: number; height: number; widthPoints: number; heightPoints: number } | null>(null);
+  const [imageDrag, setImageDrag] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
+  const [imageDragStart, setImageDragStart] = useState<{ x: number; y: number } | null>(null);
   const [extractedText, setExtractedText] = useState('');
   const [textBusy, setTextBusy] = useState(false);
   const [findQuery, setFindQuery] = useState('');
@@ -637,7 +640,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
 
   async function closeCurrent() {
     requestRef.current++;
-    setPreview(''); setExtractedText('');
+    setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText('');
     pageCacheRef.current.clear();
     if (opened) await api.closePdf(opened.documentId).catch(() => false);
     setOpened(null); setPageCount(0); setPage(0);
@@ -650,7 +653,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       if (!next) return;
       if (opened) await api.closePdf(opened.documentId).catch(() => false);
       pageCacheRef.current.clear();
-      setOpened(next); setPreview(''); setExtractedText(''); setPage(0);
+      setOpened(next); setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setPage(0);
       const info = await api.getPdfInfo(next.documentId);
       setPageCount(info.pageCount);
       setStatus(`Opened locally · ${info.pageCount.toLocaleString()} pages · ${(next.sizeBytes / (1024 * 1024)).toFixed(1)} MB`);
@@ -868,6 +871,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       api.renderPdfPage(opened.documentId, page).then(result => {
         if (!active || request !== requestRef.current) return;
         const dataUrl = ppmToDataUrl(result.data);
+        setPageDimensions({ width: result.metadata.width, height: result.metadata.height, widthPoints: result.metadata.widthPoints, heightPoints: result.metadata.heightPoints });
         pageCacheRef.current.set(page, { dataUrl, usedAt: ++cacheClockRef.current });
         while (pageCacheRef.current.size > 2) {
           let oldestPage = -1;
@@ -922,7 +926,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} onClick={()=>void addTextToPdf()} disabled={!opened||busy||!insertText.trim()}>Add Text & Export</button>
       <input aria-label="Drawing line start point" title="Line start X,Y in PDF points" placeholder="Start X,Y" value={lineStart} onChange={e=>setLineStart(e.target.value)} disabled={!opened||busy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <input aria-label="Drawing line end point" title="Line end X,Y in PDF points" placeholder="End X,Y" value={lineEnd} onChange={e=>setLineEnd(e.target.value)} disabled={!opened||busy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
-      <input aria-label="Image placement" title="X,Y,width,height in PDF points" placeholder="X,Y,W,H" value={imagePlacement} onChange={e=>setImagePlacement(e.target.value)} disabled={!opened||busy} style={{width:125,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <input aria-label="Image placement" title="Drag a rectangle on the page to set X,Y,width,height in PDF points" placeholder="X,Y,W,H" value={imagePlacement} onChange={e=>setImagePlacement(e.target.value)} disabled={!opened||busy} style={{width:125,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void insertImageIntoPdf()} disabled={!opened||busy}>Insert JPEG Image & Export</button>
       <input aria-label="Drawing line width" title="Line width in points" value={lineWidth} onChange={e=>setLineWidth(e.target.value)} disabled={!opened||busy} style={{width:42,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void drawLineOnPdf()} disabled={!opened||busy}>Draw Red Line & Export</button>
@@ -958,7 +962,14 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
         <button style={{...buttonStyle,background:'#2563eb',color:'#fff',borderColor:'#2563eb'}} onClick={()=>void openPdf()} disabled={busy}>Choose PDF</button>
       </div>}
       {opened && !preview && busy && <p style={{color:'#64748b'}}>Rendering page…</p>}
-      {preview && <img src={preview} alt={`PDF page ${page+1}`} style={{display:'block',width:`${zoom}%`,maxWidth:'none',height:'auto',background:'#fff',boxShadow:'0 3px 18px rgba(15,23,42,.18)'}}/>}
+      {preview && <div style={{position:'relative',width:`${zoom}%`,maxWidth:'none',flex:'0 0 auto',touchAction:'none',userSelect:'none'}}
+          onPointerDown={event=>{if(!opened||busy)return;const r=event.currentTarget.getBoundingClientRect();const x=Math.max(0,Math.min(r.width,event.clientX-r.left));const y=Math.max(0,Math.min(r.height,event.clientY-r.top));setImageDrag({x,y,width:0,height:0});setImageDragStart({x,y});event.currentTarget.setPointerCapture(event.pointerId);}}
+          onPointerMove={event=>{if(!imageDragStart)return;const r=event.currentTarget.getBoundingClientRect();const x=Math.max(0,Math.min(r.width,event.clientX-r.left));const y=Math.max(0,Math.min(r.height,event.clientY-r.top));setImageDrag({x:Math.min(imageDragStart.x,x),y:Math.min(imageDragStart.y,y),width:Math.abs(x-imageDragStart.x),height:Math.abs(y-imageDragStart.y)});}}
+          onPointerUp={event=>{if(!imageDragStart||!pageDimensions)return;const r=event.currentTarget.getBoundingClientRect();const x=Math.max(0,Math.min(r.width,event.clientX-r.left));const y=Math.max(0,Math.min(r.height,event.clientY-r.top));const left=Math.min(imageDragStart.x,x),top=Math.min(imageDragStart.y,y),w=Math.abs(x-imageDragStart.x),h=Math.abs(y-imageDragStart.y);if(w>=8&&h>=8){const pw=pageDimensions.widthPoints,ph=pageDimensions.heightPoints;const px=left/r.width*pw,py=ph-top/r.height*ph-h/r.height*ph,ww=w/r.width*pw,hh=h/r.height*ph;setImagePlacement([px,py,ww,hh].map(v=>String(Math.round(v*100)/100)).join(','));setStatus('Image placement selected by dragging on the page. Choose Insert JPEG Image & Export to embed a JPEG in this position.');}setImageDragStart(null);}}
+          onPointerCancel={()=>setImageDragStart(null)}>
+          <img src={preview} alt={`PDF page ${page+1}`} draggable={false} style={{display:'block',width:'100%',height:'auto',background:'#fff',boxShadow:'0 3px 18px rgba(15,23,42,.18)',pointerEvents:'none'}}/>
+          {imageDrag&&pageDimensions&&<div style={{position:'absolute',left:`${imageDrag.x/pageDimensions.width*100}%`,top:`${imageDrag.y/pageDimensions.height*100}%`,width:`${imageDrag.width/pageDimensions.width*100}%`,height:`${imageDrag.height/pageDimensions.height*100}%`,border:'2px dashed #2563eb',background:'rgba(37,99,235,.12)',boxSizing:'border-box',pointerEvents:'none'}}/>}
+        </div>}
       {findResult && <div role="status" style={{position:'fixed',right:16,bottom:16,padding:10,background:'#fff',border:'1px solid #cbd5e1',borderRadius:8,fontSize:12}}>{findResult}</div>}
       {extractedText !== '' && <aside style={{position:'fixed',right:16,bottom:48,width:'min(520px,45vw)',maxHeight:'38vh',overflow:'auto',padding:12,background:'#fff',border:'1px solid #cbd5e1',borderRadius:8,boxShadow:'0 4px 18px rgba(15,23,42,.12)'}}><div style={{display:'flex',justifyContent:'space-between',fontWeight:700,marginBottom:8}}>Extracted page text <button style={buttonStyle} onClick={()=>setExtractedText('')}>Close</button></div><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontFamily:'Segoe UI,Arial,sans-serif',fontSize:13,margin:0}}>{extractedText}</pre></aside>}
       {error && <div role="alert" style={{position:'fixed',bottom:54,left:'50%',transform:'translateX(-50%)',maxWidth:'80vw',padding:12,background:'#fff1f2',border:'1px solid #fecdd3',color:'#9f1239',borderRadius:8}}>{error}</div>}
