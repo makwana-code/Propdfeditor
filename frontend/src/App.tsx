@@ -620,6 +620,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [lineStart, setLineStart] = useState('40,40');
   const [lineEnd, setLineEnd] = useState('180,140');
   const [lineWidth, setLineWidth] = useState('2');
+  const [whiteoutRect, setWhiteoutRect] = useState('20,80,150,40');
   const [pageOrderInput, setPageOrderInput] = useState('');
   const [splitRangeInput, setSplitRangeInput] = useState('1-2');
   const [findResult, setFindResult] = useState('');
@@ -680,6 +681,20 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     } finally {
       setBusy(false);
     }
+  }
+  async function applyVisualWhiteout() {
+    if (!opened) return;
+    const values = whiteoutRect.split(',').map(part => Number(part.trim()));
+    if (values.length !== 4 || values.some(value => !Number.isFinite(value)) || values[2] <= 0 || values[3] <= 0) {
+      setError('Enter whiteout as X,Y,width,height (example: 20,80,150,40).'); return;
+    }
+    setBusy(true); setError('');
+    try {
+      const saved = await api.whiteoutRect(opened.documentId, page, values[0], values[1], values[2], values[3]);
+      if (!saved) return;
+      setStatus('Exported visual whiteout · ' + saved.name + '. WARNING: underlying text/content remains in the PDF; this is NOT secure redaction.');
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
   }
   async function drawLineOnPdf() {
     if (!opened) return;
@@ -890,6 +905,12 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <input aria-label="Text Y position in points" title="Y position (PDF points)" value={insertY} onChange={e=>setInsertY(e.target.value)} disabled={!opened||busy} style={{width:48,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <input aria-label="Inserted text font size" title="Font size (points)" value={insertFontSize} onChange={e=>setInsertFontSize(e.target.value)} disabled={!opened||busy} style={{width:42,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void addTextToPdf()} disabled={!opened||busy||!insertText.trim()}>Add Text & Export</button>
+      <input aria-label="Drawing line start point" title="Line start X,Y in PDF points" placeholder="Start X,Y" value={lineStart} onChange={e=>setLineStart(e.target.value)} disabled={!opened||busy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <input aria-label="Drawing line end point" title="Line end X,Y in PDF points" placeholder="End X,Y" value={lineEnd} onChange={e=>setLineEnd(e.target.value)} disabled={!opened||busy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <input aria-label="Drawing line width" title="Line width in points" value={lineWidth} onChange={e=>setLineWidth(e.target.value)} disabled={!opened||busy} style={{width:42,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <button style={buttonStyle} onClick={()=>void drawLineOnPdf()} disabled={!opened||busy}>Draw Red Line & Export</button>
+      <input aria-label="Whiteout rectangle coordinates" title="X,Y,width,height in PDF points" placeholder="X,Y,W,H" value={whiteoutRect} onChange={e=>setWhiteoutRect(e.target.value)} disabled={!opened||busy} style={{width:112,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <button style={buttonStyle} onClick={()=>void applyVisualWhiteout()} disabled={!opened||busy}>Visual Whiteout & Export</button>
       <button style={buttonStyle} onClick={()=>void rotateCurrentPage(1)} disabled={!opened||busy}>Rotate 90° & Export</button>
       <button style={buttonStyle} onClick={()=>void rotateCurrentPage(2)} disabled={!opened||busy}>Rotate 180° & Export</button>
       <button style={buttonStyle} onClick={()=>void rotateCurrentPage(3)} disabled={!opened||busy}>Rotate 270° & Export</button>
