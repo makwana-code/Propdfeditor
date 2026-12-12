@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
   savePdfCopy: (documentId) => ipcRenderer.invoke('desktop:save-pdf-copy', documentId),
   addText: (documentId, pageIndex, x, y, fontSize, text) =>
     ipcRenderer.invoke('desktop:add-text', documentId, pageIndex, x, y, fontSize, text),
+  rotatePage: (documentId, pageIndex, quarterTurns) =>
+    ipcRenderer.invoke('desktop:rotate-page', documentId, pageIndex, quarterTurns),
   readPdfRange: (documentId, offset, length) =>
     ipcRenderer.invoke('desktop:read-pdf-range', documentId, offset, length),
   closePdf: (documentId) => ipcRenderer.invoke('desktop:close-pdf', documentId),
