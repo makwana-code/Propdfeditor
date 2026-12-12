@@ -18,6 +18,7 @@ declare global {
       addText(documentId: string, pageIndex: number, x: number, y: number, fontSize: number, text: string): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
       insertImage(documentId: string, pageIndex: number, x: number, y: number, width: number, height: number): Promise<null | { name: string; sizeBytes: number; pageCount: number; imageEmbedded: true }>;
       drawLine(documentId: string, pageIndex: number, x1: number, y1: number, x2: number, y2: number, width: number, red: number, green: number, blue: number): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
+      drawShape(documentId: string, pageIndex: number, shape: 'rectangle' | 'ellipse', x: number, y: number, width: number, height: number, strokeWidth: number, red: number, green: number, blue: number): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
       whiteoutRect(documentId: string, pageIndex: number, x: number, y: number, width: number, height: number): Promise<null | { name: string; sizeBytes: number; pageCount: number; visualOnly: true }>;
       rotatePage(documentId: string, pageIndex: number, quarterTurns: number): Promise<null | { name: string; sizeBytes: number; pageCount: number; rotation: number }>;
       mergePdfs(): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
