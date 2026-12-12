@@ -2,7 +2,7 @@ const { app, BrowserWindow, dialog, ipcMain, shell, protocol, net } = require('e
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const os = require('node:os');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { pathToFileURL } = require('node:url');
@@ -28,6 +28,35 @@ function getDocument(event, documentId) {
     throw new Error('The local PDF session is no longer available. Please reopen the file.');
   }
   return openDocuments.get(documentId);
+}
+
+function getSessionJournalPath(originalPath) {
+  const key = createHash('sha256').update(path.resolve(originalPath).toLowerCase()).digest('hex');
+  return path.join(app.getPath('userData'), 'pdf-sessions', key + '.json');
+}
+
+async function persistDocumentSession(document) {
+  if (!document.sessionJournalPath) return;
+  const directory = path.dirname(document.sessionJournalPath);
+  await fs.mkdir(directory, { recursive: true });
+  const payload = {
+    version: 1,
+    originalPath: document.originalPath,
+    originalSizeBytes: document.originalSizeBytes,
+    originalModifiedMs: document.originalModifiedMs,
+    currentPath: document.path,
+    undoStack: (document.undoStack || []).slice(-50),
+    redoStack: (document.redoStack || []).slice(-50),
+    updatedAt: new Date().toISOString()
+  };
+  const temporaryPath = document.sessionJournalPath + '.' + randomUUID() + '.tmp';
+  try {
+    await fs.writeFile(temporaryPath, JSON.stringify(payload), { encoding: 'utf8', flag: 'wx' });
+    await fs.rename(temporaryPath, document.sessionJournalPath);
+  } catch (error) {
+    await fs.unlink(temporaryPath).catch(() => {});
+    throw error;
+  }
 }
 
 async function switchDocumentVersion(document, targetPath) {
@@ -58,6 +87,7 @@ async function adoptExportedPdf(document, destination) {
   document.undoStack.push(previousPath);
   if (document.undoStack.length > 50) document.undoStack.shift();
   document.redoStack.length = 0;
+  await persistDocumentSession(document);
   return { name: path.basename(destination), sizeBytes: document.sizeBytes };
 }
 
@@ -131,20 +161,74 @@ ipcMain.handle('desktop:open-pdf', async (event) => {
   if (selection.canceled || !selection.filePaths[0]) return null;
 
   const filePath = selection.filePaths[0];
-  const handle = await fs.open(filePath, 'r');
+  let handle = await fs.open(filePath, 'r');
   try {
+    const originalStat = await handle.stat();
+    if (!originalStat.isFile()) throw new Error('The selected path is not a file.');
+    const sessionJournalPath = getSessionJournalPath(filePath);
+    let currentPath = filePath;
+    let undoStack = [];
+    let redoStack = [];
+    let recoveredSession = false;
+    try {
+      const journal = JSON.parse(await fs.readFile(sessionJournalPath, 'utf8'));
+      const sameOriginal = journal.version === 1 &&
+        path.resolve(journal.originalPath).toLowerCase() === path.resolve(filePath).toLowerCase() &&
+        journal.originalSizeBytes === originalStat.size &&
+        journal.originalModifiedMs === originalStat.mtimeMs;
+      if (sameOriginal && typeof journal.currentPath === 'string') {
+        const candidate = path.resolve(journal.currentPath);
+        const candidateStat = await fs.stat(candidate);
+        const candidateInfo = JSON.parse(await runNativeEngine(['info', candidate]));
+        if (candidateStat.isFile() && candidateStat.size > 0 && Number.isSafeInteger(candidateInfo.pageCount) && candidateInfo.pageCount > 0) {
+          const validHistory = async (items) => {
+            if (!Array.isArray(items)) return [];
+            const result = [];
+            for (const item of items.slice(-50)) {
+              if (typeof item !== 'string') continue;
+              try { if ((await fs.stat(item)).isFile()) result.push(path.resolve(item)); } catch {}
+            }
+            return result;
+          };
+          undoStack = await validHistory(journal.undoStack);
+          redoStack = await validHistory(journal.redoStack);
+          currentPath = candidate;
+          recoveredSession = candidate.toLowerCase() !== path.resolve(filePath).toLowerCase();
+          if (recoveredSession) {
+            await handle.close();
+            handle = await fs.open(currentPath, 'r');
+          }
+        }
+      }
+    } catch {
+      // A missing, stale or damaged journal is ignored; the selected original is opened safely.
+    }
     const stat = await handle.stat();
-    if (!stat.isFile()) throw new Error('The selected path is not a file.');
     const id = randomUUID();
-    openDocuments.set(id, { handle, path: filePath, sizeBytes: stat.size, modifiedMs: stat.mtimeMs });
+    const document = {
+      handle,
+      path: currentPath,
+      sizeBytes: stat.size,
+      modifiedMs: stat.mtimeMs,
+      originalPath: filePath,
+      originalSizeBytes: originalStat.size,
+      originalModifiedMs: originalStat.mtimeMs,
+      sessionJournalPath,
+      undoStack,
+      redoStack
+    };
+    openDocuments.set(id, document);
     return {
       documentId: id,
-      name: path.basename(filePath),
+      name: path.basename(currentPath),
       sizeBytes: stat.size,
-      modifiedMs: stat.mtimeMs
+      modifiedMs: stat.mtimeMs,
+      recoveredSession,
+      canUndo: undoStack.length > 0,
+      canRedo: redoStack.length > 0
     };
   } catch (error) {
-    await handle.close();
+    await handle.close().catch(() => {});
     throw error;
   }
 });
@@ -684,6 +768,7 @@ ipcMain.handle('desktop:undo', async (event, documentId) => {
   const result = await switchDocumentVersion(document, targetPath);
   document.undoStack.pop();
   document.redoStack.push(currentPath);
+  await persistDocumentSession(document);
   return { ...result, canUndo: document.undoStack.length > 0, canRedo: true };
 });
 
@@ -697,11 +782,13 @@ ipcMain.handle('desktop:redo', async (event, documentId) => {
   const result = await switchDocumentVersion(document, targetPath);
   document.redoStack.pop();
   document.undoStack.push(currentPath);
+  await persistDocumentSession(document);
   return { ...result, canUndo: true, canRedo: document.redoStack.length > 0 };
 });
 
 ipcMain.handle('desktop:close-pdf', async (event, documentId) => {
   const document = getDocument(event, documentId);
+  await persistDocumentSession(document);
   openDocuments.delete(documentId);
   await document.handle.close();
   return true;
@@ -767,9 +854,18 @@ app.whenReady().then(async () => {
   });
 });
 
-app.on('before-quit', () => {
-  for (const document of openDocuments.values()) document.handle.close().catch(() => {});
-  openDocuments.clear();
+let isQuitting = false;
+app.on('before-quit', (event) => {
+  if (isQuitting) return;
+  event.preventDefault();
+  isQuitting = true;
+  Promise.all([...openDocuments.values()].map(async document => {
+    await persistDocumentSession(document).catch(() => {});
+    await document.handle.close().catch(() => {});
+  })).finally(() => {
+    openDocuments.clear();
+    app.quit();
+  });
 });
 
 app.on('window-all-closed', () => {
