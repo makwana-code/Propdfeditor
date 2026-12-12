@@ -750,7 +750,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     if (values.length !== 4 || values.some(value => !Number.isFinite(value)) || values[0] < 0 || values[1] < 0 || values[2] <= 0 || values[3] <= 0) {
       setError('Enter redaction as X,Y,width,height in PDF points (example: 20,80,150,40).'); return;
     }
-    const confirmed = window.confirm('SECURE REDACTION WARNING\n\nThe selected page will be permanently converted to a 144 DPI image. The selected area will be replaced with opaque white pixels and searchable text on that page will be removed. This reduces quality and removes selectable text from the entire page. The source PDF is kept unchanged. This feature is not independently certified for legal or regulatory compliance; verify the exported PDF with a separate PDF inspection tool before sharing.\n\nContinue?');
+    const confirmed = window.confirm('SECURE REDACTION WARNING\n\nThe selected page will be permanently converted to a 144 DPI image. The selected area will be replaced with opaque white pixels and searchable text on that page will be removed. This reduces quality and removes selectable text from the entire page. Bookmarks, document metadata, attachments and form features may not be preserved. The source PDF is kept unchanged. This feature is not independently certified for legal or regulatory compliance; verify the exported PDF with a separate PDF inspection tool before sharing.\n\nContinue?');
     if (!confirmed) return;
     setBusy(true); setError('');
     try {
