@@ -120,16 +120,16 @@ try {
   const whiteoutText = execFileSync(exe, ['text', whiteoutPdf, '0'], { encoding: 'utf8' }).trim();
   if (!whiteoutText.includes('PDFium offline smoke test')) throw new Error('Visual whiteout unexpectedly changed source text; expected this operation to be a visual-only mask, not secure redaction.');
   const whiteoutPpm = path.join(dir, 'visual-whiteout.ppm');
-  execFileSync(exe, ['render', whiteoutPdf, '0', whiteoutPpm], { encoding: 'utf8' });
+  const whiteoutRender = JSON.parse(execFileSync(exe, ['render', whiteoutPdf, '0', whiteoutPpm], { encoding: 'utf8' }).trim());
   const whiteoutImage = fs.readFileSync(whiteoutPpm);
   const originalForWhiteout = path.join(dir, 'whiteout-original.ppm');
   execFileSync(exe, ['render', pdf, '0', originalForWhiteout], { encoding: 'utf8' });
   if (whiteoutImage.equals(fs.readFileSync(originalForWhiteout))) throw new Error('Visual whiteout rectangle did not change rendered page pixels.');
-  const ppmHeader = /^P6\n(\d+) (\d+)\n255\n/.exec(whiteoutImage.toString('ascii', 0, 64));
-  if (!ppmHeader) throw new Error('Could not parse visual whiteout PPM output.');
-  const ppmDataOffset = ppmHeader[0].length;
+  const ppmHeaderEnd = whiteoutImage.indexOf(Buffer.from('\n255\n', 'ascii'));
+  if (ppmHeaderEnd < 0 || !whiteoutRender.width || !whiteoutRender.height) throw new Error('Could not parse visual whiteout PPM output.');
+  const ppmDataOffset = ppmHeaderEnd + 5;
   const sampleX = 50, sampleY = 100;
-  const sampleOffset = ppmDataOffset + (sampleY * Number(ppmHeader[1]) + sampleX) * 3;
+  const sampleOffset = ppmDataOffset + (sampleY * whiteoutRender.width + sampleX) * 3;
   if (whiteoutImage[sampleOffset] !== 255 || whiteoutImage[sampleOffset + 1] !== 255 || whiteoutImage[sampleOffset + 2] !== 255) {
     throw new Error('Visual whiteout sample pixel is not opaque white.');
   }
