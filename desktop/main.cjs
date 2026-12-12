@@ -167,6 +167,45 @@ ipcMain.handle('desktop:save-pdf-copy', async (event, documentId) => {
   }
 });
 
+ipcMain.handle('desktop:draw-line', async (event, documentId, pageIndex, x1, y1, x2, y2, width, red, green, blue) => {
+  const document = getDocument(event, documentId);
+  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
+  const values = [x1, y1, x2, y2, width];
+  if (values.some(value => typeof value !== 'number' || !Number.isFinite(value))) throw new Error('Line coordinates and width must be finite numbers.');
+  if (width < 0.1 || width > 100 || values.slice(0, 4).some(value => Math.abs(value) > 100000)) throw new Error('Line coordinates or width are outside the supported range.');
+  for (const [name, value] of [['red', red], ['green', green], ['blue', blue]]) {
+    if (!Number.isInteger(value) || value < 0 || value > 255) throw new Error('Invalid ' + name + ' colour component.');
+  }
+  if (x1 === x2 && y1 === y2) throw new Error('A line must have two different endpoints.');
+  const selection = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export PDF with Drawing',
+    defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + ' - Drawing.pdf'),
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
+  });
+  if (selection.canceled || !selection.filePath) return null;
+  const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
+  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  const temporaryPath = path.join(path.dirname(destination), '.propdf-draw-' + randomUUID() + '.tmp.pdf');
+  try {
+    const before = await document.handle.stat();
+    if (before.size !== document.sizeBytes || before.mtimeMs !== document.modifiedMs) throw new Error('The original PDF changed after it was opened. Reopen it before editing.');
+    const info = JSON.parse(await runNativeEngine(['info', document.path]));
+    if (pageIndex >= info.pageCount) throw new Error('Page number is outside this PDF.');
+    await runNativeEngine(['draw-line', document.path, temporaryPath, String(pageIndex), String(x1), String(y1), String(x2), String(y2), String(width), String(red), String(green), String(blue)]);
+    const exported = JSON.parse(await runNativeEngine(['info', temporaryPath]));
+    if (exported.pageCount !== info.pageCount) throw new Error('Drawing export changed the page count.');
+    const after = await document.handle.stat();
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error('The source PDF changed during drawing.');
+    const stat = await fs.stat(temporaryPath);
+    if (!stat.isFile() || stat.size < 1) throw new Error('Drawing export is empty.');
+    await fs.rename(temporaryPath, destination);
+    return { name: path.basename(destination), sizeBytes: stat.size, pageCount: exported.pageCount };
+  } catch (error) {
+    await fs.unlink(temporaryPath).catch(() => {});
+    throw new Error('Could not export drawing: ' + String(error.message || error).slice(0, 400));
+  }
+});
+
 ipcMain.handle('desktop:add-text', async (event, documentId, pageIndex, x, y, fontSize, text) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
