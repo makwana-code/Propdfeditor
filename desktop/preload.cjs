@@ -12,7 +12,9 @@ contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
     ipcRenderer.invoke('desktop:draw-line', documentId, pageIndex, x1, y1, x2, y2, width, red, green, blue),
   undo: (documentId) => ipcRenderer.invoke('desktop:undo', documentId),
   redo: (documentId) => ipcRenderer.invoke('desktop:redo', documentId),
-  drawFreehand: (documentId, pageIndex, points, strokeWidth, red, green, blue) =>\n    ipcRenderer.invoke('desktop:draw-freehand', documentId, pageIndex, points, strokeWidth, red, green, blue),\n  drawShape: (documentId, pageIndex, shape, x, y, width, height, strokeWidth, red, green, blue) =>
+  drawFreehand: (documentId, pageIndex, points, strokeWidth, red, green, blue) =>
+    ipcRenderer.invoke('desktop:draw-freehand', documentId, pageIndex, points, strokeWidth, red, green, blue),
+  drawShape: (documentId, pageIndex, shape, x, y, width, height, strokeWidth, red, green, blue) =>
     ipcRenderer.invoke('desktop:draw-shape', documentId, pageIndex, shape, x, y, width, height, strokeWidth, red, green, blue),
   whiteoutRect: (documentId, pageIndex, x, y, width, height) =>
     ipcRenderer.invoke('desktop:whiteout-rect', documentId, pageIndex, x, y, width, height),
