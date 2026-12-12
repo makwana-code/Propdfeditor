@@ -621,6 +621,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [lineEnd, setLineEnd] = useState('180,140');
   const [lineWidth, setLineWidth] = useState('2');
   const [whiteoutRect, setWhiteoutRect] = useState('20,80,150,40');
+  const [imagePlacement, setImagePlacement] = useState('40,40,160,100');
   const [pageOrderInput, setPageOrderInput] = useState('');
   const [splitRangeInput, setSplitRangeInput] = useState('1-2');
   const [findResult, setFindResult] = useState('');
@@ -693,6 +694,20 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       const saved = await api.whiteoutRect(opened.documentId, page, values[0], values[1], values[2], values[3]);
       if (!saved) return;
       setStatus('Exported visual whiteout · ' + saved.name + '. WARNING: underlying text/content remains in the PDF; this is NOT secure redaction.');
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  }
+  async function insertImageIntoPdf() {
+    if (!opened) return;
+    const values = imagePlacement.split(',').map(part => Number(part.trim()));
+    if (values.length !== 4 || values.some(value => !Number.isFinite(value)) || values[2] <= 0 || values[3] <= 0) {
+      setError('Enter image placement as X,Y,width,height in PDF points (example: 40,40,160,100).'); return;
+    }
+    setBusy(true); setError('');
+    try {
+      const saved = await api.insertImage(opened.documentId, page, values[0], values[1], values[2], values[3]);
+      if (!saved) return;
+      setStatus('Embedded JPEG image in exported PDF · ' + saved.name + ' · ' + saved.pageCount.toLocaleString() + ' pages. Original remains unchanged.');
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
@@ -907,6 +922,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} onClick={()=>void addTextToPdf()} disabled={!opened||busy||!insertText.trim()}>Add Text & Export</button>
       <input aria-label="Drawing line start point" title="Line start X,Y in PDF points" placeholder="Start X,Y" value={lineStart} onChange={e=>setLineStart(e.target.value)} disabled={!opened||busy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <input aria-label="Drawing line end point" title="Line end X,Y in PDF points" placeholder="End X,Y" value={lineEnd} onChange={e=>setLineEnd(e.target.value)} disabled={!opened||busy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <input aria-label="Image placement" title="X,Y,width,height in PDF points" placeholder="X,Y,W,H" value={imagePlacement} onChange={e=>setImagePlacement(e.target.value)} disabled={!opened||busy} style={{width:125,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <button style={buttonStyle} onClick={()=>void insertImageIntoPdf()} disabled={!opened||busy}>Insert JPEG Image & Export</button>
       <input aria-label="Drawing line width" title="Line width in points" value={lineWidth} onChange={e=>setLineWidth(e.target.value)} disabled={!opened||busy} style={{width:42,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void drawLineOnPdf()} disabled={!opened||busy}>Draw Red Line & Export</button>
       <input aria-label="Whiteout rectangle coordinates" title="X,Y,width,height in PDF points" placeholder="X,Y,W,H" value={whiteoutRect} onChange={e=>setWhiteoutRect(e.target.value)} disabled={!opened||busy} style={{width:112,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
