@@ -33,6 +33,9 @@ declare global {
         name: string;
         sizeBytes: number;
         modifiedMs: number;
+        recoveredSession: boolean;
+        canUndo: boolean;
+        canRedo: boolean;
       }>;
       readPdfRange(documentId: string, offset: number, length: number): Promise<{
         offset: number;
