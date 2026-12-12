@@ -24,6 +24,7 @@
     },
     "files": [
       "main.cjs",
+      "session-journal.cjs",
       "preload.cjs",
       "package.json",
       "renderer/**/*",
