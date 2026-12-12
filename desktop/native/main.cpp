@@ -1,6 +1,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <psapi.h>
+#pragma comment(lib, "Psapi.lib")
 #include <cstdio>
 #include <cstdint>
 #include <iostream>
@@ -688,7 +690,14 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   if (command == L"info") {
-    std::cout << "{\"pageCount\":" << pdf.GetPageCount(document) << "}" << std::endl;
+    PROCESS_MEMORY_COUNTERS_EX memory{};
+    memory.cb = sizeof(memory);
+    const BOOL measured = GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory));
+    std::cout << "{\"pageCount\":" << pdf.GetPageCount(document)
+      << ",\"memoryMeasured\":" << (measured ? "true" : "false")
+      << ",\"workingSetBytes\":" << (measured ? memory.WorkingSetSize : 0)
+      << ",\"peakWorkingSetBytes\":" << (measured ? memory.PeakWorkingSetSize : 0)
+      << ",\"privateBytes\":" << (measured ? memory.PrivateUsage : 0) << "}" << std::endl;
     pdf.CloseDocument(document); pdf.DestroyLibrary(); return 0;
   }
 
