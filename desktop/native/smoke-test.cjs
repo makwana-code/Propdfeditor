@@ -119,6 +119,16 @@ try {
   if (!reorderedFirstText.includes('PAGE TWO') || !reorderedSecondText.includes('PAGE ONE')) {
     throw new Error('Reordered PDF content order was not preserved.');
   }
+  const splitPdf = path.join(dir, 'split-page-two.pdf');
+  execFileSync(exe, ['split-pages', twoPagePdf, splitPdf, '2', '2'], { encoding: 'utf8' });
+  const splitInfo = JSON.parse(execFileSync(exe, ['info', splitPdf], { encoding: 'utf8' }).trim());
+  if (splitInfo.pageCount !== 1) throw new Error('Splitting page range 2-2 did not create exactly one page.');
+  const splitText = execFileSync(exe, ['text', splitPdf, '0'], { encoding: 'utf8' }).trim();
+  if (!splitText.includes('PAGE TWO')) throw new Error('Split PDF did not contain the selected source page.');
+  let invalidSplitRejected = false;
+  try { execFileSync(exe, ['split-pages', twoPagePdf, path.join(dir, 'invalid-split.pdf'), '0', '2'], { encoding: 'utf8' }); }
+  catch (error) { invalidSplitRejected = String(error.stderr || '').includes('INVALID_PAGE_RANGE'); }
+  if (!invalidSplitRejected) throw new Error('Native PDF split accepted an invalid page range.');
   let invalidOrderRejected = false;
   try { execFileSync(exe, ['reorder-pages', twoPagePdf, path.join(dir, 'invalid-order.pdf'), '1,1'], { encoding: 'utf8' }); }
   catch (error) { invalidOrderRejected = String(error.stderr || '').includes('INVALID_PAGE_ORDER'); }
