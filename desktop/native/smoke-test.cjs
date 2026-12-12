@@ -103,6 +103,15 @@ try {
   if (editedInfo.pageCount !== 1) throw new Error('Edited PDF did not reopen with the expected page count.');
   const editedText = execFileSync(exe, ['text', editedPdf, '0'], { encoding: 'utf8' }).trim();
   if (!editedText.includes('Inserted by offline editor')) throw new Error('Inserted text was not preserved after save and reopen.');
+  const jpegPath = path.join(dir, 'one-pixel.jpg');
+  fs.writeFileSync(jpegPath, Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAAB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EB//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EB//2Q==', 'base64'));
+  const imagePdf = path.join(dir, 'image-inserted.pdf');
+  execFileSync(exe, ['insert-jpeg', pdf, imagePdf, '0', jpegPath, '40', '40', '120', '90'], { encoding: 'utf8' });
+  const imageInfo = JSON.parse(execFileSync(exe, ['info', imagePdf], { encoding: 'utf8' }).trim());
+  if (imageInfo.pageCount !== 1) throw new Error('JPEG insertion changed the page count.');
+  const imagePpm = path.join(dir, 'image-inserted.ppm');
+  execFileSync(exe, ['render', imagePdf, '0', imagePpm], { encoding: 'utf8' });
+  if (fs.readFileSync(imagePpm).equals(fs.readFileSync(originalPpm))) throw new Error('Inserted JPEG did not change rendered page pixels.');
   const drawnPdf = path.join(dir, 'drawn-line.pdf');
   execFileSync(exe, ['draw-line', pdf, drawnPdf, '0', '40', '40', '180', '140', '2', '220', '38', '38'], { encoding: 'utf8' });
   const drawnInfo = JSON.parse(execFileSync(exe, ['info', drawnPdf], { encoding: 'utf8' }).trim());
