@@ -446,7 +446,8 @@ int wmain(int argc, wchar_t** argv) {
       fail("JPEG_INSERT_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 37;
     }
     FILE* output = nullptr;
-    fopen_s(&output, filePath.c_str(), "wb");
+    const std::string outputPath = toUtf8(argv[3]);
+    fopen_s(&output, outputPath.c_str(), "wb");
     if (!output) { pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); fail("OUTPUT_CREATE_FAILED"); return 8; }
     FileWriterContext writer{{1, writePdfBlock}, output, false};
     const int saved = pdf.SaveAsCopy(document, &writer.interface, 0);
@@ -454,7 +455,7 @@ int wmain(int argc, wchar_t** argv) {
     const int closed = std::fclose(output);
     pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary();
     if (!saved || writer.failed || flushed != 0 || closed != 0) {
-      std::remove(filePath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+      std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
     }
     std::cout << "{\"saved\":true,\"page\":" << pageIndex << ",\"imageEmbedded\":true}" << std::endl;
     return 0;
