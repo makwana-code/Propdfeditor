@@ -108,6 +108,14 @@ try {
   const twoPagePdf = path.join(dir, 'two-pages.pdf');
   const onePagePdf = path.join(dir, 'one-page-after-delete.pdf');
   makeTwoPagePdf(twoPagePdf);
+  const reorderedPdf = path.join(dir, 'reordered-pages.pdf');
+  execFileSync(exe, ['reorder-pages', twoPagePdf, reorderedPdf, '2,1'], { encoding: 'utf8' });
+  const reorderedInfo = JSON.parse(execFileSync(exe, ['info', reorderedPdf], { encoding: 'utf8' }).trim());
+  if (reorderedInfo.pageCount !== 2) throw new Error('Reordered PDF page count changed.');
+  let invalidOrderRejected = false;
+  try { execFileSync(exe, ['reorder-pages', twoPagePdf, path.join(dir, 'invalid-order.pdf'), '1,1'], { encoding: 'utf8' }); }
+  catch (error) { invalidOrderRejected = String(error.stderr || '').includes('INVALID_PAGE_ORDER'); }
+  if (!invalidOrderRejected) throw new Error('Native page reordering accepted a duplicate page number.');
   const twoPageInfo = JSON.parse(execFileSync(exe, ['info', twoPagePdf], { encoding: 'utf8' }).trim());
   if (twoPageInfo.pageCount !== 2) throw new Error('Expected two-page deletion fixture.');
   execFileSync(exe, ['delete-page', twoPagePdf, onePagePdf, '0'], { encoding: 'utf8' });
