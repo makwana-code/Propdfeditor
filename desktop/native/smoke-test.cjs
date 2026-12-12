@@ -59,27 +59,37 @@ function makeTwoPagePdf(filePath) {
 
 function make150kPagePdf() {
   const pageCount = 150000;
-  const content = 'q 1 1 1 rg 0 0 300 200 re f Q\n';
-  const objects = [];
-  objects.push('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
-  const kids = Array.from({ length: pageCount }, (_, i) => (i + 3) + ' 0 R').join(' ');
-  objects.push('2 0 obj\n<< /Type /Pages /Kids [' + kids + '] /Count ' + pageCount + ' >>\nendobj\n');
-  for (let i = 0; i < pageCount; i++) {
-    objects.push((i + 3) + ' 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents ' + (pageCount + 3) + ' 0 R >>\nendobj\n');
-  }
-  objects.push((pageCount + 3) + ' 0 obj\n<< /Length ' + Buffer.byteLength(content, 'ascii') + ' >>\nstream\n' + content + 'endstream\nendobj\n');
-  let body = '%PDF-1.4\n';
-  const offsets = [0];
-  for (const object of objects) {
-    offsets.push(Buffer.byteLength(body, 'ascii'));
-    body += object;
-  }
-  const xref = Buffer.byteLength(body, 'ascii');
-  body += 'xref\n0 ' + (objects.length + 1) + '\n0000000000 65535 f \n';
-  for (let i = 1; i < offsets.length; i++) body += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
-  body += 'trailer\n<< /Size ' + offsets.length + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
+  const content = 'q 1 1 1 rg 0 0 300 200 re f Q\\n';
   const largePdf = path.join(dir, '150k-pages.pdf');
-  fs.writeFileSync(largePdf, body, 'ascii');
+  const fd = fs.openSync(largePdf, 'w');
+  const offsets = [0];
+  let position = 0;
+  const write = (value) => {
+    const buffer = Buffer.from(value, 'ascii');
+    fs.writeSync(fd, buffer, 0, buffer.length, position);
+    position += buffer.length;
+  };
+  try {
+    write('%PDF-1.4\\n');
+    offsets.push(position);
+    write('1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n');
+    offsets.push(position);
+    write('2 0 obj\\n<< /Type /Pages /Kids [');
+    for (let i = 0; i < pageCount; i++) write((i + 3) + ' 0 R ');
+    write('] /Count ' + pageCount + ' >>\\nendobj\\n');
+    for (let i = 0; i < pageCount; i++) {
+      offsets.push(position);
+      write((i + 3) + ' 0 obj\\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents ' + (pageCount + 3) + ' 0 R >>\\nendobj\\n');
+    }
+    offsets.push(position);
+    write((pageCount + 3) + ' 0 obj\\n<< /Length ' + Buffer.byteLength(content, 'ascii') + ' >>\\nstream\\n' + content + 'endstream\\nendobj\\n');
+    const xref = position;
+    write('xref\\n0 ' + offsets.length + '\\n0000000000 65535 f \\n');
+    for (let i = 1; i < offsets.length; i++) write(String(offsets[i]).padStart(10, '0') + ' 00000 n \\n');
+    write('trailer\\n<< /Size ' + offsets.length + ' /Root 1 0 R >>\\nstartxref\\n' + xref + '\\n%%EOF\\n');
+  } finally {
+    fs.closeSync(fd);
+  }
   return largePdf;
 }
 
