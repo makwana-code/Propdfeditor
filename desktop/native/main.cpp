@@ -19,6 +19,18 @@ struct FPDF_FILEWRITE {
   int version;
   int (__cdecl *WriteBlock)(FPDF_FILEWRITE*, const void*, unsigned long);
 };
+struct FPDF_FILEACCESS {
+  unsigned long m_FileLen;
+  int (__cdecl *m_GetBlock)(void*, unsigned long, unsigned char*, unsigned long);
+  void* m_Param;
+};
+struct ImageFileContext { FILE* file; };
+static int __cdecl readImageBlock(void* param, unsigned long position, unsigned char* buffer, unsigned long size) {
+  auto* context = reinterpret_cast<ImageFileContext*>(param);
+  if (!context || !context->file || std::fseek(context->file, static_cast<long>(position), SEEK_SET) != 0) return 0;
+  return std::fread(buffer, 1, size, context->file) == size ? 1 : 0;
+}
+
 struct FileWriterContext {
   FPDF_FILEWRITE interface;
   FILE* file;
@@ -60,6 +72,9 @@ struct PdfiumApi {
   int (__cdecl *TextCountChars)(FPDF_TEXTPAGE) = nullptr;
   unsigned int (__cdecl *TextGetUnicode)(FPDF_TEXTPAGE, int) = nullptr;
   FPDF_PAGEOBJECT (__cdecl *PageObjNewTextObj)(FPDF_DOCUMENT, const char*, float) = nullptr;
+  FPDF_PAGEOBJECT (__cdecl *PageObjNewImageObj)(FPDF_DOCUMENT) = nullptr;
+  int (__cdecl *ImageLoadJpegInline)(FPDF_PAGE*, int, FPDF_PAGEOBJECT, FPDF_FILEACCESS*) = nullptr;
+  int (__cdecl *ImageSetMatrix)(FPDF_PAGEOBJECT, double, double, double, double, double, double) = nullptr;
   int (__cdecl *TextSetText)(FPDF_PAGEOBJECT, const unsigned short*) = nullptr;
   int (__cdecl *PageObjSetFillColor)(FPDF_PAGEOBJECT, unsigned int, unsigned int, unsigned int, unsigned int) = nullptr;
   FPDF_PAGEOBJECT (__cdecl *PathNew)(float, float) = nullptr;
@@ -107,7 +122,7 @@ struct PdfiumApi {
       bind(TextClosePage, "FPDFText_ClosePage") &&
       bind(TextCountChars, "FPDFText_CountChars") &&
       bind(TextGetUnicode, "FPDFText_GetUnicode") &&
-      bind(PageObjNewTextObj, "FPDFPageObj_NewTextObj") &&
+      bind(PageObjNewTextObj, "FPDFPageObj_NewTextObj") &&\n      bind(PageObjNewImageObj, "FPDFPageObj_NewImageObj") &&\n      bind(ImageLoadJpegInline, "FPDFImageObj_LoadJpegFileInline") &&\n      bind(ImageSetMatrix, "FPDFImageObj_SetMatrix") &&
       bind(TextSetText, "FPDFText_SetText") &&
       bind(PageObjSetFillColor, "FPDFPageObj_SetFillColor") &&
       bind(PathNew, "FPDFPageObj_CreateNewPath") &&
@@ -383,6 +398,62 @@ int wmain(int argc, wchar_t** argv) {
       std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
     }
     std::cout << "{\"saved\":true,\"page\":" << pageIndex << ",\"visualOnly\":true}" << std::endl;
+    return 0;
+  }
+
+  if (command == L"insert-jpeg" && argc >= 10) {
+    wchar_t* ends[6] = {};
+    const long pageIndex = wcstol(argv[4], &ends[0], 10);
+    const double x = wcstod(argv[6], &ends[1]);
+    const double y = wcstod(argv[7], &ends[2]);
+    const double width = wcstod(argv[8], &ends[3]);
+    const double height = wcstod(argv[9], &ends[4]);
+    for (int i = 0; i < 5; ++i) if (!ends[i] || *ends[i] != L'\\0') {
+      fail("INVALID_IMAGE_ARGUMENT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 35;
+    }
+    if (pageIndex < 0 || pageIndex >= pdf.GetPageCount(document) ||
+        !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height) ||
+        std::abs(x) > 100000 || std::abs(y) > 100000 || width <= 0 || height <= 0 ||
+        width > 100000 || height > 100000) {
+      fail("INVALID_IMAGE_ARGUMENT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 35;
+    }
+    const std::string imagePath = toUtf8(argv[5]);
+    FILE* imageFile = nullptr;
+    fopen_s(&imageFile, imagePath.c_str(), "rb");
+    if (!imageFile) { fail("IMAGE_OPEN_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 36; }
+    if (std::fseek(imageFile, 0, SEEK_END) != 0) {
+      std::fclose(imageFile); fail("IMAGE_READ_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 36;
+    }
+    const long imageLength = std::ftell(imageFile);
+    if (imageLength <= 0 || static_cast<unsigned long long>(imageLength) > 0xFFFFFFFFULL) {
+      std::fclose(imageFile); fail("IMAGE_SIZE_UNSUPPORTED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 36;
+    }
+    ImageFileContext imageContext{imageFile};
+    FPDF_FILEACCESS access{static_cast<unsigned long>(imageLength), readImageBlock, &imageContext};
+    FPDF_PAGE page = pdf.LoadPage(document, static_cast<int>(pageIndex));
+    FPDF_PAGEOBJECT image = page ? pdf.PageObjNewImageObj(document) : nullptr;
+    const int loaded = image && pdf.ImageLoadJpegInline(nullptr, 0, image, &access);
+    const int positioned = loaded && pdf.ImageSetMatrix(image, width, 0, 0, height, x, y);
+    if (positioned) pdf.PageInsertObject(page, image);
+    const int generated = positioned && pdf.PageGenerateContent(page);
+    std::fclose(imageFile);
+    if (!generated) {
+      if (image) pdf.PageObjDestroy(image);
+      if (page) pdf.ClosePage(page);
+      fail("JPEG_INSERT_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 37;
+    }
+    FILE* output = nullptr;
+    fopen_s(&output, filePath.c_str(), "wb");
+    if (!output) { pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); fail("OUTPUT_CREATE_FAILED"); return 8; }
+    FileWriterContext writer{{1, writePdfBlock}, output, false};
+    const int saved = pdf.SaveAsCopy(document, &writer.interface, 0);
+    const int flushed = std::fflush(output);
+    const int closed = std::fclose(output);
+    pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary();
+    if (!saved || writer.failed || flushed != 0 || closed != 0) {
+      std::remove(filePath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+    }
+    std::cout << "{\\"saved\\":true,\\"page\\":" << pageIndex << ",\\"imageEmbedded\\":true}" << std::endl;
     return 0;
   }
 
