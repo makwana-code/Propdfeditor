@@ -316,6 +316,43 @@ ipcMain.handle('desktop:whiteout-rect', async (event, documentId, pageIndex, x, 
   }
 });
 
+ipcMain.handle('desktop:secure-redact-rect', async (event, documentId, pageIndex, x, y, width, height) => {
+  const document = getDocument(event, documentId);
+  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
+  const values = [x, y, width, height];
+  if (values.some(value => typeof value !== 'number' || !Number.isFinite(value)) || x < 0 || y < 0 || width <= 0 || height <= 0 || width > 100000 || height > 100000) throw new Error('Invalid secure-redaction rectangle.');
+  const selection = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export PDF with Rasterized Secure Redaction',
+    defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + ' - Redacted.pdf'),
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
+  });
+  if (selection.canceled || !selection.filePath) return null;
+  const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
+  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) throw new Error('Choose a different destination so the source PDF remains unchanged.');
+  const temporaryPath = path.join(path.dirname(destination), '.propdf-redact-' + randomUUID() + '.tmp.pdf');
+  try {
+    const before = await document.handle.stat();
+    if (before.size !== document.sizeBytes || before.mtimeMs !== document.modifiedMs) throw new Error('The source PDF changed after it was opened. Reopen it before redacting.');
+    const info = JSON.parse(await runNativeEngine(['info', document.path]));
+    if (pageIndex >= info.pageCount) throw new Error('Page number is outside this PDF.');
+    await runNativeEngine(['redact-raster', document.path, temporaryPath, String(pageIndex), String(x), String(y), String(width), String(height)]);
+    const exported = JSON.parse(await runNativeEngine(['info', temporaryPath]));
+    if (exported.pageCount !== info.pageCount) throw new Error('Redaction export changed the page count.');
+    const remainingText = await runNativeEngine(['text', temporaryPath, String(pageIndex)]);
+    if (remainingText.trim().length !== 0) throw new Error('Redaction validation failed: searchable source text remains on the redacted page.');
+    const after = await document.handle.stat();
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error('The source PDF changed during redaction.');
+    const stat = await fs.stat(temporaryPath);
+    if (!stat.isFile() || stat.size < 1) throw new Error('Redaction export is empty.');
+    await fs.rename(temporaryPath, destination);
+    await adoptExportedPdf(document, destination);
+    return { name: path.basename(destination), sizeBytes: stat.size, pageCount: exported.pageCount, redactedPageIndex: pageIndex, dpi: 144, pageRasterized: true };
+  } catch (error) {
+    await fs.unlink(temporaryPath).catch(() => {});
+    throw new Error('Could not securely redact PDF page: ' + String(error.message || error).slice(0, 400));
+  }
+});
+
 ipcMain.handle('desktop:insert-image', async (event, documentId, pageIndex, x, y, width, height) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
