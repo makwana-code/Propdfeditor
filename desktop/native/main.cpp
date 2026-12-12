@@ -64,6 +64,7 @@ struct PdfiumApi {
   int (__cdecl *PageObjSetFillColor)(FPDF_PAGEOBJECT, unsigned int, unsigned int, unsigned int, unsigned int) = nullptr;
   FPDF_PAGEOBJECT (__cdecl *PathNew)(float, float) = nullptr;
   int (__cdecl *PathLineTo)(FPDF_PAGEOBJECT, float, float) = nullptr;
+  int (__cdecl *PathClose)(FPDF_PAGEOBJECT) = nullptr;
   int (__cdecl *PageObjSetStrokeColor)(FPDF_PAGEOBJECT, unsigned int, unsigned int, unsigned int, unsigned int) = nullptr;
   int (__cdecl *PageObjSetStrokeWidth)(FPDF_PAGEOBJECT, float) = nullptr;
   int (__cdecl *PathSetDrawMode)(FPDF_PAGEOBJECT, int, int) = nullptr;
@@ -111,6 +112,7 @@ struct PdfiumApi {
       bind(PageObjSetFillColor, "FPDFPageObj_SetFillColor") &&
       bind(PathNew, "FPDFPageObj_CreateNewPath") &&
       bind(PathLineTo, "FPDFPath_LineTo") &&
+      bind(PathClose, "FPDFPath_Close") &&
       bind(PageObjSetStrokeColor, "FPDFPageObj_SetStrokeColor") &&
       bind(PageObjSetStrokeWidth, "FPDFPageObj_SetStrokeWidth") &&
       bind(PathSetDrawMode, "FPDFPath_SetDrawMode") &&
@@ -334,6 +336,53 @@ int wmain(int argc, wchar_t** argv) {
       std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
     }
     std::cout << "{\"saved\":true,\"page\":" << pageIndex << "}" << std::endl;
+    return 0;
+  }
+
+  if (command == L"whiteout-rect" && argc >= 9) {
+    wchar_t* ends[5] = {};
+    const long pageIndex = wcstol(argv[4], &ends[0], 10);
+    const double x = wcstod(argv[5], &ends[1]);
+    const double y = wcstod(argv[6], &ends[2]);
+    const double width = wcstod(argv[7], &ends[3]);
+    const double height = wcstod(argv[8], &ends[4]);
+    for (int i = 0; i < 5; ++i) if (!ends[i] || *ends[i] != L'\0') {
+      fail("INVALID_WHITEOUT_ARGUMENT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 33;
+    }
+    if (pageIndex < 0 || pageIndex >= pdf.GetPageCount(document) ||
+        !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height) ||
+        std::abs(x) > 100000 || std::abs(y) > 100000 || width <= 0 || height <= 0 ||
+        width > 100000 || height > 100000) {
+      fail("INVALID_WHITEOUT_ARGUMENT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 33;
+    }
+    FPDF_PAGE page = pdf.LoadPage(document, (int)pageIndex);
+    if (!page) { fail("PAGE_LOAD_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 5; }
+    FPDF_PAGEOBJECT rectangle = pdf.PathNew((float)x, (float)y);
+    if (!rectangle || !pdf.PathLineTo(rectangle, (float)(x + width), (float)y) ||
+        !pdf.PathLineTo(rectangle, (float)(x + width), (float)(y + height)) ||
+        !pdf.PathLineTo(rectangle, (float)x, (float)(y + height)) ||
+        !pdf.PathClose(rectangle) || !pdf.PageObjSetFillColor(rectangle, 255, 255, 255, 255) ||
+        !pdf.PathSetDrawMode(rectangle, 1, 0)) {
+      if (rectangle) pdf.PageObjDestroy(rectangle);
+      fail("WHITEOUT_CREATE_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 34;
+    }
+    pdf.PageInsertObject(page, rectangle);
+    if (!pdf.PageGenerateContent(page)) {
+      fail("PAGE_CONTENT_GENERATION_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 17;
+    }
+    const std::string outputPath = toUtf8(argv[3]);
+    FILE* output = nullptr;
+    fopen_s(&output, outputPath.c_str(), "wb");
+    if (!output) { fail("OUTPUT_CREATE_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 8; }
+    FileWriterContext writer{{1, writePdfBlock}, output, false};
+    const int saved = pdf.SaveAsCopy(document, &writer.interface, 0);
+    const int flushed = std::fflush(output);
+    const int closed = std::fclose(output);
+    pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary();
+    if (!saved || writer.failed || flushed != 0 || closed != 0) {
+      std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+    }
+    std::cout << "{\"saved\":true,\"page\":" << pageIndex << ",\"visualOnly\":true}" << std::endl;
     return 0;
   }
 
