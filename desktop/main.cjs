@@ -288,7 +288,7 @@ ipcMain.handle('desktop:secure-redact-rect', async (event, documentId, pageIndex
   });
   if (selection.canceled || !selection.filePath) return null;
   const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
-  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) throw new Error('Choose a different destination so the source PDF remains unchanged.');
+  assertSafeExportDestination(document, destination);
   const temporaryPath = path.join(path.dirname(destination), '.propdf-redact-' + randomUUID() + '.tmp.pdf');
   try {
     const before = await document.handle.stat();
