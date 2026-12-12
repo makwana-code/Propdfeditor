@@ -35,13 +35,15 @@ async function switchDocumentVersion(document, targetPath) {
   try {
     const stat = await nextHandle.stat();
     if (!stat.isFile() || stat.size < 1) throw new Error('The selected session version is not a valid PDF file.');
+    const info = JSON.parse(await runNativeEngine(['info', targetPath]));
+    if (!Number.isSafeInteger(info.pageCount) || info.pageCount < 1) throw new Error('The selected session version has invalid PDF page metadata.');
     const previousHandle = document.handle;
     document.handle = nextHandle;
     document.path = targetPath;
     document.sizeBytes = stat.size;
     document.modifiedMs = stat.mtimeMs;
     await previousHandle.close();
-    return { name: path.basename(targetPath), sizeBytes: stat.size };
+    return { name: path.basename(targetPath), sizeBytes: stat.size, pageCount: info.pageCount };
   } catch (error) {
     await nextHandle.close().catch(() => {});
     throw error;
