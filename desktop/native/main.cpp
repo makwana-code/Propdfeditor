@@ -461,6 +461,71 @@ int wmain(int argc, wchar_t** argv) {
     return 0;
   }
 
+  if ((command == L"draw-rect" || command == L"draw-ellipse") && argc >= 13) {
+    wchar_t* ends[8] = {};
+    const long pageIndex = wcstol(argv[4], &ends[0], 10);
+    const double x = wcstod(argv[5], &ends[1]);
+    const double y = wcstod(argv[6], &ends[2]);
+    const double width = wcstod(argv[7], &ends[3]);
+    const double height = wcstod(argv[8], &ends[4]);
+    const double strokeWidth = wcstod(argv[9], &ends[5]);
+    const long red = wcstol(argv[10], &ends[6], 10);
+    const long green = wcstol(argv[11], &ends[7], 10);
+    wchar_t* blueEnd = nullptr;
+    const long blue = wcstol(argv[12], &blueEnd, 10);
+    for (int i = 0; i < 8; ++i) if (!ends[i] || *ends[i] != L'\\0') {
+      fail("INVALID_DRAW_SHAPE_ARGUMENT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 38;
+    }
+    if (!blueEnd || *blueEnd != L'\\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document) ||
+        !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height) ||
+        !std::isfinite(strokeWidth) || width <= 0 || height <= 0 || width > 100000 || height > 100000 ||
+        std::abs(x) > 100000 || std::abs(y) > 100000 || strokeWidth < 0.1 || strokeWidth > 100 ||
+        red < 0 || red > 255 || green < 0 || green > 255 || blue < 0 || blue > 255) {
+      fail("INVALID_DRAW_SHAPE_ARGUMENT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 38;
+    }
+    FPDF_PAGE page = pdf.LoadPage(document, (int)pageIndex);
+    if (!page) { fail("PAGE_LOAD_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 5; }
+    FPDF_PAGEOBJECT shape = pdf.PathNew((float)x, (float)y);
+    bool pathOk = shape != nullptr;
+    if (pathOk && command == L"draw-rect") {
+      pathOk = pdf.PathLineTo(shape, (float)(x + width), (float)y) &&
+        pdf.PathLineTo(shape, (float)(x + width), (float)(y + height)) &&
+        pdf.PathLineTo(shape, (float)x, (float)(y + height)) && pdf.PathClose(shape);
+    } else if (pathOk) {
+      const double pi = 3.14159265358979323846;
+      const double cx = x + width / 2.0, cy = y + height / 2.0;
+      for (int point = 1; point <= 48 && pathOk; ++point) {
+        const double angle = (2.0 * pi * point) / 48.0;
+        pathOk = pdf.PathLineTo(shape, (float)(cx + (width / 2.0) * std::cos(angle)),
+          (float)(cy + (height / 2.0) * std::sin(angle)));
+      }
+      if (pathOk) pathOk = pdf.PathClose(shape);
+    }
+    if (!pathOk || !pdf.PageObjSetStrokeColor(shape, (unsigned int)red, (unsigned int)green, (unsigned int)blue, 255) ||
+        !pdf.PageObjSetStrokeWidth(shape, (float)strokeWidth) || !pdf.PathSetDrawMode(shape, 0, 1)) {
+      if (shape) pdf.PageObjDestroy(shape);
+      fail("DRAW_SHAPE_CREATE_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 39;
+    }
+    pdf.PageInsertObject(page, shape);
+    if (!pdf.PageGenerateContent(page)) {
+      fail("PAGE_CONTENT_GENERATION_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 17;
+    }
+    const std::string outputPath = toUtf8(argv[3]);
+    FILE* output = nullptr;
+    fopen_s(&output, outputPath.c_str(), "wb");
+    if (!output) { pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); fail("OUTPUT_CREATE_FAILED"); return 8; }
+    FileWriterContext writer{{1, writePdfBlock}, output, false};
+    const int saved = pdf.SaveAsCopy(document, &writer.interface, 0);
+    const int flushed = std::fflush(output);
+    const int closed = std::fclose(output);
+    pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary();
+    if (!saved || writer.failed || flushed != 0 || closed != 0) {
+      std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+    }
+    std::cout << "{\\"saved\\":true,\\"page\\":" << pageIndex << ",\\"shape\\":\\"" << (command == L"draw-rect" ? "rectangle" : "ellipse") << "\\"}" << std::endl;
+    return 0;
+  }
+
   if (command == L"draw-line" && argc >= 13) {
     wchar_t* ends[8] = {};
     const long pageIndex = wcstol(argv[4], &ends[0], 10);
