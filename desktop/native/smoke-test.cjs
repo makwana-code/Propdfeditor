@@ -235,6 +235,8 @@ try {
   const largePdf = make150kPagePdf();
   const largeInfo = JSON.parse(execFileSync(exe, ['info', largePdf], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trim());
   if (largeInfo.pageCount !== 150000) throw new Error('Native PDFium did not report all 150,000 pages.');
+  if (!largeInfo.memoryMeasured || largeInfo.peakWorkingSetBytes <= 0 || largeInfo.privateBytes <= 0) throw new Error('Native PDFium memory metrics were not reported for the 150,000-page fixture.');
+  console.log('150,000-page fixture memory · peak working set ' + (largeInfo.peakWorkingSetBytes / (1024 * 1024)).toFixed(1) + ' MB · private bytes ' + (largeInfo.privateBytes / (1024 * 1024)).toFixed(1) + ' MB · fixture size ' + (fs.statSync(largePdf).size / (1024 * 1024)).toFixed(1) + ' MB.');
   const lastPageText = execFileSync(exe, ['text', largePdf, '149999'], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trim();
   if (lastPageText.length !== 0) throw new Error('Expected the final blank fixture page to have no text.');
   const lastPagePpm = path.join(dir, 'last-page.ppm');
