@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
     ipcRenderer.invoke('desktop:add-text', documentId, pageIndex, x, y, fontSize, text),
   drawLine: (documentId, pageIndex, x1, y1, x2, y2, width, red, green, blue) =>
     ipcRenderer.invoke('desktop:draw-line', documentId, pageIndex, x1, y1, x2, y2, width, red, green, blue),
+  whiteoutRect: (documentId, pageIndex, x, y, width, height) =>
+    ipcRenderer.invoke('desktop:whiteout-rect', documentId, pageIndex, x, y, width, height),
   rotatePage: (documentId, pageIndex, quarterTurns) =>
     ipcRenderer.invoke('desktop:rotate-page', documentId, pageIndex, quarterTurns),
   mergePdfs: () => ipcRenderer.invoke('desktop:merge-pdfs'),
