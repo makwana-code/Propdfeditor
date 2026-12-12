@@ -367,18 +367,18 @@ int wmain(int argc, wchar_t** argv) {
     if (argc != 9) { fail("INVALID_REDACTION_ARGUMENTS"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 41; }
     wchar_t* end = nullptr;
     const long pageIndex = wcstol(argv[4], &end, 10);
-    if (!end || *end != L'\\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document)) {
+    if (!end || *end != L'\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document)) {
       fail("PAGE_OUT_OF_RANGE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 4;
     }
     wchar_t* numberEnd = nullptr;
     const double x = wcstod(argv[5], &numberEnd);
-    if (!numberEnd || *numberEnd != L'\\0' || !std::isfinite(x)) { fail("INVALID_REDACTION_X"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
+    if (!numberEnd || *numberEnd != L'\0' || !std::isfinite(x)) { fail("INVALID_REDACTION_X"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
     const double y = wcstod(argv[6], &numberEnd);
-    if (!numberEnd || *numberEnd != L'\\0' || !std::isfinite(y)) { fail("INVALID_REDACTION_Y"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
+    if (!numberEnd || *numberEnd != L'\0' || !std::isfinite(y)) { fail("INVALID_REDACTION_Y"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
     const double width = wcstod(argv[7], &numberEnd);
-    if (!numberEnd || *numberEnd != L'\\0' || !std::isfinite(width) || width <= 0) { fail("INVALID_REDACTION_WIDTH"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
+    if (!numberEnd || *numberEnd != L'\0' || !std::isfinite(width) || width <= 0) { fail("INVALID_REDACTION_WIDTH"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
     const double height = wcstod(argv[8], &numberEnd);
-    if (!numberEnd || *numberEnd != L'\\0' || !std::isfinite(height) || height <= 0) { fail("INVALID_REDACTION_HEIGHT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
+    if (!numberEnd || *numberEnd != L'\0' || !std::isfinite(height) || height <= 0) { fail("INVALID_REDACTION_HEIGHT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
 
     const int originalCount = pdf.GetPageCount(document);
     FPDF_DOCUMENT output = pdf.CreateNewDocument();
@@ -460,8 +460,8 @@ int wmain(int argc, wchar_t** argv) {
     pdf.CloseDocument(document);
     pdf.DestroyLibrary();
     if (!saved) { std::remove(outputPath.c_str()); return 18; }
-    std::cout << "{\\"saved\\":true,\\"redaction\\":\\"rasterized-page\\",\\"pageIndex\\":" << pageIndex
-      << ",\\"pageCount\\":" << originalCount << ",\\"dpi\\":144}" << std::endl;
+    std::cout << "{\"saved\":true,\"redaction\":\"rasterized-page\",\"pageIndex\":" << pageIndex
+      << ",\"pageCount\":" << originalCount << ",\"dpi\":144}" << std::endl;
     return 0;
   }
 
