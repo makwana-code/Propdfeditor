@@ -33,25 +33,27 @@ function makePdf() {
 
 
 function makeTwoPagePdf(filePath) {
-  const stream = 'BT /F1 18 Tf 30 100 Td (Two page delete fixture) Tj ET\\n';
+  const streamOne = 'BT /F1 18 Tf 30 100 Td (PAGE ONE) Tj ET\n';
+  const streamTwo = 'BT /F1 18 Tf 30 100 Td (PAGE TWO) Tj ET\n';
   const objects = [
-    '1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n',
-    '2 0 obj\\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\\nendobj\\n',
-    '3 0 obj\\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\\nendobj\\n',
-    '4 0 obj\\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\\nendobj\\n',
-    '5 0 obj\\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\\nendobj\\n',
-    '6 0 obj\\n<< /Length ' + Buffer.byteLength(stream, 'ascii') + ' >>\\nstream\\n' + stream + 'endstream\\nendobj\\n'
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n',
+    '4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>\nendobj\n',
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    '6 0 obj\n<< /Length ' + Buffer.byteLength(streamOne, 'ascii') + ' >>\nstream\n' + streamOne + 'endstream\nendobj\n',
+    '7 0 obj\n<< /Length ' + Buffer.byteLength(streamTwo, 'ascii') + ' >>\nstream\n' + streamTwo + 'endstream\nendobj\n'
   ];
-  let body = '%PDF-1.4\\n';
+  let body = '%PDF-1.4\n';
   const offsets = [0];
   for (const object of objects) {
     offsets.push(Buffer.byteLength(body, 'ascii'));
     body += object;
   }
   const xref = Buffer.byteLength(body, 'ascii');
-  body += 'xref\\n0 7\\n0000000000 65535 f \\n';
-  for (let i = 1; i <= 6; i++) body += String(offsets[i]).padStart(10, '0') + ' 00000 n \\n';
-  body += 'trailer\\n<< /Size 7 /Root 1 0 R >>\\nstartxref\\n' + xref + '\\n%%EOF\\n';
+  body += 'xref\n0 8\n0000000000 65535 f \n';
+  for (let i = 1; i <= 7; i++) body += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+  body += 'trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
   fs.writeFileSync(filePath, body, 'ascii');
 }
 
@@ -112,6 +114,11 @@ try {
   execFileSync(exe, ['reorder-pages', twoPagePdf, reorderedPdf, '2,1'], { encoding: 'utf8' });
   const reorderedInfo = JSON.parse(execFileSync(exe, ['info', reorderedPdf], { encoding: 'utf8' }).trim());
   if (reorderedInfo.pageCount !== 2) throw new Error('Reordered PDF page count changed.');
+  const reorderedFirstText = execFileSync(exe, ['text', reorderedPdf, '0'], { encoding: 'utf8' }).trim();
+  const reorderedSecondText = execFileSync(exe, ['text', reorderedPdf, '1'], { encoding: 'utf8' }).trim();
+  if (!reorderedFirstText.includes('PAGE TWO') || !reorderedSecondText.includes('PAGE ONE')) {
+    throw new Error('Reordered PDF content order was not preserved.');
+  }
   let invalidOrderRejected = false;
   try { execFileSync(exe, ['reorder-pages', twoPagePdf, path.join(dir, 'invalid-order.pdf'), '1,1'], { encoding: 'utf8' }); }
   catch (error) { invalidOrderRejected = String(error.stderr || '').includes('INVALID_PAGE_ORDER'); }
