@@ -676,13 +676,13 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       setBusy(false);
     }
   }
-  async function rotateCurrentPage() {
+  async function rotateCurrentPage(quarterTurns: 1 | 2 | 3) {
     if (!opened) return;
     setBusy(true); setError('');
     try {
       const saved = await api.rotatePage(opened.documentId, page, 1);
       if (!saved) return;
-      setStatus(`Exported PDF with page ${page + 1} rotated 90° clockwise · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${saved.pageCount.toLocaleString()} pages. Original remains unchanged.`);
+      setStatus(`Exported PDF with page ${page + 1} rotated ${quarterTurns * 90}° clockwise · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${saved.pageCount.toLocaleString()} pages. Original remains unchanged.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -803,7 +803,9 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <input aria-label="Text Y position in points" title="Y position (PDF points)" value={insertY} onChange={e=>setInsertY(e.target.value)} disabled={!opened||busy} style={{width:48,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <input aria-label="Inserted text font size" title="Font size (points)" value={insertFontSize} onChange={e=>setInsertFontSize(e.target.value)} disabled={!opened||busy} style={{width:42,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void addTextToPdf()} disabled={!opened||busy||!insertText.trim()}>Add Text & Export</button>
-      <button style={buttonStyle} onClick={()=>void rotateCurrentPage()} disabled={!opened||busy}>Rotate Page 90° & Export</button>
+      <button style={buttonStyle} onClick={()=>void rotateCurrentPage(1)} disabled={!opened||busy}>Rotate 90° & Export</button>
+      <button style={buttonStyle} onClick={()=>void rotateCurrentPage(2)} disabled={!opened||busy}>Rotate 180° & Export</button>
+      <button style={buttonStyle} onClick={()=>void rotateCurrentPage(3)} disabled={!opened||busy}>Rotate 270° & Export</button>
       <button style={buttonStyle} onClick={()=>void extractCurrentPageText()} disabled={!opened||busy||textBusy}>Extract Page Text</button>
       <input aria-label="Find text on current page" placeholder="Find on page…" value={findQuery} onChange={e=>setFindQuery(e.target.value)} disabled={!opened||busy} style={{width:145,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void findOnCurrentPage()} disabled={!opened||busy||textBusy||!findQuery.trim()}>Find</button>
