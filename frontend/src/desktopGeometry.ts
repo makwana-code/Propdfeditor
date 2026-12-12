@@ -52,3 +52,10 @@ export function pdfRectToScreenRect(rect: Rect, page: Size, viewport: Size): Rec
     height: rect.height / page.height * viewport.height
   };
 }
+
+export function pageNumberToIndex(value: string | number, pageCount: number): number | null {
+  if (!Number.isSafeInteger(pageCount) || pageCount < 1) return null;
+  const pageNumber = typeof value === 'number' ? value : Number(value);
+  if (!Number.isSafeInteger(pageNumber) || pageNumber < 1 || pageNumber > pageCount) return null;
+  return pageNumber - 1;
+}
