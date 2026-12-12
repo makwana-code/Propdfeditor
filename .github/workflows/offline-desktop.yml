@@ -30,6 +30,8 @@ jobs:
       - name: Type-check frontend editor
         working-directory: frontend
         run: npm run typecheck
+      - name: Test desktop PDF coordinate conversions
+        run: node --experimental-strip-types --test frontend/src/desktopGeometry.test.ts
       - name: Validate desktop JavaScript syntax
         run: node --check desktop/main.cjs && node --check desktop/preload.cjs && node --check desktop/native/smoke-test.cjs
       - name: Download pinned PDFium Windows x64 package
