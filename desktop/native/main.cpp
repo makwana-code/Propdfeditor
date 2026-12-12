@@ -39,6 +39,8 @@ struct PdfiumApi {
   FPDF_DOCUMENT (__cdecl *LoadDocument)(const char*, const char*) = nullptr;
   int (__cdecl *GetPageCount)(FPDF_DOCUMENT) = nullptr;
   void (__cdecl *CloseDocument)(FPDF_DOCUMENT) = nullptr;
+  FPDF_DOCUMENT (__cdecl *CreateNewDocument)() = nullptr;
+  int (__cdecl *ImportPages)(FPDF_DOCUMENT, FPDF_DOCUMENT, const char*, int) = nullptr;
   FPDF_PAGE (__cdecl *LoadPage)(FPDF_DOCUMENT, int) = nullptr;
   void (__cdecl *ClosePage)(FPDF_PAGE) = nullptr;
   int (__cdecl *PageGetRotation)(FPDF_PAGE) = nullptr;
@@ -79,6 +81,8 @@ struct PdfiumApi {
       bind(LoadDocument, "FPDF_LoadDocument") &&
       bind(GetPageCount, "FPDF_GetPageCount") &&
       bind(CloseDocument, "FPDF_CloseDocument") &&
+      bind(CreateNewDocument, "FPDF_CreateNewDocument") &&
+      bind(ImportPages, "FPDF_ImportPages") &&
       bind(LoadPage, "FPDF_LoadPage") &&
       bind(ClosePage, "FPDF_ClosePage") &&
       bind(PageGetRotation, "FPDFPage_GetRotation") &&
@@ -119,7 +123,7 @@ static std::string toUtf8(const std::wstring& value) {
 static void fail(const char* message) { std::cerr << message << std::endl; }
 
 int wmain(int argc, wchar_t** argv) {
-  if (argc < 3) { fail("Usage: propdf-native.exe info <file.pdf> | text <file.pdf> <zero-based-page> | render <file.pdf> <zero-based-page> <output.ppm> | rotate <input.pdf> <output.pdf> <zero-based-page> <quarter-turns-0-to-3> | rotation <file.pdf> <zero-based-page> | delete-page <input.pdf> <output.pdf> <zero-based-page> | add-text <input.pdf> <output.pdf> <zero-based-page> <x> <y> <font-size> <text>"); return 2; }
+  if (argc < 3) { fail("Usage: propdf-native.exe info <file.pdf> | text <file.pdf> <zero-based-page> | render <file.pdf> <zero-based-page> <output.ppm> | rotate <input.pdf> <output.pdf> <zero-based-page> <quarter-turns-0-to-3> | rotation <file.pdf> <zero-based-page> | reorder-pages <input.pdf> <output.pdf> <comma-separated-1-based-order> | delete-page <input.pdf> <output.pdf> <zero-based-page> | add-text <input.pdf> <output.pdf> <zero-based-page> <x> <y> <font-size> <text>"); return 2; }
   const std::wstring command = argv[1];
   const std::string filePath = toUtf8(argv[2]);
 
@@ -128,6 +132,55 @@ int wmain(int argc, wchar_t** argv) {
   pdf.InitLibrary();
   FPDF_DOCUMENT document = pdf.LoadDocument(filePath.c_str(), nullptr);
   if (!document) { fail("PDF_OPEN_FAILED"); pdf.DestroyLibrary(); return 3; }
+
+  if (command == L"reorder-pages" && argc >= 5) {
+    const int sourceCount = pdf.GetPageCount(document);
+    const std::string orderText = toUtf8(argv[4]);
+    std::vector<int> order;
+    std::vector<bool> seen((size_t)sourceCount, false);
+    size_t cursor = 0;
+    while (cursor < orderText.size()) {
+      const size_t comma = orderText.find(',', cursor);
+      const std::string token = orderText.substr(cursor, comma == std::string::npos ? std::string::npos : comma - cursor);
+      if (token.empty()) { fail("INVALID_PAGE_ORDER"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 22; }
+      char* end = nullptr;
+      const long pageNumber = std::strtol(token.c_str(), &end, 10);
+      if (!end || *end != '\\0' || pageNumber < 1 || pageNumber > sourceCount || seen[(size_t)pageNumber - 1]) {
+        fail("INVALID_PAGE_ORDER"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 22;
+      }
+      seen[(size_t)pageNumber - 1] = true;
+      order.push_back((int)pageNumber);
+      if (comma == std::string::npos) break;
+      cursor = comma + 1;
+    }
+    if ((int)order.size() != sourceCount) {
+      fail("PAGE_ORDER_MUST_INCLUDE_EVERY_PAGE_ONCE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 23;
+    }
+    FPDF_DOCUMENT reordered = pdf.CreateNewDocument();
+    if (!reordered) { fail("CREATE_DOCUMENT_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 24; }
+    bool imported = true;
+    for (int index = 0; index < sourceCount; ++index) {
+      const std::string pageRange = std::to_string(order[(size_t)index]);
+      if (!pdf.ImportPages(reordered, document, pageRange.c_str(), index)) { imported = false; break; }
+    }
+    if (!imported || pdf.GetPageCount(reordered) != sourceCount) {
+      pdf.CloseDocument(reordered); pdf.CloseDocument(document); pdf.DestroyLibrary(); fail("PAGE_REORDER_FAILED"); return 25;
+    }
+    const std::string outputPath = toUtf8(argv[3]);
+    FILE* output = nullptr;
+    fopen_s(&output, outputPath.c_str(), "wb");
+    if (!output) { pdf.CloseDocument(reordered); pdf.CloseDocument(document); pdf.DestroyLibrary(); fail("OUTPUT_CREATE_FAILED"); return 8; }
+    FileWriterContext writer{{1, writePdfBlock}, output, false};
+    const int saved = pdf.SaveAsCopy(reordered, &writer.interface, 0);
+    const int flushed = std::fflush(output);
+    const int closed = std::fclose(output);
+    pdf.CloseDocument(reordered); pdf.CloseDocument(document); pdf.DestroyLibrary();
+    if (!saved || writer.failed || flushed != 0 || closed != 0) {
+      std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+    }
+    std::cout << "{\\"saved\\":true,\\"pageCount\\":" << sourceCount << "}" << std::endl;
+    return 0;
+  }
 
   if (command == L"delete-page" && argc >= 5) {
     wchar_t* pageEnd = nullptr;
