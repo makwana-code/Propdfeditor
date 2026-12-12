@@ -290,6 +290,51 @@ ipcMain.handle('desktop:draw-line', async (event, documentId, pageIndex, x1, y1,
   }
 });
 
+ipcMain.handle('desktop:draw-freehand', async (event, documentId, pageIndex, points, strokeWidth, red, green, blue) => {
+  const document = getDocument(event, documentId);
+  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
+  if (!Array.isArray(points) || points.length < 2 || points.length > 500) throw new Error('Freehand drawing requires 2–500 points.');
+  if (points.some(point => !point || typeof point.x !== 'number' || typeof point.y !== 'number' ||
+      !Number.isFinite(point.x) || !Number.isFinite(point.y) || Math.abs(point.x) > 100000 || Math.abs(point.y) > 100000)) {
+    throw new Error('Freehand points must contain finite X/Y coordinates.');
+  }
+  if (typeof strokeWidth !== 'number' || !Number.isFinite(strokeWidth) || strokeWidth < 0.1 || strokeWidth > 100) {
+    throw new Error('Stroke width must be between 0.1 and 100 points.');
+  }
+  for (const [name, value] of [['red', red], ['green', green], ['blue', blue]]) {
+    if (!Number.isInteger(value) || value < 0 || value > 255) throw new Error('Invalid ' + name + ' colour component.');
+  }
+  const selection = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export PDF with Freehand Drawing',
+    defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + ' - Freehand.pdf'),
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
+  });
+  if (selection.canceled || !selection.filePath) return null;
+  const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
+  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  const temporaryPath = path.join(path.dirname(destination), '.propdf-freehand-' + randomUUID() + '.tmp.pdf');
+  try {
+    const before = await document.handle.stat();
+    if (before.size !== document.sizeBytes || before.mtimeMs !== document.modifiedMs) throw new Error('The original PDF changed after it was opened. Reopen it before editing.');
+    const info = JSON.parse(await runNativeEngine(['info', document.path]));
+    if (pageIndex >= info.pageCount) throw new Error('Page number is outside this PDF.');
+    const args = ['draw-freehand', document.path, temporaryPath, String(pageIndex), String(strokeWidth), String(red), String(green), String(blue)];
+    for (const point of points) args.push(String(point.x), String(point.y));
+    await runNativeEngine(args);
+    const exported = JSON.parse(await runNativeEngine(['info', temporaryPath]));
+    if (exported.pageCount !== info.pageCount) throw new Error('Freehand export changed the page count.');
+    const after = await document.handle.stat();
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error('The source PDF changed during freehand drawing.');
+    const stat = await fs.stat(temporaryPath);
+    if (!stat.isFile() || stat.size < 1) throw new Error('Freehand export is empty.');
+    await fs.rename(temporaryPath, destination);
+    return { name: path.basename(destination), sizeBytes: stat.size, pageCount: exported.pageCount, points: points.length };
+  } catch (error) {
+    await fs.unlink(temporaryPath).catch(() => {});
+    throw new Error('Could not export freehand drawing: ' + String(error.message || error).slice(0, 400));
+  }
+});
+
 ipcMain.handle('desktop:draw-shape', async (event, documentId, pageIndex, shape, x, y, width, height, strokeWidth, red, green, blue) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
