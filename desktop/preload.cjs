@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
     ipcRenderer.invoke('desktop:add-text', documentId, pageIndex, x, y, fontSize, text),
   rotatePage: (documentId, pageIndex, quarterTurns) =>
     ipcRenderer.invoke('desktop:rotate-page', documentId, pageIndex, quarterTurns),
+  splitPages: (documentId, firstPage, lastPage) => ipcRenderer.invoke('desktop:split-pages', documentId, firstPage, lastPage),
   deletePage: (documentId, pageIndex) =>
     ipcRenderer.invoke('desktop:delete-page', documentId, pageIndex),
   reorderPages: (documentId, pageOrder) =>
