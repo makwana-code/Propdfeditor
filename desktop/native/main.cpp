@@ -526,7 +526,10 @@ int wmain(int argc, wchar_t** argv) {
     return 0;
   }
 
-  if (command == L"draw-freehand" && argc >= 13 && (argc % 2) == 1) {
+  if (command == L"draw-freehand") {
+    if (argc < 13 || (argc % 2) == 0) {
+      fail("INVALID_FREEHAND_ARGUMENT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 41;
+    }
     wchar_t* pageEnd = nullptr;
     wchar_t* widthEnd = nullptr;
     wchar_t* redEnd = nullptr;
