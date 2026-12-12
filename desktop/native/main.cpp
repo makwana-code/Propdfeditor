@@ -408,7 +408,7 @@ int wmain(int argc, wchar_t** argv) {
     const double y = wcstod(argv[7], &ends[2]);
     const double width = wcstod(argv[8], &ends[3]);
     const double height = wcstod(argv[9], &ends[4]);
-    for (int i = 0; i < 5; ++i) if (!ends[i] || *ends[i] != L'\\0') {
+    for (int i = 0; i < 5; ++i) if (!ends[i] || *ends[i] != L'\0') {
       fail("INVALID_IMAGE_ARGUMENT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 35;
     }
     if (pageIndex < 0 || pageIndex >= pdf.GetPageCount(document) ||
@@ -453,7 +453,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!saved || writer.failed || flushed != 0 || closed != 0) {
       std::remove(filePath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
     }
-    std::cout << "{\\"saved\\":true,\\"page\\":" << pageIndex << ",\\"imageEmbedded\\":true}" << std::endl;
+    std::cout << "{\"saved\":true,\"page\": << pageIndex << ",\\"imageEmbedded\\":true}" << std::endl;
     return 0;
   }
 
