@@ -57,6 +57,7 @@ struct PdfiumApi {
   FPDF_DOCUMENT (__cdecl *CreateNewDocument)() = nullptr;
   int (__cdecl *ImportPages)(FPDF_DOCUMENT, FPDF_DOCUMENT, const char*, int) = nullptr;
   FPDF_PAGE (__cdecl *LoadPage)(FPDF_DOCUMENT, int) = nullptr;
+  FPDF_PAGE (__cdecl *PageNew)(FPDF_DOCUMENT, int, double, double) = nullptr;
   void (__cdecl *ClosePage)(FPDF_PAGE) = nullptr;
   int (__cdecl *PageGetRotation)(FPDF_PAGE) = nullptr;
   void (__cdecl *PageSetRotation)(FPDF_PAGE, int) = nullptr;
@@ -76,6 +77,7 @@ struct PdfiumApi {
   FPDF_PAGEOBJECT (__cdecl *PageObjNewTextObj)(FPDF_DOCUMENT, const char*, float) = nullptr;
   FPDF_PAGEOBJECT (__cdecl *PageObjNewImageObj)(FPDF_DOCUMENT) = nullptr;
   int (__cdecl *ImageLoadJpegInline)(FPDF_PAGE*, int, FPDF_PAGEOBJECT, FPDF_FILEACCESS*) = nullptr;
+  int (__cdecl *ImageLoadBitmap)(FPDF_PAGE*, int, FPDF_PAGEOBJECT, FPDF_BITMAP) = nullptr;
   int (__cdecl *ImageSetMatrix)(FPDF_PAGEOBJECT, double, double, double, double, double, double) = nullptr;
   int (__cdecl *TextSetText)(FPDF_PAGEOBJECT, const unsigned short*) = nullptr;
   int (__cdecl *PageObjSetFillColor)(FPDF_PAGEOBJECT, unsigned int, unsigned int, unsigned int, unsigned int) = nullptr;
@@ -108,6 +110,7 @@ struct PdfiumApi {
       bind(CreateNewDocument, "FPDF_CreateNewDocument") &&
       bind(ImportPages, "FPDF_ImportPages") &&
       bind(LoadPage, "FPDF_LoadPage") &&
+      bind(PageNew, "FPDFPage_New") &&
       bind(ClosePage, "FPDF_ClosePage") &&
       bind(PageGetRotation, "FPDFPage_GetRotation") &&
       bind(PageSetRotation, "FPDFPage_SetRotation") &&
@@ -127,6 +130,7 @@ struct PdfiumApi {
       bind(PageObjNewTextObj, "FPDFPageObj_NewTextObj") &&
       bind(PageObjNewImageObj, "FPDFPageObj_NewImageObj") &&
       bind(ImageLoadJpegInline, "FPDFImageObj_LoadJpegFileInline") &&
+      bind(ImageLoadBitmap, "FPDFImageObj_LoadBitmap") &&
       bind(ImageSetMatrix, "FPDFImageObj_SetMatrix") &&
       bind(TextSetText, "FPDFText_SetText") &&
       bind(PageObjSetFillColor, "FPDFPageObj_SetFillColor") &&
@@ -356,6 +360,108 @@ int wmain(int argc, wchar_t** argv) {
       std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
     }
     std::cout << "{\"saved\":true,\"page\":" << pageIndex << "}" << std::endl;
+    return 0;
+  }
+
+  if (command == L"redact-raster") {
+    if (argc != 9) { fail("INVALID_REDACTION_ARGUMENTS"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 41; }
+    wchar_t* end = nullptr;
+    const long pageIndex = wcstol(argv[4], &end, 10);
+    if (!end || *end != L'\\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document)) {
+      fail("PAGE_OUT_OF_RANGE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 4;
+    }
+    wchar_t* numberEnd = nullptr;
+    const double x = wcstod(argv[5], &numberEnd);
+    if (!numberEnd || *numberEnd != L'\\0' || !std::isfinite(x)) { fail("INVALID_REDACTION_X"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
+    const double y = wcstod(argv[6], &numberEnd);
+    if (!numberEnd || *numberEnd != L'\\0' || !std::isfinite(y)) { fail("INVALID_REDACTION_Y"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
+    const double width = wcstod(argv[7], &numberEnd);
+    if (!numberEnd || *numberEnd != L'\\0' || !std::isfinite(width) || width <= 0) { fail("INVALID_REDACTION_WIDTH"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
+    const double height = wcstod(argv[8], &numberEnd);
+    if (!numberEnd || *numberEnd != L'\\0' || !std::isfinite(height) || height <= 0) { fail("INVALID_REDACTION_HEIGHT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
+
+    const int originalCount = pdf.GetPageCount(document);
+    FPDF_DOCUMENT output = pdf.CreateNewDocument();
+    if (!output) { fail("CREATE_DOCUMENT_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 24; }
+    bool success = true;
+    for (int index = 0; index < originalCount && success; ++index) {
+      if (index != pageIndex) {
+        const std::string pageRange = std::to_string(index + 1);
+        if (!pdf.ImportPages(output, document, pageRange.c_str(), index)) success = false;
+        continue;
+      }
+      FPDF_PAGE sourcePage = pdf.LoadPage(document, index);
+      if (!sourcePage) { fail("REDACTION_SOURCE_PAGE_LOAD_FAILED"); success = false; break; }
+      const double pageWidth = pdf.GetPageWidthF(sourcePage);
+      const double pageHeight = pdf.GetPageHeightF(sourcePage);
+      const int rotation = pdf.PageGetRotation(sourcePage);
+      if (rotation != 0) {
+        fail("ROTATED_PAGE_REDACTION_NOT_SUPPORTED: rotate this page to zero degrees before redacting.");
+        pdf.ClosePage(sourcePage); success = false; break;
+      }
+      if (!std::isfinite(pageWidth) || !std::isfinite(pageHeight) || pageWidth <= 0 || pageHeight <= 0 ||
+          x < 0 || y < 0 || x + width > pageWidth || y + height > pageHeight) {
+        fail("REDACTION_RECTANGLE_OUTSIDE_PAGE");
+        pdf.ClosePage(sourcePage); success = false; break;
+      }
+      const double scale = 2.0; // 144 dpi raster output.
+      const int pixelWidth = static_cast<int>(std::ceil(pageWidth * scale));
+      const int pixelHeight = static_cast<int>(std::ceil(pageHeight * scale));
+      if (pixelWidth < 1 || pixelHeight < 1 || pixelWidth > 10000 || pixelHeight > 10000 ||
+          static_cast<unsigned long long>(pixelWidth) * static_cast<unsigned long long>(pixelHeight) > 50000000ULL) {
+        fail("REDACTION_PAGE_EXCEEDS_RASTER_LIMIT");
+        pdf.ClosePage(sourcePage); success = false; break;
+      }
+      FPDF_BITMAP bitmap = pdf.BitmapCreate(pixelWidth, pixelHeight, 0);
+      if (!bitmap) {
+        fail("REDACTION_BITMAP_CREATE_FAILED");
+        pdf.ClosePage(sourcePage); success = false; break;
+      }
+      pdf.BitmapFillRect(bitmap, 0, 0, pixelWidth, pixelHeight, 0xFFFFFFFF);
+      pdf.RenderPageBitmap(bitmap, sourcePage, 0, 0, pixelWidth, pixelHeight, 0, 0);
+      const int left = static_cast<int>(std::floor(x * scale));
+      const int top = static_cast<int>(std::floor((pageHeight - y - height) * scale));
+      const int maskWidth = static_cast<int>(std::ceil(width * scale));
+      const int maskHeight = static_cast<int>(std::ceil(height * scale));
+      pdf.BitmapFillRect(bitmap, left, top, maskWidth, maskHeight, 0xFFFFFFFF);
+
+      FPDF_PAGE outputPage = pdf.PageNew(output, index, pageWidth, pageHeight);
+      FPDF_PAGEOBJECT imageObject = outputPage ? pdf.PageObjNewImageObj(output) : nullptr;
+      FPDF_PAGE outputPages[1] = { outputPage };
+      const bool imageLoaded = outputPage && imageObject && pdf.ImageLoadBitmap(outputPages, 1, imageObject, bitmap);
+      const bool imagePlaced = imageLoaded && pdf.ImageSetMatrix(imageObject, pageWidth, 0, 0, pageHeight, 0, 0);
+      if (imagePlaced) {
+        pdf.PageInsertObject(outputPage, imageObject);
+        if (!pdf.PageGenerateContent(outputPage)) success = false;
+      } else {
+        if (imageObject) pdf.PageObjDestroy(imageObject);
+        success = false;
+      }
+      if (!success) fail("REDACTION_IMAGE_EMBED_FAILED");
+      if (outputPage) pdf.ClosePage(outputPage);
+      pdf.BitmapDestroy(bitmap);
+      pdf.ClosePage(sourcePage);
+    }
+    if (success && pdf.GetPageCount(output) != originalCount) { fail("REDACTION_PAGE_COUNT_MISMATCH"); success = false; }
+    const std::string outputPath = toUtf8(argv[3]);
+    FILE* outputFile = nullptr;
+    if (success) fopen_s(&outputFile, outputPath.c_str(), "wb");
+    if (success && !outputFile) { fail("OUTPUT_CREATE_FAILED"); success = false; }
+    bool saved = false;
+    if (success) {
+      FileWriterContext writer{{1, writePdfBlock}, outputFile, false};
+      const int result = pdf.SaveAsCopy(output, &writer.interface, 0);
+      const int flushed = std::fflush(outputFile);
+      const int closed = std::fclose(outputFile);
+      saved = result && !writer.failed && flushed == 0 && closed == 0;
+      if (!saved) fail("PDF_SAVE_FAILED");
+    }
+    pdf.CloseDocument(output);
+    pdf.CloseDocument(document);
+    pdf.DestroyLibrary();
+    if (!saved) { std::remove(outputPath.c_str()); return 18; }
+    std::cout << "{\\"saved\\":true,\\"redaction\\":\\"rasterized-page\\",\\"pageIndex\\":" << pageIndex
+      << ",\\"pageCount\\":" << originalCount << ",\\"dpi\\":144}" << std::endl;
     return 0;
   }
 
