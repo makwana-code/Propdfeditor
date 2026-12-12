@@ -733,6 +733,27 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
+  async function drawShapeOnPdf(shape: 'rectangle' | 'ellipse') {
+    if (!opened) return;
+    const parsePoint = (value: string) => value.split(',').map(part => Number(part.trim()));
+    const start = parsePoint(lineStart);
+    const end = parsePoint(lineEnd);
+    if (start.length !== 2 || end.length !== 2 || [...start, ...end].some(value => !Number.isFinite(value))) {
+      setError('Enter shape corners as X,Y (example: 40,40).'); return;
+    }
+    const x = Math.min(start[0], end[0]), y = Math.min(start[1], end[1]);
+    const width = Math.abs(end[0] - start[0]), height = Math.abs(end[1] - start[1]);
+    const stroke = Number(lineWidth);
+    if (width <= 0 || height <= 0) { setError('Shape needs a non-zero width and height.'); return; }
+    if (!Number.isFinite(stroke) || stroke < 0.1 || stroke > 100) { setError('Stroke width must be between 0.1 and 100 points.'); return; }
+    setBusy(true); setError('');
+    try {
+      const saved = await api.drawShape(opened.documentId, page, shape, x, y, width, height, stroke, 20, 80, 220);
+      if (!saved) return;
+      setStatus('Exported PDF with blue vector ' + shape + ' · ' + saved.name + ' · ' + saved.pageCount.toLocaleString() + ' pages. Original remains unchanged.');
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  }
   async function rotateCurrentPage(quarterTurns: 1 | 2 | 3) {
     if (!opened) return;
     setBusy(true); setError('');
@@ -933,6 +954,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} onClick={()=>void insertImageIntoPdf()} disabled={!opened||busy}>Insert JPEG Image & Export</button>
       <input aria-label="Drawing line width" title="Line width in points" value={lineWidth} onChange={e=>setLineWidth(e.target.value)} disabled={!opened||busy} style={{width:42,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void drawLineOnPdf()} disabled={!opened||busy}>Draw Red Line & Export</button>
+      <button style={buttonStyle} onClick={()=>void drawShapeOnPdf('rectangle')} disabled={!opened||busy}>Draw Rectangle & Export</button>
+      <button style={buttonStyle} onClick={()=>void drawShapeOnPdf('ellipse')} disabled={!opened||busy}>Draw Ellipse & Export</button>
       <input aria-label="Whiteout rectangle coordinates" title="X,Y,width,height in PDF points" placeholder="X,Y,W,H" value={whiteoutRect} onChange={e=>setWhiteoutRect(e.target.value)} disabled={!opened||busy} style={{width:112,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void applyVisualWhiteout()} disabled={!opened||busy}>Visual Whiteout & Export</button>
       <button style={buttonStyle} onClick={()=>void rotateCurrentPage(1)} disabled={!opened||busy}>Rotate 90° & Export</button>
