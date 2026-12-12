@@ -113,6 +113,18 @@ try {
   const originalPpm = path.join(dir, 'original.ppm');
   execFileSync(exe, ['render', pdf, '0', originalPpm], { encoding: 'utf8' });
   if (drawnImage.equals(fs.readFileSync(originalPpm))) throw new Error('Vector line drawing did not change the rendered page.');
+  const whiteoutPdf = path.join(dir, 'visual-whiteout.pdf');
+  execFileSync(exe, ['whiteout-rect', pdf, whiteoutPdf, '0', '20', '80', '150', '40'], { encoding: 'utf8' });
+  const whiteoutInfo = JSON.parse(execFileSync(exe, ['info', whiteoutPdf], { encoding: 'utf8' }).trim());
+  if (whiteoutInfo.pageCount !== 1) throw new Error('Visual whiteout changed the page count.');
+  const whiteoutText = execFileSync(exe, ['text', whiteoutPdf, '0'], { encoding: 'utf8' }).trim();
+  if (!whiteoutText.includes('PDFium offline smoke test')) throw new Error('Visual whiteout unexpectedly changed source text; expected this operation to be a visual-only mask, not secure redaction.');
+  const whiteoutPpm = path.join(dir, 'visual-whiteout.ppm');
+  execFileSync(exe, ['render', whiteoutPdf, '0', whiteoutPpm], { encoding: 'utf8' });
+  const whiteoutImage = fs.readFileSync(whiteoutPpm);
+  const originalForWhiteout = path.join(dir, 'whiteout-original.ppm');
+  execFileSync(exe, ['render', pdf, '0', originalForWhiteout], { encoding: 'utf8' });
+  if (whiteoutImage.equals(fs.readFileSync(originalForWhiteout))) throw new Error('Visual whiteout rectangle did not change rendered page pixels.');
   const render = JSON.parse(execFileSync(exe, ['render', editedPdf, '0', ppm], { encoding: 'utf8' }).trim());
   if (render.width !== 300 || render.height !== 200) throw new Error('Unexpected page dimensions.');
   const image = fs.readFileSync(ppm);
