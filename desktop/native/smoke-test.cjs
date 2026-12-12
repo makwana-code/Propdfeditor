@@ -139,6 +139,19 @@ try {
   const originalPpm = path.join(dir, 'original.ppm');
   execFileSync(exe, ['render', pdf, '0', originalPpm], { encoding: 'utf8' });
   if (drawnImage.equals(fs.readFileSync(originalPpm))) throw new Error('Vector line drawing did not change the rendered page.');
+  const freehandPdf = path.join(dir, 'drawn-freehand.pdf');
+  const freehandResult = JSON.parse(execFileSync(exe, ['draw-freehand', pdf, freehandPdf, '0', '3', '20', '80', '220', '30', '30', '80', '80', '140', '45', '180', '100'], { encoding: 'utf8' }).trim());
+  if (!freehandResult.saved || freehandResult.points !== 4) throw new Error('Native freehand drawing did not report all points.');
+  const freehandInfo = JSON.parse(execFileSync(exe, ['info', freehandPdf], { encoding: 'utf8' }).trim());
+  if (freehandInfo.pageCount !== 1) throw new Error('Freehand drawing changed the page count.');
+  const freehandPpm = path.join(dir, 'drawn-freehand.ppm');
+  execFileSync(exe, ['render', freehandPdf, '0', freehandPpm], { encoding: 'utf8' });
+  if (fs.readFileSync(freehandPpm).equals(fs.readFileSync(originalPpm))) throw new Error('Freehand path did not change rendered page pixels.');
+  let invalidFreehandRejected = false;
+  try { execFileSync(exe, ['draw-freehand', pdf, path.join(dir, 'invalid-freehand.pdf'), '0', '3', '20', '80', '220', '30', '30'], { encoding: 'utf8' }); }
+  catch (error) { invalidFreehandRejected = String(error.stderr || '').includes('INVALID_FREEHAND_ARGUMENT'); }
+  if (!invalidFreehandRejected) throw new Error('Freehand drawing accepted fewer than two points.');
+
   const whiteoutPdf = path.join(dir, 'visual-whiteout.pdf');
   execFileSync(exe, ['whiteout-rect', pdf, whiteoutPdf, '0', '20', '80', '150', '40'], { encoding: 'utf8' });
   const whiteoutInfo = JSON.parse(execFileSync(exe, ['info', whiteoutPdf], { encoding: 'utf8' }).trim());
