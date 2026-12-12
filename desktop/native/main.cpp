@@ -43,6 +43,7 @@ struct PdfiumApi {
   void (__cdecl *ClosePage)(FPDF_PAGE) = nullptr;
   int (__cdecl *PageGetRotation)(FPDF_PAGE) = nullptr;
   void (__cdecl *PageSetRotation)(FPDF_PAGE, int) = nullptr;
+  void (__cdecl *PageDelete)(FPDF_DOCUMENT, int) = nullptr;
   float (__cdecl *GetPageWidthF)(FPDF_PAGE) = nullptr;
   float (__cdecl *GetPageHeightF)(FPDF_PAGE) = nullptr;
   FPDF_BITMAP (__cdecl *BitmapCreate)(int, int, int) = nullptr;
@@ -82,6 +83,7 @@ struct PdfiumApi {
       bind(ClosePage, "FPDF_ClosePage") &&
       bind(PageGetRotation, "FPDFPage_GetRotation") &&
       bind(PageSetRotation, "FPDFPage_SetRotation") &&
+      bind(PageDelete, "FPDFPage_Delete") &&
       bind(GetPageWidthF, "FPDF_GetPageWidthF") &&
       bind(GetPageHeightF, "FPDF_GetPageHeightF") &&
       bind(BitmapCreate, "FPDFBitmap_Create") &&
@@ -117,7 +119,7 @@ static std::string toUtf8(const std::wstring& value) {
 static void fail(const char* message) { std::cerr << message << std::endl; }
 
 int wmain(int argc, wchar_t** argv) {
-  if (argc < 3) { fail("Usage: propdf-native.exe info <file.pdf> | text <file.pdf> <zero-based-page> | render <file.pdf> <zero-based-page> <output.ppm> | rotate <input.pdf> <output.pdf> <zero-based-page> <quarter-turns-0-to-3> | rotation <file.pdf> <zero-based-page> | add-text <input.pdf> <output.pdf> <zero-based-page> <x> <y> <font-size> <text>"); return 2; }
+  if (argc < 3) { fail("Usage: propdf-native.exe info <file.pdf> | text <file.pdf> <zero-based-page> | render <file.pdf> <zero-based-page> <output.ppm> | rotate <input.pdf> <output.pdf> <zero-based-page> <quarter-turns-0-to-3> | rotation <file.pdf> <zero-based-page> | delete-page <input.pdf> <output.pdf> <zero-based-page> | add-text <input.pdf> <output.pdf> <zero-based-page> <x> <y> <font-size> <text>"); return 2; }
   const std::wstring command = argv[1];
   const std::string filePath = toUtf8(argv[2]);
 
@@ -126,6 +128,37 @@ int wmain(int argc, wchar_t** argv) {
   pdf.InitLibrary();
   FPDF_DOCUMENT document = pdf.LoadDocument(filePath.c_str(), nullptr);
   if (!document) { fail("PDF_OPEN_FAILED"); pdf.DestroyLibrary(); return 3; }
+
+  if (command == L"delete-page" && argc >= 5) {
+    wchar_t* pageEnd = nullptr;
+    const long pageIndex = wcstol(argv[4], &pageEnd, 10);
+    const int originalPageCount = pdf.GetPageCount(document);
+    if (!pageEnd || *pageEnd != L'\\0' || pageIndex < 0 || pageIndex >= originalPageCount) {
+      fail("PAGE_OUT_OF_RANGE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 4;
+    }
+    if (originalPageCount <= 1) {
+      fail("CANNOT_DELETE_LAST_PAGE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 20;
+    }
+    pdf.PageDelete(document, (int)pageIndex);
+    const int remainingPageCount = pdf.GetPageCount(document);
+    if (remainingPageCount != originalPageCount - 1) {
+      fail("PAGE_DELETE_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 21;
+    }
+    const std::string outputPath = toUtf8(argv[3]);
+    FILE* output = nullptr;
+    fopen_s(&output, outputPath.c_str(), "wb");
+    if (!output) { fail("OUTPUT_CREATE_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 8; }
+    FileWriterContext writer{{1, writePdfBlock}, output, false};
+    const int saved = pdf.SaveAsCopy(document, &writer.interface, 0);
+    const int flushed = std::fflush(output);
+    const int closed = std::fclose(output);
+    pdf.CloseDocument(document); pdf.DestroyLibrary();
+    if (!saved || writer.failed || flushed != 0 || closed != 0) {
+      std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+    }
+    std::cout << "{\\"saved\\":true,\\"pageCount\\":" << remainingPageCount << "}" << std::endl;
+    return 0;
+  }
 
   if (command == L"add-text" && argc >= 9) {
     wchar_t* end = nullptr;
