@@ -618,6 +618,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [insertY, setInsertY] = useState('40');
   const [insertFontSize, setInsertFontSize] = useState('14');
   const [pageOrderInput, setPageOrderInput] = useState('');
+  const [splitRangeInput, setSplitRangeInput] = useState('1-2');
   const [findResult, setFindResult] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -715,6 +716,27 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       const saved = await api.reorderPages(opened.documentId, order);
       if (!saved) return;
       setStatus(`Exported reordered PDF · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${saved.pageCount.toLocaleString()} pages. Original remains unchanged.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function splitSelectedPages() {
+    if (!opened) return;
+    const match = splitRangeInput.trim().match(/^(\d+)\s*-\s*(\d+)$/);
+    if (!match) { setError('Enter page range like 1-5.'); return; }
+    const first = Number(match[1]);
+    const last = Number(match[2]);
+    if (first < 1 || last < first || last > pageCount) {
+      setError('Page range must be between 1 and ' + pageCount + '.');
+      return;
+    }
+    setBusy(true); setError('');
+    try {
+      const saved = await api.splitPages(opened.documentId, first, last);
+      if (!saved) return;
+      setStatus('Exported selected pages · ' + saved.name + ' · ' + saved.pageCount + ' pages. Original remains unchanged.');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -841,6 +863,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} onClick={()=>void deleteCurrentPage()} disabled={!opened||pageCount<=1||busy}>Delete Current Page & Export</button>
       <input aria-label="New page order" title="Comma-separated page numbers in new order" placeholder="New order: 3,1,2" value={pageOrderInput} onChange={e=>setPageOrderInput(e.target.value)} disabled={!opened||busy} style={{width:125,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void exportReorderedPages()} disabled={!opened||pageCount<2||busy||!pageOrderInput.trim()}>Reorder Pages & Export</button>
+      <input aria-label="Split page range" placeholder="Split range: 1-5" value={splitRangeInput} onChange={e=>setSplitRangeInput(e.target.value)} disabled={!opened||busy} style={{width:112,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <button style={buttonStyle} onClick={()=>void splitSelectedPages()} disabled={!opened||busy||!splitRangeInput.trim()}>Split Pages & Export</button>
       <button style={buttonStyle} onClick={()=>void extractCurrentPageText()} disabled={!opened||busy||textBusy}>Extract Page Text</button>
       <input aria-label="Find text on current page" placeholder="Find on page…" value={findQuery} onChange={e=>setFindQuery(e.target.value)} disabled={!opened||busy} style={{width:145,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void findOnCurrentPage()} disabled={!opened||busy||textBusy||!findQuery.trim()}>Find</button>
