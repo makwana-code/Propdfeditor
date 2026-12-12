@@ -145,7 +145,7 @@ int wmain(int argc, wchar_t** argv) {
       if (token.empty()) { fail("INVALID_PAGE_ORDER"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 22; }
       char* end = nullptr;
       const long pageNumber = std::strtol(token.c_str(), &end, 10);
-      if (!end || *end != '\\0' || pageNumber < 1 || pageNumber > sourceCount || seen[(size_t)pageNumber - 1]) {
+      if (!end || *end != '\0' || pageNumber < 1 || pageNumber > sourceCount || seen[(size_t)pageNumber - 1]) {
         fail("INVALID_PAGE_ORDER"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 22;
       }
       seen[(size_t)pageNumber - 1] = true;
@@ -178,7 +178,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!saved || writer.failed || flushed != 0 || closed != 0) {
       std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
     }
-    std::cout << "{\\"saved\\":true,\\"pageCount\\":" << sourceCount << "}" << std::endl;
+    std::cout << "{\"saved\":true,\"pageCount\":" << sourceCount << "}" << std::endl;
     return 0;
   }
 
@@ -186,7 +186,7 @@ int wmain(int argc, wchar_t** argv) {
     wchar_t* pageEnd = nullptr;
     const long pageIndex = wcstol(argv[4], &pageEnd, 10);
     const int originalPageCount = pdf.GetPageCount(document);
-    if (!pageEnd || *pageEnd != L'\\0' || pageIndex < 0 || pageIndex >= originalPageCount) {
+    if (!pageEnd || *pageEnd != L'\0' || pageIndex < 0 || pageIndex >= originalPageCount) {
       fail("PAGE_OUT_OF_RANGE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 4;
     }
     if (originalPageCount <= 1) {
