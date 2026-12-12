@@ -110,8 +110,10 @@ try {
   const imageInfo = JSON.parse(execFileSync(exe, ['info', imagePdf], { encoding: 'utf8' }).trim());
   if (imageInfo.pageCount !== 1) throw new Error('JPEG insertion changed the page count.');
   const imagePpm = path.join(dir, 'image-inserted.ppm');
+  const imageOriginalPpm = path.join(dir, 'image-original.ppm');
   execFileSync(exe, ['render', imagePdf, '0', imagePpm], { encoding: 'utf8' });
-  if (fs.readFileSync(imagePpm).equals(fs.readFileSync(originalPpm))) throw new Error('Inserted JPEG did not change rendered page pixels.');
+  execFileSync(exe, ['render', pdf, '0', imageOriginalPpm], { encoding: 'utf8' });
+  if (fs.readFileSync(imagePpm).equals(fs.readFileSync(imageOriginalPpm))) throw new Error('Inserted JPEG did not change rendered page pixels.');
   const drawnPdf = path.join(dir, 'drawn-line.pdf');
   execFileSync(exe, ['draw-line', pdf, drawnPdf, '0', '40', '40', '180', '140', '2', '220', '38', '38'], { encoding: 'utf8' });
   const drawnInfo = JSON.parse(execFileSync(exe, ['info', drawnPdf], { encoding: 'utf8' }).trim());
