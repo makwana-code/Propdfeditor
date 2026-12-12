@@ -429,7 +429,7 @@ int wmain(int argc, wchar_t** argv) {
       const int bottom = static_cast<int>(std::ceil(std::min(pageHeight, pageHeight - y + padding) * scale));
       pdf.BitmapFillRect(bitmap, left, top, right - left, bottom - top, 0xFFFFFFFF);
 
-      const std::wstring jpegPath = std::wstring(argv[3]) + L".redaction-temp.jpg";
+      const std::wstring jpegPath = std::wstring(argv[3]) + L".redaction-temp-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".jpg";
       Gdiplus::GdiplusStartupInput gdiplusInput;
       ULONG_PTR gdiplusToken = 0;
       const bool gdiplusStarted = Gdiplus::GdiplusStartup(&gdiplusToken, &gdiplusInput, nullptr) == Gdiplus::Ok;
@@ -473,7 +473,7 @@ int wmain(int argc, wchar_t** argv) {
       if (jpegFile) std::rewind(jpegFile);
       if (!jpegFile || jpegLength <= 0 || static_cast<unsigned long long>(jpegLength) > 0xFFFFFFFFULL) {
         if (jpegFile) std::fclose(jpegFile);
-        std::remove(toUtf8(jpegPath).c_str());
+        _wremove(jpegPath.c_str());
         fail("REDACTION_JPEG_ENCODING_FAILED");
         success = false;
       } else {
