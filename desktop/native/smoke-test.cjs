@@ -162,6 +162,26 @@ try {
   catch (error) { invalidFreehandRejected = String(error.stderr || '').includes('INVALID_FREEHAND_ARGUMENT'); }
   if (!invalidFreehandRejected) throw new Error('Freehand drawing accepted fewer than two points.');
 
+  const redactedPdf = path.join(dir, 'secure-redacted-raster.pdf');
+  const redactionResult = JSON.parse(execFileSync(exe, ['redact-raster', pdf, redactedPdf, '0', '20', '80', '200', '40'], { encoding: 'utf8' }).trim());
+  if (!redactionResult.saved || redactionResult.redaction !== 'rasterized-page' || redactionResult.dpi !== 144) throw new Error('Secure redaction did not report the expected rasterized-page export.');
+  const redactedInfo = JSON.parse(execFileSync(exe, ['info', redactedPdf], { encoding: 'utf8' }).trim());
+  if (redactedInfo.pageCount !== 1) throw new Error('Secure redaction changed the page count.');
+  const redactedText = execFileSync(exe, ['text', redactedPdf, '0'], { encoding: 'utf8' }).trim();
+  if (redactedText.includes('PDFium offline smoke test')) throw new Error('Redacted page still exposes the original searchable text.');
+  const redactedPpm = path.join(dir, 'secure-redacted.ppm');
+  const redactedRender = JSON.parse(execFileSync(exe, ['render', redactedPdf, '0', redactedPpm], { encoding: 'utf8' }).trim());
+  const redactedImage = fs.readFileSync(redactedPpm);
+  const redactedHeaderEnd = redactedImage.indexOf(Buffer.from('\\n255\\n', 'ascii'));
+  if (redactedHeaderEnd < 0 || !redactedRender.width || !redactedRender.height) throw new Error('Could not parse secure-redaction render.');
+  const redactedDataOffset = redactedHeaderEnd + Buffer.byteLength('\\n255\\n', 'ascii');
+  const redactedSampleOffset = redactedDataOffset + (100 * redactedRender.width + 50) * 3;
+  if (redactedImage[redactedSampleOffset] !== 255 || redactedImage[redactedSampleOffset + 1] !== 255 || redactedImage[redactedSampleOffset + 2] !== 255) throw new Error('Secure redaction area did not render as opaque white.');
+  let outOfBoundsRedactionRejected = false;
+  try { execFileSync(exe, ['redact-raster', pdf, path.join(dir, 'invalid-redaction.pdf'), '0', '290', '180', '50', '50'], { encoding: 'utf8' }); }
+  catch (error) { outOfBoundsRedactionRejected = String(error.stderr || '').includes('REDACTION_RECTANGLE_OUTSIDE_PAGE'); }
+  if (!outOfBoundsRedactionRejected) throw new Error('Secure redaction accepted a rectangle outside the page.');
+
   const whiteoutPdf = path.join(dir, 'visual-whiteout.pdf');
   execFileSync(exe, ['whiteout-rect', pdf, whiteoutPdf, '0', '20', '80', '150', '40'], { encoding: 'utf8' });
   const whiteoutInfo = JSON.parse(execFileSync(exe, ['info', whiteoutPdf], { encoding: 'utf8' }).trim());
