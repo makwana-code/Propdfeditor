@@ -26,7 +26,8 @@ test('screen rectangle conversion clamps a drag at page edges', () => {
 test('PDF rectangle round-trips through screen coordinates', () => {
   const source = { x: 35, y: 42, width: 120, height: 64 };
   const screen = pdfRectToScreenRect(source, { width: 300, height: 200 }, { width: 900, height: 600 });
-  assert.deepEqual(screenRectToPdfRect(screen, { width: 900, height: 600 }, { width: 300, height: 200 }), source);
+  const roundTrip = screenRectToPdfRect(screen, { width: 900, height: 600 }, { width: 300, height: 200 });
+  for (const key of ['x', 'y', 'width', 'height'] as const) assert.ok(Math.abs(roundTrip[key] - source[key]) < 1e-9, key + ' did not round-trip accurately.');
 });
 
 test('invalid and out-of-page rectangles are rejected', () => {
