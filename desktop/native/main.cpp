@@ -418,12 +418,13 @@ int wmain(int argc, wchar_t** argv) {
         pdf.ClosePage(sourcePage); success = false; break;
       }
       pdf.BitmapFillRect(bitmap, 0, 0, pixelWidth, pixelHeight, 0xFFFFFFFF);
-      pdf.RenderPageBitmap(bitmap, sourcePage, 0, 0, pixelWidth, pixelHeight, 0, 0);
-      const int left = static_cast<int>(std::floor(x * scale));
-      const int top = static_cast<int>(std::floor((pageHeight - y - height) * scale));
-      const int maskWidth = static_cast<int>(std::ceil(width * scale));
-      const int maskHeight = static_cast<int>(std::ceil(height * scale));
-      pdf.BitmapFillRect(bitmap, left, top, maskWidth, maskHeight, 0xFFFFFFFF);
+      pdf.RenderPageBitmap(bitmap, sourcePage, 0, 0, pixelWidth, pixelHeight, 0, 1);
+      const double padding = 2.0; // Extend the opaque mask to absorb JPEG edge ringing.
+      const int left = static_cast<int>(std::floor(std::max(0.0, x - padding) * scale));
+      const int top = static_cast<int>(std::floor(std::max(0.0, pageHeight - y - height - padding) * scale));
+      const int right = static_cast<int>(std::ceil(std::min(pageWidth, x + width + padding) * scale));
+      const int bottom = static_cast<int>(std::ceil(std::min(pageHeight, pageHeight - y + padding) * scale));
+      pdf.BitmapFillRect(bitmap, left, top, right - left, bottom - top, 0xFFFFFFFF);
 
       const std::wstring jpegPath = std::wstring(argv[3]) + L".redaction-temp.jpg";
       Gdiplus::GdiplusStartupInput gdiplusInput;
