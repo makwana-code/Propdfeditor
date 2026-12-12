@@ -299,6 +299,40 @@ ipcMain.handle('desktop:reorder-pages', async (event, documentId, pageOrder) => 
   }
 });
 
+ipcMain.handle('desktop:split-pages', async (event, documentId, firstPage, lastPage) => {
+  const document = getDocument(event, documentId);
+  if (!Number.isSafeInteger(firstPage) || !Number.isSafeInteger(lastPage) || firstPage < 1 || lastPage < firstPage) {
+    throw new Error('Enter a valid 1-based page range.');
+  }
+  const selection = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export Selected PDF Pages',
+    defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + ' - Pages ' + firstPage + '-' + lastPage + '.pdf'),
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
+  });
+  if (selection.canceled || !selection.filePath) return null;
+  const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
+  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  const temporaryPath = path.join(path.dirname(destination), '.propdf-split-' + randomUUID() + '.tmp.pdf');
+  try {
+    const before = await document.handle.stat();
+    if (before.size !== document.sizeBytes || before.mtimeMs !== document.modifiedMs) throw new Error('The original PDF changed after it was opened. Reopen it before editing.');
+    const info = JSON.parse(await runNativeEngine(['info', document.path]));
+    if (lastPage > info.pageCount) throw new Error('Page range exceeds the document page count (' + info.pageCount + ').');
+    await runNativeEngine(['split-pages', document.path, temporaryPath, String(firstPage), String(lastPage)]);
+    const exported = JSON.parse(await runNativeEngine(['info', temporaryPath]));
+    if (exported.pageCount !== lastPage - firstPage + 1) throw new Error('Export validation failed: selected page count does not match.');
+    const after = await document.handle.stat();
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error('The source PDF changed during splitting.');
+    const stat = await fs.stat(temporaryPath);
+    if (!stat.isFile() || stat.size < 1) throw new Error('Export validation failed: output file is empty.');
+    await fs.rename(temporaryPath, destination);
+    return { name: path.basename(destination), sizeBytes: stat.size, pageCount: exported.pageCount };
+  } catch (error) {
+    await fs.unlink(temporaryPath).catch(() => {});
+    throw new Error('Could not split PDF pages: ' + String(error.message || error).slice(0, 400));
+  }
+});
+
 ipcMain.handle('desktop:delete-page', async (event, documentId, pageIndex) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
