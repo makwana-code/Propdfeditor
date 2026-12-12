@@ -23,6 +23,19 @@ function assertTrustedSender(event) {
   if (!trusted) throw new Error('Blocked request from an untrusted application page.');
 }
 
+function assertSafeExportDestination(document, destination) {
+  const candidate = path.resolve(destination).toLowerCase();
+  const protectedPaths = [
+    document.originalPath,
+    document.path,
+    ...(document.undoStack || []),
+    ...(document.redoStack || [])
+  ].filter(Boolean);
+  if (protectedPaths.some(value => path.resolve(value).toLowerCase() === candidate)) {
+    throw new Error('Choose a new destination. The original PDF and existing undo/redo versions are protected from overwrite.');
+  }
+}
+
 function getDocument(event, documentId) {
   assertTrustedSender(event);
   if (typeof documentId !== 'string' || !openDocuments.has(documentId)) {
@@ -191,9 +204,7 @@ ipcMain.handle('desktop:save-pdf-copy', async (event, documentId) => {
   });
   if (selection.canceled || !selection.filePath) return null;
   const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
-  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) {
-    throw new Error('Choose a different destination so the original PDF remains unchanged.');
-  }
+  assertSafeExportDestination(document, destination);
 
   const temporaryPath = path.join(path.dirname(destination), `.propdf-${randomUUID()}.tmp`);
   try {
@@ -242,7 +253,7 @@ ipcMain.handle('desktop:whiteout-rect', async (event, documentId, pageIndex, x, 
   });
   if (selection.canceled || !selection.filePath) return null;
   const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
-  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  assertSafeExportDestination(document, destination);
   const temporaryPath = path.join(path.dirname(destination), '.propdf-whiteout-' + randomUUID() + '.tmp.pdf');
   try {
     const before = await document.handle.stat();
@@ -330,7 +341,7 @@ ipcMain.handle('desktop:insert-image', async (event, documentId, pageIndex, x, y
   });
   if (selection.canceled || !selection.filePath) return null;
   const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
-  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  assertSafeExportDestination(document, destination);
   const temporaryPath = path.join(path.dirname(destination), '.propdf-image-' + randomUUID() + '.tmp.pdf');
   try {
     const before = await document.handle.stat();
@@ -370,7 +381,7 @@ ipcMain.handle('desktop:draw-line', async (event, documentId, pageIndex, x1, y1,
   });
   if (selection.canceled || !selection.filePath) return null;
   const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
-  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  assertSafeExportDestination(document, destination);
   const temporaryPath = path.join(path.dirname(destination), '.propdf-draw-' + randomUUID() + '.tmp.pdf');
   try {
     const before = await document.handle.stat();
@@ -414,7 +425,7 @@ ipcMain.handle('desktop:draw-freehand', async (event, documentId, pageIndex, poi
   });
   if (selection.canceled || !selection.filePath) return null;
   const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
-  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  assertSafeExportDestination(document, destination);
   const temporaryPath = path.join(path.dirname(destination), '.propdf-freehand-' + randomUUID() + '.tmp.pdf');
   try {
     const before = await document.handle.stat();
@@ -456,7 +467,7 @@ ipcMain.handle('desktop:draw-shape', async (event, documentId, pageIndex, shape,
   });
   if (selection.canceled || !selection.filePath) return null;
   const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
-  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  assertSafeExportDestination(document, destination);
   const temporaryPath = path.join(path.dirname(destination), '.propdf-shape-' + randomUUID() + '.tmp.pdf');
   try {
     const before = await document.handle.stat();
@@ -497,9 +508,7 @@ ipcMain.handle('desktop:add-text', async (event, documentId, pageIndex, x, y, fo
   });
   if (selection.canceled || !selection.filePath) return null;
   const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
-  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) {
-    throw new Error('Choose a different destination so the original PDF remains unchanged.');
-  }
+  assertSafeExportDestination(document, destination);
   const temporaryPath = path.join(path.dirname(destination), '.propdf-edit-' + randomUUID() + '.tmp.pdf');
   try {
     const sourceBefore = await document.handle.stat();
@@ -541,9 +550,7 @@ ipcMain.handle('desktop:rotate-page', async (event, documentId, pageIndex, quart
   });
   if (selection.canceled || !selection.filePath) return null;
   const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
-  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) {
-    throw new Error('Choose a different destination so the original PDF remains unchanged.');
-  }
+  assertSafeExportDestination(document, destination);
   const temporaryPath = path.join(path.dirname(destination), '.propdf-rotate-' + randomUUID() + '.tmp.pdf');
   try {
     const sourceBefore = await document.handle.stat();
@@ -584,9 +591,7 @@ ipcMain.handle('desktop:reorder-pages', async (event, documentId, pageOrder) => 
   });
   if (selection.canceled || !selection.filePath) return null;
   const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
-  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) {
-    throw new Error('Choose a different destination so the original PDF remains unchanged.');
-  }
+  assertSafeExportDestination(document, destination);
   const temporaryPath = path.join(path.dirname(destination), '.propdf-reorder-' + randomUUID() + '.tmp.pdf');
   try {
     const sourceBefore = await document.handle.stat();
@@ -670,7 +675,7 @@ ipcMain.handle('desktop:split-pages', async (event, documentId, firstPage, lastP
   });
   if (selection.canceled || !selection.filePath) return null;
   const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
-  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  assertSafeExportDestination(document, destination);
   const temporaryPath = path.join(path.dirname(destination), '.propdf-split-' + randomUUID() + '.tmp.pdf');
   try {
     const before = await document.handle.stat();
@@ -702,9 +707,7 @@ ipcMain.handle('desktop:delete-page', async (event, documentId, pageIndex) => {
   });
   if (selection.canceled || !selection.filePath) return null;
   const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
-  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) {
-    throw new Error('Choose a different destination so the original PDF remains unchanged.');
-  }
+  assertSafeExportDestination(document, destination);
   const temporaryPath = path.join(path.dirname(destination), '.propdf-delete-' + randomUUID() + '.tmp.pdf');
   try {
     const sourceBefore = await document.handle.stat();
