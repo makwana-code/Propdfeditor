@@ -201,6 +201,56 @@ ipcMain.handle('desktop:whiteout-rect', async (event, documentId, pageIndex, x, 
   }
 });
 
+ipcMain.handle('desktop:insert-image', async (event, documentId, pageIndex, x, y, width, height) => {
+  const document = getDocument(event, documentId);
+  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
+  const values = [x, y, width, height];
+  if (values.some(value => typeof value !== 'number' || !Number.isFinite(value)) ||
+      Math.abs(x) > 100000 || Math.abs(y) > 100000 || width <= 0 || height <= 0 || width > 100000 || height > 100000) {
+    throw new Error('Invalid image position or dimensions.');
+  }
+  const imageSelection = await dialog.showOpenDialog(mainWindow, {
+    title: 'Choose a JPEG image to insert',
+    properties: ['openFile'],
+    filters: [{ name: 'JPEG images', extensions: ['jpg', 'jpeg'] }]
+  });
+  if (imageSelection.canceled || !imageSelection.filePaths?.[0]) return null;
+  const imagePath = imageSelection.filePaths[0];
+  const imageStat = await fs.stat(imagePath);
+  if (!imageStat.isFile() || imageStat.size < 4 || imageStat.size > 100 * 1024 * 1024) throw new Error('Choose a JPEG image smaller than 100 MB.');
+  const signature = Buffer.alloc(2);
+  const imageHandle = await fs.open(imagePath, 'r');
+  try { await imageHandle.read(signature, 0, 2, 0); } finally { await imageHandle.close(); }
+  if (signature[0] !== 0xff || signature[1] !== 0xd8) throw new Error('The selected file is not a valid JPEG image.');
+  const selection = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export PDF with Embedded Image',
+    defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + ' - Image.pdf'),
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
+  });
+  if (selection.canceled || !selection.filePath) return null;
+  const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
+  if (path.resolve(destination).toLowerCase() === path.resolve(document.path).toLowerCase()) throw new Error('Choose a different destination so the original PDF remains unchanged.');
+  const temporaryPath = path.join(path.dirname(destination), '.propdf-image-' + randomUUID() + '.tmp.pdf');
+  try {
+    const before = await document.handle.stat();
+    if (before.size !== document.sizeBytes || before.mtimeMs !== document.modifiedMs) throw new Error('The original PDF changed after it was opened. Reopen it before editing.');
+    const info = JSON.parse(await runNativeEngine(['info', document.path]));
+    if (pageIndex >= info.pageCount) throw new Error('Page number is outside this PDF.');
+    await runNativeEngine(['insert-jpeg', document.path, temporaryPath, String(pageIndex), imagePath, String(x), String(y), String(width), String(height)]);
+    const exported = JSON.parse(await runNativeEngine(['info', temporaryPath]));
+    if (exported.pageCount !== info.pageCount) throw new Error('Image insertion changed the page count.');
+    const after = await document.handle.stat();
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error('The source PDF changed during image insertion.');
+    const stat = await fs.stat(temporaryPath);
+    if (!stat.isFile() || stat.size < 1) throw new Error('Image export is empty.');
+    await fs.rename(temporaryPath, destination);
+    return { name: path.basename(destination), sizeBytes: stat.size, pageCount: exported.pageCount, imageEmbedded: true };
+  } catch (error) {
+    await fs.unlink(temporaryPath).catch(() => {});
+    throw new Error('Could not embed image in PDF: ' + String(error.message || error).slice(0, 400));
+  }
+});
+
 ipcMain.handle('desktop:draw-line', async (event, documentId, pageIndex, x1, y1, x2, y2, width, red, green, blue) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
