@@ -16,6 +16,7 @@ declare global {
       }>;
       savePdfCopy(documentId: string): Promise<null | { name: string; sizeBytes: number }>;
       addText(documentId: string, pageIndex: number, x: number, y: number, fontSize: number, text: string): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
+      rotatePage(documentId: string, pageIndex: number, quarterTurns: number): Promise<null | { name: string; sizeBytes: number; pageCount: number; rotation: number }>;
       openPdf(): Promise<null | {
         documentId: string;
         name: string;
