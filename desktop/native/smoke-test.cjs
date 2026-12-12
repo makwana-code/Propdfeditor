@@ -172,9 +172,9 @@ try {
   const redactedPpm = path.join(dir, 'secure-redacted.ppm');
   const redactedRender = JSON.parse(execFileSync(exe, ['render', redactedPdf, '0', redactedPpm], { encoding: 'utf8' }).trim());
   const redactedImage = fs.readFileSync(redactedPpm);
-  const redactedHeaderEnd = redactedImage.indexOf(Buffer.from('\\n255\\n', 'ascii'));
+  const redactedHeaderEnd = redactedImage.indexOf(Buffer.from('\n255\n', 'ascii'));
   if (redactedHeaderEnd < 0 || !redactedRender.width || !redactedRender.height) throw new Error('Could not parse secure-redaction render.');
-  const redactedDataOffset = redactedHeaderEnd + Buffer.byteLength('\\n255\\n', 'ascii');
+  const redactedDataOffset = redactedHeaderEnd + Buffer.byteLength('\n255\n', 'ascii');
   const redactedSampleOffset = redactedDataOffset + (100 * redactedRender.width + 50) * 3;
   if (redactedImage[redactedSampleOffset] !== 255 || redactedImage[redactedSampleOffset + 1] !== 255 || redactedImage[redactedSampleOffset + 2] !== 255) throw new Error('Secure redaction area did not render as opaque white.');
   let outOfBoundsRedactionRejected = false;
