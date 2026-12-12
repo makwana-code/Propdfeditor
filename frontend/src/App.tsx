@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
-import { screenPointToPdfPoint, screenRectToPdfRect } from './desktopGeometry';
+import { pageNumberToIndex, screenPointToPdfPoint, screenRectToPdfRect } from './desktopGeometry';
 import * as pdfjs from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, rgb, degrees } from 'pdf-lib';
@@ -1044,7 +1044,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     </header>
     <nav style={{display:'flex',alignItems:'center',justifyContent:'center',gap:10,padding:10,background:'#f8fafc',borderBottom:'1px solid #dbe3ed'}}>
       <button style={buttonStyle} disabled={!opened||page===0||busy} onClick={()=>setPage(p=>Math.max(0,p-1))}>← Previous</button>
-      <label style={{fontSize:13}}>Page <input aria-label="Page number" type="number" min="1" max={pageCount||1} value={pageCount?page+1:1} disabled={!opened||busy} onChange={e=>{const n=Number(e.target.value);if(Number.isInteger(n)&&n>=1&&n<=pageCount)setPage(n-1);}} style={{width:76,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}/> / {pageCount.toLocaleString()}</label>
+      <label style={{fontSize:13}}>Page <input aria-label="Page number" type="number" min="1" max={pageCount||1} value={pageCount?page+1:1} disabled={!opened||busy} onChange={e=>{const nextPage=pageNumberToIndex(e.target.value,pageCount);if(nextPage!==null)setPage(nextPage);}} style={{width:76,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}/> / {pageCount.toLocaleString()}</label>
       <button style={buttonStyle} disabled={!opened||page>=pageCount-1||busy} onClick={()=>setPage(p=>Math.min(pageCount-1,p+1))}>Next →</button>
       <span style={{width:14}}/><button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(z=>Math.max(25,z-10))}>−</button>
       <span style={{fontSize:13,minWidth:48,textAlign:'center'}}>{zoom}%</span>
