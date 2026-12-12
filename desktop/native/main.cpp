@@ -189,7 +189,7 @@ int wmain(int argc, wchar_t** argv) {
     wchar_t* finishEnd = nullptr;
     const long firstPage = wcstol(argv[4], &startEnd, 10);
     const long lastPage = wcstol(argv[5], &finishEnd, 10);
-    if (!startEnd || *startEnd != L'\\0' || !finishEnd || *finishEnd != L'\\0' ||
+    if (!startEnd || *startEnd != L'\0' || !finishEnd || *finishEnd != L'\0' ||
         firstPage < 1 || lastPage < firstPage || lastPage > sourceCount) {
       fail("INVALID_PAGE_RANGE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 26;
     }
@@ -212,7 +212,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!saved || writer.failed || flushed != 0 || closed != 0) {
       std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
     }
-    std::cout << "{\\"saved\\":true,\\"pageCount\\":" << (lastPage - firstPage + 1) << "}" << std::endl;
+    std::cout << "{\"saved\":true,\"pageCount\":" << (lastPage - firstPage + 1) << "}" << std::endl;
     return 0;
   }
 
