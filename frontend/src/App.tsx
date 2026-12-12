@@ -696,8 +696,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     try {
       const result = await api.undo(opened.documentId);
       if (!result) return;
-      setCanUndo(result.canUndo); setCanRedo(result.canRedo);
       markDocumentChanged(result);
+      setCanUndo(result.canUndo); setCanRedo(result.canRedo);
       setStatus('Undo completed · restored ' + result.name + '.');
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
