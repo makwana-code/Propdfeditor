@@ -690,10 +690,11 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   if (command == L"info") {
+    const int pageCount = pdf.GetPageCount(document);
     PROCESS_MEMORY_COUNTERS_EX memory{};
     memory.cb = sizeof(memory);
     const BOOL measured = GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory));
-    std::cout << "{\"pageCount\":" << pdf.GetPageCount(document)
+    std::cout << "{\"pageCount\":" << pageCount
       << ",\"memoryMeasured\":" << (measured ? "true" : "false")
       << ",\"workingSetBytes\":" << (measured ? memory.WorkingSetSize : 0)
       << ",\"peakWorkingSetBytes\":" << (measured ? memory.PeakWorkingSetSize : 0)
