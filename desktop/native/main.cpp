@@ -62,6 +62,11 @@ struct PdfiumApi {
   FPDF_PAGEOBJECT (__cdecl *PageObjNewTextObj)(FPDF_DOCUMENT, const char*, float) = nullptr;
   int (__cdecl *TextSetText)(FPDF_PAGEOBJECT, const unsigned short*) = nullptr;
   int (__cdecl *PageObjSetFillColor)(FPDF_PAGEOBJECT, unsigned int, unsigned int, unsigned int, unsigned int) = nullptr;
+  FPDF_PAGEOBJECT (__cdecl *PathNew)(float, float) = nullptr;
+  int (__cdecl *PathLineTo)(FPDF_PAGEOBJECT, float, float) = nullptr;
+  int (__cdecl *PageObjSetStrokeColor)(FPDF_PAGEOBJECT, unsigned int, unsigned int, unsigned int, unsigned int) = nullptr;
+  int (__cdecl *PageObjSetStrokeWidth)(FPDF_PAGEOBJECT, float) = nullptr;
+  int (__cdecl *PathSetDrawMode)(FPDF_PAGEOBJECT, int, int) = nullptr;
   void (__cdecl *PageObjTransform)(FPDF_PAGEOBJECT, double, double, double, double, double, double) = nullptr;
   void (__cdecl *PageInsertObject)(FPDF_PAGE, FPDF_PAGEOBJECT) = nullptr;
   int (__cdecl *PageGenerateContent)(FPDF_PAGE) = nullptr;
@@ -104,6 +109,11 @@ struct PdfiumApi {
       bind(PageObjNewTextObj, "FPDFPageObj_NewTextObj") &&
       bind(TextSetText, "FPDFText_SetText") &&
       bind(PageObjSetFillColor, "FPDFPageObj_SetFillColor") &&
+      bind(PathNew, "FPDFPageObj_CreateNewPath") &&
+      bind(PathLineTo, "FPDFPath_LineTo") &&
+      bind(PageObjSetStrokeColor, "FPDFPageObj_SetStrokeColor") &&
+      bind(PageObjSetStrokeWidth, "FPDFPageObj_SetStrokeWidth") &&
+      bind(PathSetDrawMode, "FPDFPath_SetDrawMode") &&
       bind(PageObjTransform, "FPDFPageObj_Transform") &&
       bind(PageInsertObject, "FPDFPage_InsertObject") &&
       bind(PageGenerateContent, "FPDFPage_GenerateContent") &&
@@ -308,6 +318,56 @@ int wmain(int argc, wchar_t** argv) {
     }
     pdf.PageObjTransform(textObject, 1, 0, 0, 1, x, y);
     pdf.PageInsertObject(page, textObject);
+    if (!pdf.PageGenerateContent(page)) {
+      fail("PAGE_CONTENT_GENERATION_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 17;
+    }
+    const std::string outputPath = toUtf8(argv[3]);
+    FILE* output = nullptr;
+    fopen_s(&output, outputPath.c_str(), "wb");
+    if (!output) { fail("OUTPUT_CREATE_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 8; }
+    FileWriterContext writer{{1, writePdfBlock}, output, false};
+    const int saved = pdf.SaveAsCopy(document, &writer.interface, 0);
+    const int flushed = std::fflush(output);
+    const int closed = std::fclose(output);
+    pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary();
+    if (!saved || writer.failed || flushed != 0 || closed != 0) {
+      std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+    }
+    std::cout << "{\"saved\":true,\"page\":" << pageIndex << "}" << std::endl;
+    return 0;
+  }
+
+  if (command == L"draw-line" && argc >= 13) {
+    wchar_t* ends[8] = {};
+    const long pageIndex = wcstol(argv[4], &ends[0], 10);
+    const double x1 = wcstod(argv[5], &ends[1]);
+    const double y1 = wcstod(argv[6], &ends[2]);
+    const double x2 = wcstod(argv[7], &ends[3]);
+    const double y2 = wcstod(argv[8], &ends[4]);
+    const double width = wcstod(argv[9], &ends[5]);
+    const long red = wcstol(argv[10], &ends[6], 10);
+    const long green = wcstol(argv[11], &ends[7], 10);
+    wchar_t* blueEnd = nullptr;
+    const long blue = wcstol(argv[12], &blueEnd, 10);
+    for (int i = 0; i < 8; ++i) if (!ends[i] || *ends[i] != L'\0') {
+      fail("INVALID_DRAW_LINE_ARGUMENT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 31;
+    }
+    if (!blueEnd || *blueEnd != L'\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document) ||
+        !std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(x2) || !std::isfinite(y2) ||
+        !std::isfinite(width) || width < 0.1 || width > 100 || red < 0 || red > 255 ||
+        green < 0 || green > 255 || blue < 0 || blue > 255 || (x1 == x2 && y1 == y2)) {
+      fail("INVALID_DRAW_LINE_ARGUMENT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 31;
+    }
+    FPDF_PAGE page = pdf.LoadPage(document, (int)pageIndex);
+    if (!page) { fail("PAGE_LOAD_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 5; }
+    FPDF_PAGEOBJECT line = pdf.PathNew((float)x1, (float)y1);
+    if (!line || !pdf.PathLineTo(line, (float)x2, (float)y2) ||
+        !pdf.PageObjSetStrokeColor(line, (unsigned int)red, (unsigned int)green, (unsigned int)blue, 255) ||
+        !pdf.PageObjSetStrokeWidth(line, (float)width) || !pdf.PathSetDrawMode(line, 0, 1)) {
+      if (line) pdf.PageObjDestroy(line);
+      fail("DRAW_LINE_CREATE_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 32;
+    }
+    pdf.PageInsertObject(page, line);
     if (!pdf.PageGenerateContent(page)) {
       fail("PAGE_CONTENT_GENERATION_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 17;
     }
