@@ -199,12 +199,12 @@ int wmain(int argc, wchar_t** argv) {
       if (!saved || writer.failed || flushed != 0 || closed != 0) {
         std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
       }
-      std::cout << "{\\"saved\\":true,\\"page\\":" << pageIndex << ",\\"rotation\\":" << rotation << "}" << std::endl;
+      std::cout << "{\"saved\":true,\"page\":" << pageIndex << ",\"rotation\":" << rotation << "}" << std::endl;
       return 0;
     }
     const int rotation = pdf.PageGetRotation(page);
     pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary();
-    std::cout << "{\\"page\\":" << pageIndex << ",\\"rotation\\":" << rotation << "}" << std::endl;
+    std::cout << "{\"page\":" << pageIndex << ",\"rotation\":" << rotation << "}" << std::endl;
     return 0;
   }
 
