@@ -617,6 +617,9 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [insertX, setInsertX] = useState('40');
   const [insertY, setInsertY] = useState('40');
   const [insertFontSize, setInsertFontSize] = useState('14');
+  const [lineStart, setLineStart] = useState('40,40');
+  const [lineEnd, setLineEnd] = useState('180,140');
+  const [lineWidth, setLineWidth] = useState('2');
   const [pageOrderInput, setPageOrderInput] = useState('');
   const [splitRangeInput, setSplitRangeInput] = useState('1-2');
   const [findResult, setFindResult] = useState('');
@@ -677,6 +680,24 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     } finally {
       setBusy(false);
     }
+  }
+  async function drawLineOnPdf() {
+    if (!opened) return;
+    const parsePoint = (value: string) => value.split(',').map(part => Number(part.trim()));
+    const start = parsePoint(lineStart);
+    const end = parsePoint(lineEnd);
+    if (start.length !== 2 || end.length !== 2 || [...start, ...end].some(value => !Number.isFinite(value))) {
+      setError('Enter line points as X,Y (example: 40,40).'); return;
+    }
+    const width = Number(lineWidth);
+    if (!Number.isFinite(width) || width < 0.1 || width > 100) { setError('Line width must be between 0.1 and 100 points.'); return; }
+    setBusy(true); setError('');
+    try {
+      const saved = await api.drawLine(opened.documentId, page, start[0], start[1], end[0], end[1], width, 220, 38, 38);
+      if (!saved) return;
+      setStatus('Exported PDF with red vector line · ' + saved.name + ' · ' + saved.pageCount.toLocaleString() + ' pages. Original remains unchanged.');
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
   }
   async function rotateCurrentPage(quarterTurns: 1 | 2 | 3) {
     if (!opened) return;
