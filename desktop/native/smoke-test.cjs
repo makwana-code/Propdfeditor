@@ -125,6 +125,15 @@ try {
   const originalForWhiteout = path.join(dir, 'whiteout-original.ppm');
   execFileSync(exe, ['render', pdf, '0', originalForWhiteout], { encoding: 'utf8' });
   if (whiteoutImage.equals(fs.readFileSync(originalForWhiteout))) throw new Error('Visual whiteout rectangle did not change rendered page pixels.');
+  const ppmHeader = /^P6\\n(\\d+) (\\d+)\\n255\\n/.exec(whiteoutImage.toString('ascii', 0, 64));
+  if (!ppmHeader) throw new Error('Could not parse visual whiteout PPM output.');
+  const ppmDataOffset = ppmHeader[0].length;
+  const sampleX = 50, sampleY = 100;
+  const sampleOffset = ppmDataOffset + (sampleY * Number(ppmHeader[1]) + sampleX) * 3;
+  if (whiteoutImage[sampleOffset] !== 255 || whiteoutImage[sampleOffset + 1] !== 255 || whiteoutImage[sampleOffset + 2] !== 255) {
+    throw new Error('Visual whiteout sample pixel is not opaque white.');
+  }
+
   const render = JSON.parse(execFileSync(exe, ['render', editedPdf, '0', ppm], { encoding: 'utf8' }).trim());
   if (render.width !== 300 || render.height !== 200) throw new Error('Unexpected page dimensions.');
   const image = fs.readFileSync(ppm);
