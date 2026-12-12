@@ -39,7 +39,7 @@ declare global {
       getPdfInfo(documentId: string): Promise<{ pageCount: number }>;
       extractPdfPageText(documentId: string, pageIndex: number): Promise<string>;
       renderPdfPage(documentId: string, pageIndex: number): Promise<{
-        metadata: { page: number; width: number; height: number; format: string };
+        metadata: { page: number; width: number; height: number; widthPoints: number; heightPoints: number; format: string };
         data: Uint8Array;
         mimeType: string;
       }>;
