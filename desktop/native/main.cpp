@@ -4,6 +4,9 @@
 #include <objidl.h>
 #include <psapi.h>
 #include <gdiplus.h>
+#ifdef interface
+#undef interface
+#endif
 #pragma comment(lib, "Gdiplus.lib")
 #pragma comment(lib, "Psapi.lib")
 #include <cstdio>
