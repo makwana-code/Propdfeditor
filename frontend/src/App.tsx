@@ -650,7 +650,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText('');
     pageCacheRef.current.clear();
     if (opened) await api.closePdf(opened.documentId).catch(() => false);
-    setOpened(null); setPageCount(0); setPage(0); setCanUndo(next.canUndo); setCanRedo(next.canRedo); setDocumentRevision(value=>value+1);
+    setOpened(null); setPageCount(0); setPage(0); setCanUndo(false); setCanRedo(false); setDocumentRevision(value=>value+1);
     setStatus('Open a PDF stored on this computer.');
   }
   async function openPdf() {
@@ -660,7 +660,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       if (!next) return;
       if (opened) await api.closePdf(opened.documentId).catch(() => false);
       pageCacheRef.current.clear();
-      setOpened(next); setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setPage(0); setCanUndo(false); setCanRedo(false); setDocumentRevision(value=>value+1);
+      setOpened(next); setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setPage(0); setCanUndo(next.canUndo); setCanRedo(next.canRedo); setDocumentRevision(value=>value+1);
       const info = await api.getPdfInfo(next.documentId);
       setPageCount(info.pageCount);
       setStatus(`${next.recoveredSession?'Recovered previous editing session':'Opened locally'} · ${info.pageCount.toLocaleString()} pages · ${(next.sizeBytes / (1024 * 1024)).toFixed(1)} MB`);
