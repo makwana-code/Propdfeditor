@@ -116,19 +116,6 @@ try {
   if (fs.readFileSync(imagePpm).equals(fs.readFileSync(imageOriginalPpm))) throw new Error('Inserted JPEG did not change rendered page pixels.');
   for (const shape of ['rect', 'ellipse']) {
     const shapePdf = path.join(dir, 'drawn-' + shape + '.pdf');
-    execFileSync(exe, ['draw-' + shape, pdf, shapePdf, '0', '60', '50', '120', '80', '2', '20', '80', '220'], { encoding: 'utf8' });
-    const shapeInfo = JSON.parse(execFileSync(exe, ['info', shapePdf], { encoding: 'utf8' }).trim());
-    if (shapeInfo.pageCount !== 1) throw new Error(shape + ' drawing changed the page count.');
-    const shapeText = execFileSync(exe, ['text', shapePdf, '0'], { encoding: 'utf8' }).trim();
-    if (!shapeText.includes('PDFium offline smoke test')) throw new Error(shape + ' drawing did not preserve existing page text.');
-    const shapePpm = path.join(dir, 'drawn-' + shape + '.ppm');
-    execFileSync(exe, ['render', shapePdf, '0', shapePpm], { encoding: 'utf8' });
-    const basePpm = path.join(dir, 'draw-' + shape + '-base.ppm');
-    execFileSync(exe, ['render', pdf, '0', basePpm], { encoding: 'utf8' });
-    if (fs.readFileSync(shapePpm).equals(fs.readFileSync(basePpm))) throw new Error(shape + ' vector drawing did not change rendered pixels.');
-  }
-  for (const shape of ['rect', 'ellipse']) {
-    const shapePdf = path.join(dir, 'drawn-' + shape + '.pdf');
     const shapeResult = JSON.parse(execFileSync(exe, ['draw-' + shape, pdf, shapePdf, '0', '60', '50', '120', '80', '2', '20', '80', '220'], { encoding: 'utf8' }).trim());
     if (!shapeResult.saved || shapeResult.shape !== (shape === 'rect' ? 'rectangle' : 'ellipse')) throw new Error(shape + ' drawing did not report a successful export.');
     const shapeInfo = JSON.parse(execFileSync(exe, ['info', shapePdf], { encoding: 'utf8' }).trim());
