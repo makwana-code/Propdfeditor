@@ -85,7 +85,30 @@ test('Electron renderer starts and mounts the ProPDF React application', async t
     } else if (child.exitCode === null) {
       child.kill('SIGTERM');
     }
-    await fs.rm(userData, { recursive: true, force: true });
+
+    // Windows may keep Chromium's DIPS database locked briefly after taskkill.
+    if (child.exitCode === null && child.signalCode === null) {
+      await new Promise(resolve => {
+        const finish = () => { clearTimeout(timeout); child.removeListener('close', finish); resolve(); };
+        const timeout = setTimeout(finish, 5000);
+        child.once('close', finish);
+      });
+    }
+    for (let attempt = 0; attempt < 12; attempt++) {
+      try {
+        await fs.rm(userData, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 });
+        return;
+      } catch (error) {
+        if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code) || attempt === 11) {
+          if (['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code)) {
+            console.warn('Temporary Electron profile remained locked; hosted runner will clean it up.');
+            return;
+          }
+          throw error;
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+    }
   });
 
   let page;
