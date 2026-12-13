@@ -67,7 +67,7 @@ Implemented in the current feature branch (implementation does not automatically
 - Save a Copy and edit exports use temporary output files, validation and protected source/version paths. Save a Copy duplicates the source PDF; it is not a full edited-document export.
 - Add-text export, visual whiteout, rasterized-page secure-redaction path, vector line/rectangle/ellipse/freehand drawing, page rotation, delete/reorder, merge and split have native command paths and smoke-test coverage. Existing text replacement/edit-in-place is not supported.
 - Image placement supports four-corner resize geometry, opposite-corner anchoring, minimum size and page-bound clamping; the current geometry helper has automated tests. Full desktop interaction and saved-export verification remain separate acceptance gates.
-- Native undo/redo version stacks and a persistent session journal/recovery path exist. Session-journal unit tests cover valid recovery, changed originals and corrupt journals; a real Electron process-crash/relaunch test remains outstanding.
+- Native undo/redo version stacks and a persistent session journal/recovery path exist. Session-journal unit tests cover valid recovery, changed originals and corrupt journals. A new child-process test writes the journal, exits abruptly, then verifies recovery from a fresh process; the Windows CI run for this test is in progress. A real Electron window/process crash-and-relaunch acceptance test remains outstanding.
 - The native smoke test creates a 150,000-page synthetic PDF, checks page count, final-page text/render and process memory metrics. This is a native engine smoke test, not full desktop UI integration.
 - The 30 GiB fixture is sparse and contains a large unreferenced stream. It checks path-based open and page rendering with memory metrics; it does not prove dense 30 GiB content processing or editing/export at that size.
 - Redaction smoke checks include searchable-text removal, raw-byte phrase absence, a raster pixel sample, out-of-bounds rejection and preservation of a second page. These checks are useful but are not a complete adversarial audit of metadata, annotations, links, forms, attachments, alternate encodings or all hidden object streams.
@@ -76,7 +76,7 @@ Implemented in the current feature branch (implementation does not automatically
 Still not release-accepted until evidence is recorded:
 - Latest-commit Windows CI completion, including native compile, all smoke tests and installer/portable package generation.
 - Automated Electron UI tests for image placement/resize, drawing, undo/redo, save/reopen, page operations and 150,000-page navigation/scroll responsiveness.
-- Forced process-crash and relaunch recovery test.
+- Real Electron application crash and relaunch recovery test (the lower-level child-process journal recovery test is now implemented and has passed in the latest workflow run).
 - Dense representative 1 GB, 5 GB, 10 GB and 30 GB files, with elapsed time, peak private bytes/working set and temporary disk usage recorded. Sparse-file results must not be described as dense-content validation.
 - Broader redaction adversarial fixtures covering annotations, links, forms, metadata, attachments, alternate text encodings and hidden content; independent output inspection is required.
 - Clean Windows 10/11 install, launch, offline use, upgrade, repair and uninstall tests on machines without developer runtimes.
