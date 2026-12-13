@@ -277,7 +277,7 @@ try {
   const redactedPagePpm = path.join(dir, 'redacted-page.ppm');
   const redactedPageInfo = JSON.parse(execFileSync(exe, ['render', redactedTwoPagePdf, '0', redactedPagePpm], { encoding: 'utf8' }).trim());
   const redactedPixels = fs.readFileSync(redactedPagePpm);
-  const twoPageRedactedHeaderEnd = redactedPixels.indexOf(Buffer.from('\\n255\\n', 'ascii'));
+  const twoPageRedactedHeaderEnd = redactedPixels.indexOf(Buffer.from('\n255\n', 'ascii'));
   if (twoPageRedactedHeaderEnd < 0 || redactedPageInfo.width !== 300 || redactedPageInfo.height !== 200) {
     throw new Error('Could not inspect rasterized redaction output.');
   }
