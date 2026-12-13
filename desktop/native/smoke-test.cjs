@@ -268,8 +268,26 @@ try {
   execFileSync(exe, ['redact-raster', twoPagePdf, redactedTwoPagePdf, '0', '20', '80', '200', '40'], { encoding: 'utf8' });
   const redactedFirstPageText = execFileSync(exe, ['text', redactedTwoPagePdf, '0'], { encoding: 'utf8' }).trim();
   const preservedSecondPageText = execFileSync(exe, ['text', redactedTwoPagePdf, '1'], { encoding: 'utf8' }).trim();
-  if (redactedFirstPageText.includes('PAGE ONE')) throw new Error('Redaction left original text on the selected page.');
+  if (redactedFirstPageText.trim().length !== 0) throw new Error('Redaction left extractable text on the selected page.');
   if (!preservedSecondPageText.includes('PAGE TWO')) throw new Error('Redaction damaged the non-selected page.');
+  const redactedRawBytes = fs.readFileSync(redactedTwoPagePdf);
+  if (redactedRawBytes.includes(Buffer.from('PAGE ONE', 'ascii'))) {
+    throw new Error('Adversarial redaction check found the original confidential phrase in raw PDF bytes.');
+  }
+  const redactedPagePpm = path.join(dir, 'redacted-page.ppm');
+  const redactedPageInfo = JSON.parse(execFileSync(exe, ['render', redactedTwoPagePdf, '0', redactedPagePpm], { encoding: 'utf8' }).trim());
+  const redactedPixels = fs.readFileSync(redactedPagePpm);
+  const redactedHeaderEnd = redactedPixels.indexOf(Buffer.from('\\n255\\n', 'ascii'));
+  if (redactedHeaderEnd < 0 || redactedPageInfo.width !== 300 || redactedPageInfo.height !== 200) {
+    throw new Error('Could not inspect rasterized redaction output.');
+  }
+  const redactedDataOffset = redactedHeaderEnd + 5;
+  const confidentialPixelOffset = redactedDataOffset + (100 * redactedPageInfo.width + 50) * 3;
+  if (redactedPixels[confidentialPixelOffset] !== 255 ||
+      redactedPixels[confidentialPixelOffset + 1] !== 255 ||
+      redactedPixels[confidentialPixelOffset + 2] !== 255) {
+    throw new Error('Adversarial redaction check found non-white pixels inside the protected text region.');
+  }
   const reorderedPdf = path.join(dir, 'reordered-pages.pdf');
   execFileSync(exe, ['reorder-pages', twoPagePdf, reorderedPdf, '2,1'], { encoding: 'utf8' });
   const reorderedInfo = JSON.parse(execFileSync(exe, ['info', reorderedPdf], { encoding: 'utf8' }).trim());
