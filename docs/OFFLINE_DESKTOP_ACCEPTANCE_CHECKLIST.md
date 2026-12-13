@@ -58,27 +58,28 @@ This checklist is the release gate. Mark an item PASS only when a recorded autom
 For each run record: app version, commit SHA, Windows edition/build, CPU, RAM, free disk, GPU, input file size/page count/features, operation sequence, elapsed times, peak memory, peak temp storage, result, and attached sanitized logs.
 
 
-## Current implementation notes (2026-12-11)
+## Current implementation notes (2026-12-13)
 
-Implemented on `feature/offline-30gb-150k-pages`:
-- Electron local-file open and PDFium page-count lookup.
-- Single-page raster rendering with an 8 MP raster limit.
-- Two-page LRU raster cache with one adjacent-page prefetch (partial viewer virtualization; not a thumbnail grid).
-- Page-level text extraction with a 500,000-character native page limit and 2 MB IPC output limit.
-- Current-page text search (not whole-document indexing/search).
-- Keyboard page navigation (arrow keys/PageUp/PageDown) and zoom (+/-).
-- Save a Copy using a disk-backed copy to a sibling temporary file, disk-space preflight, source-change checks, size verification and rename publication.
-- Native smoke fixture verifies page text extraction, add-text, edited PDF save/reopen, and rendering.
-- Native text insertion supports printable ASCII text, a selected zero-based page, X/Y coordinates in PDF points, and font size 1–300 pt. Export is a separate file; the original is preserved.
-- The add-text export path reopens the output, checks page count and confirms the inserted text is extractable before publishing the destination.
+Implemented in the current feature branch (implementation does not automatically mean release acceptance):
+- Electron local-file open through PDFium's path-based file API; bounded page rendering and page-level text extraction limits.
+- Two-page LRU raster cache with adjacent-page prefetch; this is partial virtualization, not a complete virtualized thumbnail grid.
+- Current-page search and keyboard page navigation; whole-document indexing/search is not implemented.
+- Save a Copy and edit exports use temporary output files, validation and protected source/version paths. Save a Copy duplicates the source PDF; it is not a full edited-document export.
+- Add-text export, visual whiteout, rasterized-page secure-redaction path, vector line/rectangle/ellipse/freehand drawing, page rotation, delete/reorder, merge and split have native command paths and smoke-test coverage. Existing text replacement/edit-in-place is not supported.
+- Image placement supports four-corner resize geometry, opposite-corner anchoring, minimum size and page-bound clamping; the current geometry helper has automated tests. Full desktop interaction and saved-export verification remain separate acceptance gates.
+- Native undo/redo version stacks and a persistent session journal/recovery path exist. Session-journal unit tests cover valid recovery, changed originals and corrupt journals; a real Electron process-crash/relaunch test remains outstanding.
+- The native smoke test creates a 150,000-page synthetic PDF, checks page count, final-page text/render and process memory metrics. This is a native engine smoke test, not full desktop UI integration.
+- The 30 GiB fixture is sparse and contains a large unreferenced stream. It checks path-based open and page rendering with memory metrics; it does not prove dense 30 GiB content processing or editing/export at that size.
+- Redaction smoke checks include searchable-text removal, raw-byte phrase absence, a raster pixel sample, out-of-bounds rejection and preservation of a second page. These checks are useful but are not a complete adversarial audit of metadata, annotations, links, forms, attachments, alternate encodings or all hidden object streams.
+- The Windows workflow performs frontend type-checking, session-journal tests, coordinate/image-resize geometry tests, JavaScript syntax checks, PDFium compilation, native smoke tests and packaging when all preceding steps pass.
 
-These are implementation notes, not acceptance PASS results. Windows CI compilation and smoke verification must pass on the latest commit, and the packaged application still needs manual Windows install/launch tests. Save a Copy duplicates the original PDF; it does not export edits.
+Still not release-accepted until evidence is recorded:
+- Latest-commit Windows CI completion, including native compile, all smoke tests and installer/portable package generation.
+- Automated Electron UI tests for image placement/resize, drawing, undo/redo, save/reopen, page operations and 150,000-page navigation/scroll responsiveness.
+- Forced process-crash and relaunch recovery test.
+- Dense representative 1 GB, 5 GB, 10 GB and 30 GB files, with elapsed time, peak private bytes/working set and temporary disk usage recorded. Sparse-file results must not be described as dense-content validation.
+- Broader redaction adversarial fixtures covering annotations, links, forms, metadata, attachments, alternate text encodings and hidden content; independent output inspection is required.
+- Clean Windows 10/11 install, launch, offline use, upgrade, repair and uninstall tests on machines without developer runtimes.
+- Manual desktop interaction tests on a real Windows machine. These cannot be certified from source inspection or CI-only tests.
 
-Still not implemented or not validated:
-- Editing/replacing existing PDF content (current text tool only adds new text); image insertion, whiteout/redaction, drawing and page operations.
-- Autosave, undo/redo and crash recovery.
-- Full visible-page virtualization and lazy thumbnail grid (only the two-page raster cache/prefetch is implemented).
-- Whole-document search/indexing.
-- Encryption/password UX and broad malformed-PDF handling.
-- 30 GB / 150,000-page synthetic and representative stress tests.
-- Windows 10/11 installer/portable runtime tests on clean machines.
+Do not mark the checklist items above PASS until the named test has actually run and its result is recorded. Do not make 30 GiB or 150,000-page product-readiness claims from the current smoke tests alone.
