@@ -74,7 +74,7 @@ Implemented in the current feature branch (implementation does not automatically
 - The Windows workflow performs frontend type-checking, session-journal tests, coordinate/image-resize geometry tests, JavaScript syntax checks, PDFium compilation, native smoke tests and packaging when all preceding steps pass.
 
 Still not release-accepted until evidence is recorded:
-- Latest-commit Windows CI completion, including native compile, all smoke tests and installer/portable package generation.
+- Latest-commit Windows CI completion, including native compile, all smoke tests and installer/portable package generation (run 49130178488 is currently building the Windows installer/portable package).
 - Automated Electron UI tests for image placement/resize, drawing, undo/redo, save/reopen, page operations and 150,000-page navigation/scroll responsiveness.
 - Real Electron application crash and relaunch recovery test (the lower-level child-process journal recovery test is now implemented and has passed in the latest workflow run).
 - Dense representative 1 GB, 5 GB, 10 GB and 30 GB files, with elapsed time, peak private bytes/working set and temporary disk usage recorded. Sparse-file results must not be described as dense-content validation.
