@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pageNumberToIndex, pdfRectToScreenRect, screenPointToPdfPoint, screenRectToPdfRect } from './desktopGeometry.ts';
+import { pageNumberToIndex, pdfRectToScreenRect, resizeImageRect, screenPointToPdfPoint, screenRectToPdfRect } from './desktopGeometry.ts';
 
 test('screen rectangle maps to PDF points with bottom-left PDF origin', () => {
   assert.deepEqual(
@@ -41,4 +41,20 @@ test('150000-page desktop navigation accepts the final page and rejects invalid 
   assert.equal(pageNumberToIndex('0', 150000), null);
   assert.equal(pageNumberToIndex('150001', 150000), null);
   assert.equal(pageNumberToIndex('12.5', 150000), null);
+});
+
+test('image placement resize keeps the opposite corner fixed for all four handles', () => {
+  const source = { x: 20, y: 30, width: 80, height: 60 };
+  assert.deepEqual(resizeImageRect(source, 'nw', { x: -10, y: -5 }, { width: 200, height: 160 }), { x: 10, y: 25, width: 90, height: 65 });
+  assert.deepEqual(resizeImageRect(source, 'ne', { x: 10, y: -5 }, { width: 200, height: 160 }), { x: 20, y: 25, width: 90, height: 65 });
+  assert.deepEqual(resizeImageRect(source, 'sw', { x: -10, y: 5 }, { width: 200, height: 160 }), { x: 10, y: 30, width: 90, height: 65 });
+  assert.deepEqual(resizeImageRect(source, 'se', { x: 10, y: 5 }, { width: 200, height: 160 }), { x: 20, y: 30, width: 90, height: 65 });
+});
+
+test('image placement resize clamps to page bounds and preserves minimum dimensions', () => {
+  const source = { x: 20, y: 30, width: 80, height: 60 };
+  assert.deepEqual(resizeImageRect(source, 'se', { x: 500, y: 500 }, { width: 120, height: 100 }), { x: 20, y: 30, width: 100, height: 70 });
+  assert.deepEqual(resizeImageRect(source, 'nw', { x: 500, y: 500 }, { width: 120, height: 100 }), { x: 92, y: 82, width: 8, height: 8 });
+  assert.throws(() => resizeImageRect(source, 'se', { x: Number.NaN, y: 0 }, { width: 120, height: 100 }));
+  assert.throws(() => resizeImageRect(source, 'se', { x: 0, y: 0 }, { width: 120, height: 100 }, 0));
 });
