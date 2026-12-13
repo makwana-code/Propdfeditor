@@ -96,10 +96,22 @@ test('Electron renderer starts and mounts the ProPDF React application', async t
   }
 
   const expression = '({title:document.title,readyState:document.readyState,rootChildren:document.querySelector("#root")?.children.length??0,bodyText:document.body?.innerText?.trim()??"",appOrigin:location.origin})';
-  const state = await evaluateInPage(page.webSocketDebuggerUrl, expression);
+  const deadline = Date.now() + 20000;
+  let state;
+  let lastEvaluationError;
+  while (Date.now() < deadline) {
+    try {
+      state = await evaluateInPage(page.webSocketDebuggerUrl, expression);
+      if (state.rootChildren > 0 && state.bodyText.length > 0) break;
+    } catch (error) {
+      lastEvaluationError = String(error.message || error);
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  assert.ok(state, 'Could not read Electron renderer state: ' + (lastEvaluationError || 'no renderer response'));
   assert.equal(state.title, 'ProPDF');
   assert.equal(state.readyState, 'complete');
-  assert.ok(state.rootChildren > 0, 'React did not mount content into #root.');
+  assert.ok(state.rootChildren > 0, 'React did not mount content into #root after waiting 20 seconds.');
   assert.ok(state.bodyText.length > 0, 'The renderer mounted an empty application shell.');
   assert.equal(state.appOrigin, 'app://renderer');
 });
