@@ -281,8 +281,8 @@ try {
   if (twoPageRedactedHeaderEnd < 0 || redactedPageInfo.width !== 300 || redactedPageInfo.height !== 200) {
     throw new Error('Could not inspect rasterized redaction output.');
   }
-  const redactedDataOffset = twoPageRedactedHeaderEnd + 5;
-  const confidentialPixelOffset = redactedDataOffset + (100 * redactedPageInfo.width + 50) * 3;
+  const twoPageRedactedDataOffset = twoPageRedactedHeaderEnd + 5;
+  const confidentialPixelOffset = twoPageRedactedDataOffset + (100 * redactedPageInfo.width + 50) * 3;
   if (redactedPixels[confidentialPixelOffset] !== 255 ||
       redactedPixels[confidentialPixelOffset + 1] !== 255 ||
       redactedPixels[confidentialPixelOffset + 2] !== 255) {
