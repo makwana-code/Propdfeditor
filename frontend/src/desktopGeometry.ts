@@ -53,6 +53,35 @@ export function pdfRectToScreenRect(rect: Rect, page: Size, viewport: Size): Rec
   };
 }
 
+export type ImageResizeCorner = 'nw' | 'ne' | 'sw' | 'se';
+
+/** Resize a screen-space image placement while keeping the opposite corner fixed. */
+export function resizeImageRect(
+  rect: Rect,
+  corner: ImageResizeCorner,
+  delta: Point,
+  bounds: Size,
+  minimumSize = 8
+): Rect {
+  assertSize(bounds, "Resize bounds");
+  if (![rect.x, rect.y, rect.width, rect.height, delta.x, delta.y, minimumSize].every(Number.isFinite) ||
+      rect.width <= 0 || rect.height <= 0 || minimumSize <= 0) {
+    throw new Error("Image resize geometry must contain finite positive dimensions.");
+  }
+  const minWidth = Math.min(minimumSize, bounds.width);
+  const minHeight = Math.min(minimumSize, bounds.height);
+  const left0 = Math.max(0, Math.min(bounds.width - minWidth, rect.x));
+  const top0 = Math.max(0, Math.min(bounds.height - minHeight, rect.y));
+  const right0 = Math.max(left0 + minWidth, Math.min(bounds.width, rect.x + rect.width));
+  const bottom0 = Math.max(top0 + minHeight, Math.min(bounds.height, rect.y + rect.height));
+  let left = left0, top = top0, right = right0, bottom = bottom0;
+  if (corner.includes('w')) left = Math.max(0, Math.min(right - minWidth, left0 + delta.x));
+  else right = Math.max(left + minWidth, Math.min(bounds.width, right0 + delta.x));
+  if (corner.includes('n')) top = Math.max(0, Math.min(bottom - minHeight, top0 + delta.y));
+  else bottom = Math.max(top + minHeight, Math.min(bounds.height, bottom0 + delta.y));
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
 export function pageNumberToIndex(value: string | number, pageCount: number): number | null {
   if (!Number.isSafeInteger(pageCount) || pageCount < 1) return null;
   const pageNumber = typeof value === 'number' ? value : Number(value);
