@@ -30,6 +30,11 @@ jobs:
       - name: Type-check frontend editor
         working-directory: frontend
         run: npm run typecheck
+      - name: Build local renderer for Electron integration smoke test
+        working-directory: desktop
+        run: npm run build:web
+      - name: Test Electron renderer startup and React mount
+        run: node --test desktop/electron-startup.test.cjs
       - name: Test persistent PDF session journal and recovery
         run: node --test desktop/session-journal.test.cjs
       - name: Test abrupt process-exit session recovery
