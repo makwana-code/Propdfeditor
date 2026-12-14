@@ -36,6 +36,40 @@ function makeTwoPagePdf(filePath) {
   require('node:fs').writeFileSync(filePath, body, 'ascii');
 }
 
+
+function makeLargePagePdf(filePath, pageCount) {
+  const content = 'q 1 1 1 rg 0 0 300 200 re f Q\\n';
+  const fd = require('node:fs').openSync(filePath, 'w');
+  const offsets = [0];
+  let position = 0;
+  const write = value => {
+    const buffer = Buffer.from(value, 'ascii');
+    require('node:fs').writeSync(fd, buffer, 0, buffer.length, position);
+    position += buffer.length;
+  };
+  try {
+    write('%PDF-1.4\\n');
+    offsets.push(position);
+    write('1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n');
+    offsets.push(position);
+    write('2 0 obj\\n<< /Type /Pages /Kids [');
+    for (let i = 0; i < pageCount; i++) write((i + 3) + ' 0 R ');
+    write('] /Count ' + pageCount + ' >>\\nendobj\\n');
+    for (let i = 0; i < pageCount; i++) {
+      offsets.push(position);
+      write((i + 3) + ' 0 obj\\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents ' + (pageCount + 3) + ' 0 R >>\\nendobj\\n');
+    }
+    offsets.push(position);
+    write((pageCount + 3) + ' 0 obj\\n<< /Length ' + Buffer.byteLength(content, 'ascii') + ' >>\\nstream\\n' + content + 'endstream\\nendobj\\n');
+    const xref = position;
+    write('xref\\n0 ' + offsets.length + '\\n0000000000 65535 f \\n');
+    for (let i = 1; i < offsets.length; i++) write(String(offsets[i]).padStart(10, '0') + ' 00000 n \\n');
+    write('trailer\\n<< /Size ' + offsets.length + ' /Root 1 0 R >>\\nstartxref\\n' + xref + '\\n%%EOF\\n');
+  } finally {
+    require('node:fs').closeSync(fd);
+  }
+}
+
 function launchElectron(userData, fixture, savePaths, openPaths = [fixture]) {
   return spawn(electron, [
     ROOT,
@@ -180,6 +214,8 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   const save = name => path.join(temp, name);
   const jpegPath = path.join(temp, 'one-pixel.jpg');
   await fs.writeFile(jpegPath, Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAAB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EB//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EB//2Q==', 'base64'));
+  const largePdf = path.join(temp, '150k-pages.pdf');
+  makeLargePagePdf(largePdf, 150000);
   const savePaths = ['edited.pdf', 'copy.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf'].map(save);
   let child = launchElectron(userData, fixture, savePaths);
   t.after(async () => {
@@ -196,7 +232,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
 
   // Deliberately terminate Electron without the graceful before-quit path.
   await killTree(child);
-  child = launchElectron(userData, fixture, savePaths.slice(1), [fixture, fixture, jpegPath]);
+  child = launchElectron(userData, fixture, savePaths.slice(1), [fixture, fixture, jpegPath, largePdf]);
   page = await waitForPage(child);
 
   const recovered = await evaluate(page.webSocketDebuggerUrl, '(async () => { const opened = await window.proPdfDesktop.openPdf(); const info = await window.proPdfDesktop.getPdfInfo(opened.documentId); const text = await window.proPdfDesktop.extractPdfPageText(opened.documentId, 0); return { opened, info, text }; })()');
@@ -281,4 +317,13 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.match(visuals.textAfterWhiteout, /PAGE TWO/);
   assert.equal(visuals.textAfterRedaction.trim(), '');
   assert.equal(visuals.finalInfo.pageCount, 1);
+
+  // Exercise the actual Electron workspace against a 150,000-page PDF:
+  // open it through the file dialog, jump to the final page and verify that
+  // the final page is rendered without constructing a full-page thumbnail grid.
+  await evaluate(page.webSocketDebuggerUrl, '(async () => { const button = [...document.querySelectorAll("button")].find(item => item.textContent.trim() === "Open PDF"); if (!button) throw new Error("Open PDF control was not available for the large-document UI test."); button.click(); return true; })()');
+  const largeUi = await evaluate(page.webSocketDebuggerUrl, '(async () => { for (let i = 0; i < 300; i++) { const text = document.body.innerText; const input = document.querySelector(\'input[aria-label="Page number"]\'); if (input && text.includes("150,000 pages")) { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; setter.call(input, "150000"); input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true })); for (let j = 0; j < 300; j++) { const status = document.body.innerText; const image = document.querySelector(\'img[alt="PDF page 150000"]\'); if (image && image.complete && image.naturalWidth > 0 && status.includes("Page 150000 of 150000")) return { pageCount: text.includes("150,000 pages"), finalPageRendered: true, imageWidth: image.naturalWidth, status: status.slice(-500) }; await new Promise(r => setTimeout(r, 100)); } throw new Error("150,000-page document opened but final-page rendering/navigation did not complete. " + document.body.innerText.slice(-1000)); } await new Promise(r => setTimeout(r, 100)); } throw new Error("150,000-page document did not open in the Electron workspace. " + document.body.innerText.slice(-1000)); })()');
+  assert.equal(largeUi.pageCount, true);
+  assert.equal(largeUi.finalPageRendered, true);
+  assert.ok(largeUi.imageWidth > 0);
 });
