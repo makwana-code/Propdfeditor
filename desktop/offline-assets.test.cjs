@@ -37,5 +37,9 @@ test('offline renderer contains every local Tesseract worker, core and language 
   assert.match(appSource, /langPath:\s*localAsset\('lang'\)/, 'OCR language models must resolve from the app-local bundle.');
   assert.match(appSource, /workerBlobURL:\s*false/, 'Packaged offline OCR must not create a blob worker that bypasses the local worker URL.');
 
+  assert.match(appSource, /async function runNativeWorkspaceOcr\\(\\)/, 'Large-PDF workspace must expose a local OCR action.');
+  assert.match(appSource, /worker\\.recognize\\(preview\\)/, 'Large-PDF OCR must recognize the locally rendered current page.');
+  assert.match(appSource, /ocrTextByPage\\[page\\]/, 'OCR text must be retained for page-local search.');
+
   console.log('Verified local OCR assets: worker, ' + javascriptVariants.length + ' WASM variants, and eng/hin/guj language models.');
 });
