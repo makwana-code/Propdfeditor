@@ -143,8 +143,10 @@ async function dispatchMouseSequence(url, events) {
             type: event.type,
             x: event.x,
             y: event.y,
-            button: event.button || 'left',
-            buttons: event.type === 'mouseReleased' || event.button === 'none' ? 0 : 1,
+            button: event.button || (event.type === 'mouseMoved' ? 'none' : 'left'),
+            buttons: Number.isInteger(event.buttons)
+              ? event.buttons
+              : event.type === 'mousePressed' ? 1 : event.type === 'mouseReleased' ? 0 : 0,
             clickCount: 1
           }
         }));
@@ -221,7 +223,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   await dispatchMouseSequence(page.webSocketDebuggerUrl, [
     { type: 'mouseMoved', x: dragStart.x, y: dragStart.y, button: 'none' },
     { type: 'mousePressed', x: dragStart.x, y: dragStart.y },
-    { type: 'mouseMoved', x: dragEnd.x, y: dragEnd.y },
+    { type: 'mouseMoved', x: dragEnd.x, y: dragEnd.y, buttons: 1 },
     { type: 'mouseReleased', x: dragEnd.x, y: dragEnd.y }
   ]);
   const placedRect = await evaluate(page.webSocketDebuggerUrl, '(async () => { await new Promise(r => setTimeout(r, 100)); const input = document.querySelector(\'input[aria-label="Image placement"]\'); const handle = document.querySelector(\'button[aria-label="Resize image placement se"]\'); if (!input || !handle) throw new Error("Image placement or resize handle was not rendered after drag."); const r = handle.getBoundingClientRect(); return { value: input.value, handle: { x: r.x + r.width / 2, y: r.y + r.height / 2 } }; })()');
@@ -231,7 +233,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   await dispatchMouseSequence(page.webSocketDebuggerUrl, [
     { type: 'mouseMoved', x: placedRect.handle.x, y: placedRect.handle.y, button: 'none' },
     { type: 'mousePressed', x: placedRect.handle.x, y: placedRect.handle.y },
-    { type: 'mouseMoved', x: placedRect.handle.x + 24, y: placedRect.handle.y + 18 },
+    { type: 'mouseMoved', x: placedRect.handle.x + 24, y: placedRect.handle.y + 18, buttons: 1 },
     { type: 'mouseReleased', x: placedRect.handle.x + 24, y: placedRect.handle.y + 18 }
   ]);
   const resizedValue = await evaluate(page.webSocketDebuggerUrl, '(async () => { await new Promise(r => setTimeout(r, 100)); return document.querySelector(\'input[aria-label="Image placement"]\')?.value || ""; })()');
