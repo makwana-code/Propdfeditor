@@ -619,6 +619,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [freehandPoints, setFreehandPoints] = useState<Array<{x:number;y:number}>>([]);
   const freehandPointsRef = useRef<Array<{x:number;y:number}>>([]);
   const [extractedText, setExtractedText] = useState('');
+  const [ocrLanguage, setOcrLanguage] = useState('eng');
+  const [ocrTextByPage, setOcrTextByPage] = useState<Record<number, string>>({});
   const [textBusy, setTextBusy] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [insertText, setInsertText] = useState('');
@@ -911,6 +913,35 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       setTextBusy(false);
     }
   }
+
+  async function runNativeWorkspaceOcr() {
+    if (!opened || !preview) return;
+    setTextBusy(true); setError('');
+    let worker: any = null;
+    try {
+      const { createWorker } = await import('tesseract.js');
+      const localAsset = (relativePath: string) => new URL('./tesseract/' + relativePath, window.location.href).toString();
+      worker = await createWorker(ocrLanguage, 1, {
+        workerPath: localAsset('worker.min.js'),
+        corePath: localAsset('core'),
+        langPath: localAsset('lang'),
+        workerBlobURL: false
+      });
+      await worker.setParameters({ preserve_interword_spaces: '1', user_defined_dpi: '300' });
+      const result: any = await worker.recognize(preview);
+      const recognized = String(result.data?.text || '').trim();
+      setOcrTextByPage(previous => ({ ...previous, [page]: recognized }));
+      setExtractedText(recognized);
+      setStatus(recognized
+        ? 'Offline OCR complete · page ' + (page + 1) + ' · ' + recognized.length.toLocaleString() + ' characters recognized. OCR text is available for page search and copy.'
+        : 'Offline OCR completed · no readable text detected on page ' + (page + 1) + '.');
+    } catch (e) {
+      setError('Offline OCR failed: ' + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      if (worker) await worker.terminate().catch(() => undefined);
+      setTextBusy(false);
+    }
+  }
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (!opened || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -935,10 +966,11 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     if (!opened || !query) { setFindResult('Enter text to find on this page.'); return; }
     setTextBusy(true); setFindResult('Searching current page…'); setError('');
     try {
-      const text = await api.extractPdfPageText(opened.documentId, page);
+      const nativeText = await api.extractPdfPageText(opened.documentId, page);
+      const text = nativeText.trim() ? nativeText : (ocrTextByPage[page] || '');
       setExtractedText(text);
       const index = text.toLocaleLowerCase().indexOf(query.toLocaleLowerCase());
-      setFindResult(index >= 0 ? `Found on page ${page + 1} (character ${index + 1}).` : 'No match on this page.');
+      setFindResult(index >= 0 ? `Found on page ${page + 1} (character ${index + 1})${nativeText.trim() ? '' : ' in OCR text'}.` : 'No match on this page.');
     } catch (e) {
       setFindResult('');
       setError(e instanceof Error ? e.message : String(e));
@@ -1041,6 +1073,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <input aria-label="Split page range" placeholder="Split range: 1-5" value={splitRangeInput} onChange={e=>setSplitRangeInput(e.target.value)} disabled={!opened||busy} style={{width:112,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void splitSelectedPages()} disabled={!opened||busy||!splitRangeInput.trim()}>Split Pages & Export</button>
       <button style={buttonStyle} onClick={()=>void extractCurrentPageText()} disabled={!opened||busy||textBusy}>Extract Page Text</button>
+      <select aria-label="Offline OCR language" value={ocrLanguage} onChange={event=>setOcrLanguage(event.target.value)} disabled={!opened||busy||textBusy} style={{padding:8,border:'1px solid #cbd5e1',borderRadius:7}}><option value="eng">OCR English</option><option value="hin">OCR Hindi</option><option value="guj">OCR Gujarati</option><option value="eng+hin">OCR English + Hindi</option><option value="eng+guj">OCR English + Gujarati</option><option value="eng+hin+guj">OCR English + Hindi + Gujarati</option></select>
+      <button style={buttonStyle} onClick={()=>void runNativeWorkspaceOcr()} disabled={!opened||!preview||busy||textBusy}>Run Offline OCR on Current Page</button>
       <input aria-label="Find text on current page" placeholder="Find on page…" value={findQuery} onChange={e=>setFindQuery(e.target.value)} disabled={!opened||busy} style={{width:145,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void findOnCurrentPage()} disabled={!opened||busy||textBusy||!findQuery.trim()}>Find</button>
       <button style={buttonStyle} onClick={()=>void closeCurrent()} disabled={!opened||busy}>Close</button>
