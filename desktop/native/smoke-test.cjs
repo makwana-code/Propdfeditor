@@ -53,9 +53,9 @@ function makeTwoPagePdf(filePath) {
     body += object;
   }
   const xref = Buffer.byteLength(body, 'ascii');
-  body += 'xref\n0 8\n0000000000 65535 f \n';
-  for (let i = 1; i <= 7; i++) body += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
-  body += 'trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
+  body += 'xref\n0 10\n0000000000 65535 f \n';
+  for (let i = 1; i <= 9; i++) body += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+  body += 'trailer\n<< /Size 10 /Root 1 0 R /Info 9 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
   fs.writeFileSync(filePath, body, 'ascii');
 }
 
