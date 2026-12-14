@@ -193,8 +193,13 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
 
   const id = JSON.stringify(recovered.opened.documentId);
 
-  // Open the PDF through the React UI as well as the IPC recovery path so
-  // the component owns the active document and renders its interactive preview.
+  // Switch from the default editor into the native page-at-a-time workspace.
+  // The regular editor's file picker is a browser input; the native workspace
+  // uses the deterministic Electron dialog that this test controls.
+  await evaluate(page.webSocketDebuggerUrl, '(async () => { const button = [...document.querySelectorAll("button")].find(item => item.textContent.includes("Large PDF workspace (beta)")); if (!button) throw new Error("Large PDF workspace entry was not available."); button.click(); for (let i = 0; i < 30; i++) { if ([...document.querySelectorAll("button")].some(item => item.textContent.trim() === "Choose PDF")) return true; await new Promise(r => setTimeout(r, 50)); } throw new Error("Native workspace did not mount."); })()');
+
+  // Open the PDF through the native workspace UI so React owns the document
+  // state and renders its interactive preview.
   await evaluate(page.webSocketDebuggerUrl, '(async () => { const button = [...document.querySelectorAll("button")].find(item => item.textContent.trim() === "Choose PDF"); if (!button) throw new Error("Choose PDF button was not available for UI interaction test."); button.click(); return true; })()');
 
   // Exercise the real React preview surface with Chromium pointer input:
