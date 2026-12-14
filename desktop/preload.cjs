@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
   savePdfCopy: (documentId) => ipcRenderer.invoke('desktop:save-pdf-copy', documentId),
   addText: (documentId, pageIndex, x, y, fontSize, text) =>
     ipcRenderer.invoke('desktop:add-text', documentId, pageIndex, x, y, fontSize, text),
+  addOcrText: (documentId, pageIndex, x, y, fontSize, text) => ipcRenderer.invoke('desktop:add-ocr-text', documentId, pageIndex, x, y, fontSize, text),
   replaceTextObject: (documentId, pageIndex, original, text) => ipcRenderer.invoke('desktop:replace-text-object', documentId, pageIndex, original, text),
   secureRedactRect: (documentId, pageIndex, x, y, width, height) => ipcRenderer.invoke('desktop:secure-redact-rect', documentId, pageIndex, x, y, width, height),
   insertImage: (documentId, pageIndex, x, y, width, height) =>
