@@ -640,6 +640,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [error, setError] = useState('');
   const [status, setStatus] = useState('Open a PDF stored on this computer.');
   const requestRef = useRef(0);
+  const lastAnnouncedPageRef = useRef<{ documentId: string | null; page: number }>({ documentId: null, page: -1 });
   // Keep at most two rendered pages (current + one neighbour) in memory.
   // This is a bounded LRU cache; it never grows with the document page count.
   const pageCacheRef = useRef<Map<number, { dataUrl: string; metadata: { width: number; height: number; widthPoints: number; heightPoints: number }; usedAt: number }>>(new Map());
@@ -948,13 +949,15 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     if (!opened || pageCount < 1) return;
     const request = ++requestRef.current;
     let active = true;
+    const shouldAnnouncePage = lastAnnouncedPageRef.current.documentId !== opened.documentId || lastAnnouncedPageRef.current.page !== page;
+    lastAnnouncedPageRef.current = { documentId: opened.documentId, page };
     const cached = pageCacheRef.current.get(page);
     if (cached) {
       cached.usedAt = ++cacheClockRef.current;
       setPreview(cached.dataUrl);
       setPageDimensions(cached.metadata);
       setBusy(false);
-      setStatus(`Page ${page + 1} of ${pageCount.toLocaleString()} · loaded from local page cache`);
+      if (shouldAnnouncePage) setStatus(`Page ${page + 1} of ${pageCount.toLocaleString()} · loaded from local page cache`);
     } else {
       setBusy(true); setError('');
       api.renderPdfPage(opened.documentId, page).then(result => {
@@ -972,7 +975,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
           pageCacheRef.current.delete(oldestPage);
         }
         setPreview(dataUrl);
-        setStatus(`Page ${page + 1} of ${pageCount.toLocaleString()} · ${result.metadata.width} × ${result.metadata.height} px`);
+        if (shouldAnnouncePage) setStatus(`Page ${page + 1} of ${pageCount.toLocaleString()} · ${result.metadata.width} × ${result.metadata.height} px`);
         // Warm exactly one adjacent page in the background. The two-entry LRU
         // keeps this prefetch bounded even when the document has 150k pages.
         const neighbour = page + 1 < pageCount ? page + 1 : page - 1;
