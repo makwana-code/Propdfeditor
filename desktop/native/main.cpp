@@ -335,6 +335,72 @@ int wmain(int argc, wchar_t** argv) {
     return 0;
   }
 
+  // Experimental exact-object replacement. Never guess a partial text run.
+  if (command == L"replace-text-object" && argc == 7) {
+    auto countObjects = reinterpret_cast<int (__cdecl *)(FPDF_PAGE)>(GetProcAddress(pdf.dll, "FPDFPage_CountObjects"));
+    auto getObject = reinterpret_cast<FPDF_PAGEOBJECT (__cdecl *)(FPDF_PAGE, int)>(GetProcAddress(pdf.dll, "FPDFPage_GetObject"));
+    auto getType = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT)>(GetProcAddress(pdf.dll, "FPDFPageObj_GetType"));
+    auto getText = reinterpret_cast<unsigned long (__cdecl *)(FPDF_PAGEOBJECT, FPDF_TEXTPAGE, unsigned short*, unsigned long)>(GetProcAddress(pdf.dll, "FPDFTextObj_GetText"));
+    FPDF_PAGE page = nullptr;
+    FPDF_TEXTPAGE textPage = nullptr;
+    auto cleanup = [&]() {
+      if (textPage) pdf.TextClosePage(textPage);
+      if (page) pdf.ClosePage(page);
+      pdf.CloseDocument(document); pdf.DestroyLibrary();
+    };
+    if (!countObjects || !getObject || !getType || !getText) {
+      fail("TEXT_OBJECT_API_UNAVAILABLE"); cleanup(); return 60;
+    }
+    wchar_t* end = nullptr;
+    const long index = wcstol(argv[4], &end, 10);
+    if (!end || end == argv[4] || *end || index < 0 || index >= pdf.GetPageCount(document) || !*argv[5] || !*argv[6] || _wcsicmp(argv[2], argv[3]) == 0) {
+      fail("INVALID_REPLACEMENT_ARGUMENTS"); cleanup(); return 61;
+    }
+    page = pdf.LoadPage(document, (int)index);
+    if (page) textPage = pdf.TextLoadPage(page);
+    if (!textPage) { fail("TEXT_PAGE_LOAD_FAILED"); cleanup(); return 62; }
+    FPDF_PAGEOBJECT match = nullptr;
+    int matches = 0;
+    for (int i = 0; i < countObjects(page); ++i) {
+      auto object = getObject(page, i);
+      if (!object || getType(object) != 1) continue;
+      const unsigned long bytes = getText(object, textPage, nullptr, 0);
+      if (bytes < 2 || bytes > 2097152 || bytes % 2) continue;
+      std::vector<unsigned short> buffer(bytes / 2 + 1, 0);
+      if (getText(object, textPage, buffer.data(), bytes) != bytes) continue;
+      if (std::wstring(reinterpret_cast<const wchar_t*>(buffer.data())) == argv[5]) { match = object; ++matches; }
+    }
+    pdf.TextClosePage(textPage); textPage = nullptr;
+    if (matches != 1) { fail("TEXT_OBJECT_NOT_UNIQUE"); cleanup(); return 63; }
+    if (!pdf.TextSetText(match, reinterpret_cast<const unsigned short*>(argv[6])) || !pdf.PageGenerateContent(page)) {
+      fail("TEXT_OBJECT_REPLACEMENT_FAILED"); cleanup(); return 64;
+    }
+    // Reject replacements that cannot be decoded with the original font.
+    textPage = pdf.TextLoadPage(page);
+    const unsigned long bytes = textPage ? getText(match, textPage, nullptr, 0) : 0;
+    if (bytes < 2 || bytes > 2097152 || bytes % 2) { fail("REPLACEMENT_TEXT_VERIFICATION_FAILED"); cleanup(); return 65; }
+    std::vector<unsigned short> verified(bytes / 2 + 1, 0);
+    if (getText(match, textPage, verified.data(), bytes) != bytes || std::wstring(reinterpret_cast<const wchar_t*>(verified.data())) != argv[6]) {
+      fail("REPLACEMENT_FONT_ENCODING_UNSUPPORTED"); cleanup(); return 65;
+    }
+    pdf.TextClosePage(textPage); textPage = nullptr;
+    const std::string outputPath = toUtf8(argv[3]);
+    FILE* output = nullptr;
+    // Exclusive creation protects existing files, including aliases of the input.
+    fopen_s(&output, outputPath.c_str(), "wbx");
+    if (!output) { fail("OUTPUT_CREATE_FAILED"); cleanup(); return 8; }
+    FileWriterContext writer{{1, writePdfBlock}, output, false};
+    const int saved = pdf.SaveAsCopy(document, &writer.interface, 0);
+    const int flushed = std::fflush(output);
+    const int closed = std::fclose(output);
+    cleanup();
+    if (!saved || writer.failed || flushed != 0 || closed != 0) {
+      std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+    }
+    std::cout << "{\"saved\":true,\"page\":" << index << "}" << std::endl;
+    return 0;
+  }
+
   if (command == L"add-text" && argc >= 9) {
     wchar_t* end = nullptr;
     const long pageIndex = wcstol(argv[4], &end, 10);
