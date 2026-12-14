@@ -1,4 +1,4 @@
-name: ProPDF Studio Offline Windows Build (local text export)
+name: ProPDF Studio Offline Windows Build
 
 on:
   workflow_dispatch:
@@ -8,6 +8,8 @@ on:
     paths:
       - 'desktop/**'
       - 'frontend/**'
+      - 'docs/**'
+      - 'README.md'
       - '.github/workflows/offline-desktop.yml'
   pull_request:
     branches:
@@ -15,10 +17,11 @@ on:
     paths:
       - 'desktop/**'
       - 'frontend/**'
+      - 'docs/**'
+      - 'README.md'
       - '.github/workflows/offline-desktop.yml'
 
-# Keep Windows package checks visible instead of cancelling a running build
-# whenever another commit is pushed. GitHub permits up to 100 queued runs.
+# Queue builds rather than cancelling a running Windows build after a new push.
 concurrency:
   group: offline-desktop-${{ github.workflow }}-${{ github.ref }}
   queue: max
@@ -37,10 +40,10 @@ jobs:
         uses: NuGet/setup-nuget@v2
       - name: Install frontend dependencies
         working-directory: frontend
-        run: npm install
+        run: npm install --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000
       - name: Install desktop packaging dependencies
         working-directory: desktop
-        run: npm install
+        run: npm install --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000
       - name: Type-check frontend editor
         working-directory: frontend
         run: npm run typecheck
@@ -79,6 +82,25 @@ jobs:
       - name: Build Windows installer and portable package
         working-directory: desktop
         run: npm run dist:win
+      - name: Validate Windows packages and write SHA-256 manifest
+        shell: pwsh
+        run: |
+          $packages = @(Get-ChildItem desktop/release -File -Filter '*.exe')
+          if ($packages.Count -lt 2) {
+            throw "Expected both NSIS installer and portable EXE; found $($packages.Count) executable(s)."
+          }
+          foreach ($package in $packages) {
+            if ($package.Length -lt 1MB) {
+              throw "Package is unexpectedly small: $($package.Name) ($($package.Length) bytes)."
+            }
+          }
+          $manifest = Join-Path (Resolve-Path desktop/release) 'SHA256SUMS.txt'
+          $lines = foreach ($package in $packages) {
+            $hash = (Get-FileHash $package.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($package.Name)"
+          }
+          $lines | Set-Content -Path $manifest -Encoding ascii
+          Get-Content $manifest
       - name: Upload desktop packages
         uses: actions/upload-artifact@v4
         with:
