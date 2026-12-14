@@ -967,10 +967,11 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     setTextBusy(true); setFindResult('Searching current page…'); setError('');
     try {
       const nativeText = await api.extractPdfPageText(opened.documentId, page);
-      const text = nativeText.trim() ? nativeText : (ocrTextByPage[page] || '');
+      const ocrText = ocrTextByPage[page] || '';
+      const text = [nativeText.trim(), ocrText.trim()].filter(Boolean).join('\n');
       setExtractedText(text);
       const index = text.toLocaleLowerCase().indexOf(query.toLocaleLowerCase());
-      setFindResult(index >= 0 ? `Found on page ${page + 1} (character ${index + 1})${nativeText.trim() ? '' : ' in OCR text'}.` : 'No match on this page.');
+      setFindResult(index >= 0 ? `Found on page ${page + 1} (character ${index + 1})${ocrText.trim() ? ' in combined native/OCR text' : ''}.` : 'No match on this page.');
     } catch (e) {
       setFindResult('');
       setError(e instanceof Error ? e.message : String(e));
