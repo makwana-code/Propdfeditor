@@ -136,7 +136,7 @@ async function dispatchMouse(url, type, x, y, button = 'left') {
       socket.send(JSON.stringify({
         id: 2,
         method: 'Input.dispatchMouseEvent',
-        params: { type, x, y, button, buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 }
+        params: { type, x, y, button, buttons: type === 'mouseReleased' || button === 'none' ? 0 : 1, clickCount: 1 }
       }));
     });
   } finally {
@@ -222,7 +222,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   const resizedValue = await evaluate(page.webSocketDebuggerUrl, '(async () => { await new Promise(r => setTimeout(r, 100)); return document.querySelector(\'input[aria-label="Image placement"]\')?.value || ""; })()');
   const afterResize = resizedValue.split(',').map(Number);
   assert.equal(afterResize.length, 4);
-  assert.ok(afterResize[2] > beforeResize[2] && afterResize[3] > beforeResize[3], 'southeast pointer resize must enlarge the PDF placement rectangle');
+  assert.ok(afterResize[2] > beforeResize[2] && afterResize[3] > beforeResize[3], 'southeast pointer resize must enlarge the PDF placement rectangle; before=' + JSON.stringify(beforeResize) + ', after=' + JSON.stringify(afterResize));
 
   const history = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; await window.proPdfDesktop.undo(id); const afterUndo = await window.proPdfDesktop.extractPdfPageText(id, 0); await window.proPdfDesktop.redo(id); const afterRedo = await window.proPdfDesktop.extractPdfPageText(id, 0); return { afterUndo, afterRedo }; })()');
   assert.doesNotMatch(history.afterUndo, /E2E INSERTED TEXT/);
