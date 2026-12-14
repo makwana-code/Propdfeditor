@@ -520,7 +520,7 @@ ipcMain.handle('desktop:add-text', async (event, documentId, pageIndex, x, y, fo
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('Invalid ' + name + '.');
   }
   if (fontSize < 1 || fontSize > 300) throw new Error('Font size must be between 1 and 300 points.');
-  if (typeof text !== 'string' || !text.trim() || text.length > 1000 || /[^\\x20-\\x7E]/.test(text)) {
+  if (typeof text !== 'string' || !text.trim() || text.length > 1000 || /[^\x20-\x7E]/.test(text)) {
     throw new Error('For this first version, enter 1–1000 printable English characters.');
   }
   const selection = await dialog.showSaveDialog(mainWindow, {
