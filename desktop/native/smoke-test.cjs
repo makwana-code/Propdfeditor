@@ -38,11 +38,13 @@ function makeTwoPagePdf(filePath) {
   const objects = [
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
     '2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n',
-    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R /Annots [8 0 R] >>\nendobj\n',
     '4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>\nendobj\n',
     '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
     '6 0 obj\n<< /Length ' + Buffer.byteLength(streamOne, 'ascii') + ' >>\nstream\n' + streamOne + 'endstream\nendobj\n',
-    '7 0 obj\n<< /Length ' + Buffer.byteLength(streamTwo, 'ascii') + ' >>\nstream\n' + streamTwo + 'endstream\nendobj\n'
+    '7 0 obj\n<< /Length ' + Buffer.byteLength(streamTwo, 'ascii') + ' >>\nstream\n' + streamTwo + 'endstream\nendobj\n',
+    '8 0 obj\n<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (ANNOTATION_PRIVATE_SENTINEL) /T (Private annotation) >>\nendobj\n',
+    '9 0 obj\n<< /Title (DOCUMENT_METADATA_PRIVATE_SENTINEL) /Subject (PRIVATE_SUBJECT_SENTINEL) >>\nendobj\n'
   ];
   let body = '%PDF-1.4\n';
   const offsets = [0];
@@ -271,6 +273,11 @@ try {
   if (redactedFirstPageText.trim().length !== 0) throw new Error('Redaction left extractable text on the selected page.');
   if (!preservedSecondPageText.includes('PAGE TWO')) throw new Error('Redaction damaged the non-selected page.');
   const redactedRawBytes = fs.readFileSync(redactedTwoPagePdf);
+  const sourceTwoPageBytes = fs.readFileSync(twoPagePdf);
+  for (const hiddenValue of ['ANNOTATION_PRIVATE_SENTINEL', 'DOCUMENT_METADATA_PRIVATE_SENTINEL', 'PRIVATE_SUBJECT_SENTINEL']) {
+    if (!sourceTwoPageBytes.includes(Buffer.from(hiddenValue, 'ascii'))) throw new Error('Adversarial redaction fixture is missing hidden source value: ' + hiddenValue);
+    if (redactedRawBytes.includes(Buffer.from(hiddenValue, 'ascii'))) throw new Error('Adversarial redaction output retained hidden annotation/document metadata: ' + hiddenValue);
+  }
   if (redactedRawBytes.includes(Buffer.from('PAGE ONE', 'ascii'))) {
     throw new Error('Adversarial redaction check found the original confidential phrase in raw PDF bytes.');
   }
