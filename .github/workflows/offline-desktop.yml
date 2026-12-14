@@ -9,11 +9,20 @@ on:
       - 'desktop/**'
       - 'frontend/**'
       - '.github/workflows/offline-desktop.yml'
+  pull_request:
+    branches:
+      - feature/offline-30gb-150k-pages
+    paths:
+      - 'desktop/**'
+      - 'frontend/**'
+      - '.github/workflows/offline-desktop.yml'
 
-# Keep only the newest run for this branch; superseded pushes should not queue duplicate Windows builds.
+# Keep Windows package checks visible instead of cancelling a running build
+# whenever another commit is pushed. GitHub permits up to 100 queued runs.
 concurrency:
-  group: offline-desktop-${{ github.ref }}
-  cancel-in-progress: true
+  group: offline-desktop-${{ github.workflow }}-${{ github.ref }}
+  queue: max
+  cancel-in-progress: false
 
 jobs:
   windows-package:
