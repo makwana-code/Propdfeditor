@@ -1,0 +1,179 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn, execFileSync } = require('node:child_process');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const electron = require('electron');
+
+const ROOT = path.resolve(__dirname);
+const PORT = 9230;
+const TIMEOUT_MS = 45000;
+
+function makeTwoPagePdf(filePath) {
+  const streams = [
+    'BT /F1 18 Tf 30 100 Td (PAGE ONE) Tj ET\n',
+    'BT /F1 18 Tf 30 100 Td (PAGE TWO) Tj ET\n'
+  ];
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n',
+    '4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>\nendobj\n',
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    ...streams.map((stream, index) => (index + 6) + ' 0 obj\n<< /Length ' + Buffer.byteLength(stream, 'ascii') + ' >>\nstream\n' + stream + 'endstream\nendobj\n')
+  ];
+  let body = '%PDF-1.4\n';
+  const offsets = [0];
+  for (const object of objects) {
+    offsets.push(Buffer.byteLength(body, 'ascii'));
+    body += object;
+  }
+  const xref = Buffer.byteLength(body, 'ascii');
+  body += 'xref\n0 8\n0000000000 65535 f \n';
+  for (let i = 1; i <= 7; i++) body += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+  body += 'trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
+  require('node:fs').writeFileSync(filePath, body, 'ascii');
+}
+
+function launchElectron(userData, fixture, savePaths) {
+  return spawn(electron, [
+    ROOT,
+    '--headless=new',
+    '--disable-gpu',
+    '--no-sandbox',
+    '--remote-debugging-port=' + PORT,
+    '--remote-allow-origins=*',
+    '--user-data-dir=' + userData
+  ], {
+    cwd: ROOT,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
+      PROPDF_E2E: '1',
+      PROPDF_E2E_OPEN_PATH: fixture,
+      PROPDF_E2E_SAVE_PATHS: JSON.stringify(savePaths)
+    }
+  });
+}
+
+async function waitForPage(child) {
+  const deadline = Date.now() + TIMEOUT_MS;
+  let lastError = 'DevTools endpoint not ready';
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error('Electron exited before renderer startup (exit ' + child.exitCode + ').');
+    try {
+      const response = await fetch('http://127.0.0.1:' + PORT + '/json/list');
+      if (response.ok) {
+        const pages = await response.json();
+        const page = pages.find(item => item.type === 'page' && item.webSocketDebuggerUrl);
+        if (page) return page;
+      }
+      lastError = 'DevTools returned HTTP ' + response.status;
+    } catch (error) {
+      lastError = String(error.message || error);
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  throw new Error('Electron renderer did not start: ' + lastError);
+}
+
+async function evaluate(url, expression) {
+  const socket = new WebSocket(url);
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Timed out connecting to renderer.')), 10000);
+    socket.addEventListener('open', () => { clearTimeout(timeout); resolve(); }, { once: true });
+    socket.addEventListener('error', () => { clearTimeout(timeout); reject(new Error('Could not connect to renderer DevTools.')); }, { once: true });
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Timed out evaluating renderer.')), 20000);
+      const onMessage = event => {
+        let message;
+        try { message = JSON.parse(event.data); } catch { return; }
+        if (message.id !== 1) return;
+        clearTimeout(timeout);
+        socket.removeEventListener('message', onMessage);
+        if (message.error) reject(new Error(message.error.message));
+        else if (message.result?.exceptionDetails) reject(new Error(message.result.exceptionDetails.exception?.description || message.result.exceptionDetails.text || 'Renderer operation failed.'));
+        else resolve(message.result?.result?.value);
+      };
+      socket.addEventListener('message', onMessage);
+      socket.send(JSON.stringify({
+        id: 1,
+        method: 'Runtime.evaluate',
+        params: { expression, returnByValue: true, awaitPromise: true }
+      }));
+    });
+  } finally {
+    socket.close();
+  }
+}
+
+async function killTree(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === 'win32' && child.pid) {
+    try { execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {}
+  } else {
+    child.kill('SIGKILL');
+  }
+  await new Promise(resolve => {
+    if (child.exitCode !== null || child.signalCode !== null) return resolve();
+    const timeout = setTimeout(resolve, 7000);
+    child.once('close', () => { clearTimeout(timeout); resolve(); });
+  });
+}
+
+test('Electron IPC edits, page operations, undo/redo and crash recovery round-trip', async t => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'propdf-ipc-e2e-'));
+  const userData = path.join(temp, 'user-data');
+  await fs.mkdir(userData);
+  const fixture = path.join(temp, 'two-page-fixture.pdf');
+  makeTwoPagePdf(fixture);
+  const save = name => path.join(temp, name);
+  const savePaths = ['edited.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf'].map(save);
+  let child = launchElectron(userData, fixture, savePaths);
+  t.after(async () => {
+    await killTree(child);
+    await fs.rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
+  });
+
+  let page = await waitForPage(child);
+  const first = await evaluate(page.webSocketDebuggerUrl, '(async () => { const opened = await window.proPdfDesktop.openPdf(); const info = await window.proPdfDesktop.getPdfInfo(opened.documentId); const edit = await window.proPdfDesktop.addText(opened.documentId, 0, 35, 65, 14, "E2E INSERTED TEXT"); const text = await window.proPdfDesktop.extractPdfPageText(opened.documentId, 0); return { opened, info, edit, text }; })()');
+  assert.equal(first.info.pageCount, 2);
+  assert.equal(first.edit.pageCount, 2);
+  assert.match(first.text, /E2E INSERTED TEXT/);
+  assert.equal(first.opened.recoveredSession, false);
+
+  // Deliberately terminate Electron without the graceful before-quit path.
+  await killTree(child);
+  child = launchElectron(userData, fixture, savePaths.slice(1));
+  page = await waitForPage(child);
+
+  const recovered = await evaluate(page.webSocketDebuggerUrl, '(async () => { const opened = await window.proPdfDesktop.openPdf(); const info = await window.proPdfDesktop.getPdfInfo(opened.documentId); const text = await window.proPdfDesktop.extractPdfPageText(opened.documentId, 0); return { opened, info, text }; })()');
+  assert.equal(recovered.opened.recoveredSession, true);
+  assert.equal(recovered.info.pageCount, 2);
+  assert.match(recovered.text, /E2E INSERTED TEXT/);
+
+  const id = JSON.stringify(recovered.opened.documentId);
+  const history = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; await window.proPdfDesktop.undo(id); const afterUndo = await window.proPdfDesktop.extractPdfPageText(id, 0); await window.proPdfDesktop.redo(id); const afterRedo = await window.proPdfDesktop.extractPdfPageText(id, 0); return { afterUndo, afterRedo }; })()');
+  assert.doesNotMatch(history.afterUndo, /E2E INSERTED TEXT/);
+  assert.match(history.afterRedo, /E2E INSERTED TEXT/);
+
+  const pageOps = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; await window.proPdfDesktop.reorderPages(id, [2, 1]); const firstPageAfterReorder = await window.proPdfDesktop.extractPdfPageText(id, 0); const secondPageAfterReorder = await window.proPdfDesktop.extractPdfPageText(id, 1); const deleted = await window.proPdfDesktop.deletePage(id, 1); const afterDelete = await window.proPdfDesktop.getPdfInfo(id); const remainingText = await window.proPdfDesktop.extractPdfPageText(id, 0); await window.proPdfDesktop.undo(id); const afterUndoDelete = await window.proPdfDesktop.getPdfInfo(id); await window.proPdfDesktop.redo(id); const afterRedoDelete = await window.proPdfDesktop.getPdfInfo(id); return { firstPageAfterReorder, secondPageAfterReorder, deleted, afterDelete, remainingText, afterUndoDelete, afterRedoDelete }; })()');
+  assert.match(pageOps.firstPageAfterReorder, /PAGE TWO/);
+  assert.match(pageOps.secondPageAfterReorder, /PAGE ONE/);
+  assert.match(pageOps.secondPageAfterReorder, /E2E INSERTED TEXT/);
+  assert.equal(pageOps.deleted.pageCount, 1);
+  assert.equal(pageOps.afterDelete.pageCount, 1);
+  assert.match(pageOps.remainingText, /PAGE TWO/);
+  assert.equal(pageOps.afterUndoDelete.pageCount, 2);
+  assert.equal(pageOps.afterRedoDelete.pageCount, 1);
+
+  const visuals = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; await window.proPdfDesktop.drawShape(id, 0, "rectangle", 10, 10, 50, 40, 2, 255, 0, 0); await window.proPdfDesktop.whiteoutRect(id, 0, 20, 80, 150, 40); const textAfterWhiteout = await window.proPdfDesktop.extractPdfPageText(id, 0); await window.proPdfDesktop.secureRedactRect(id, 0, 20, 80, 150, 40); const textAfterRedaction = await window.proPdfDesktop.extractPdfPageText(id, 0); const finalInfo = await window.proPdfDesktop.getPdfInfo(id); return { textAfterWhiteout, textAfterRedaction, finalInfo }; })()');
+  assert.match(visuals.textAfterWhiteout, /PAGE TWO/);
+  assert.equal(visuals.textAfterRedaction.trim(), '');
+  assert.equal(visuals.finalInfo.pageCount, 1);
+});
