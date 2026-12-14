@@ -292,6 +292,18 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   const copiedText = execFileSync(nativeExe, ['text', save('copy.pdf'), '0'], { encoding: 'utf8' }).trim();
   assert.match(copiedText, /E2E REPLACED TEXT/);
   assert.match(copiedText, /PAGE ONE/);
+  // Searchable OCR primitive: text must survive reopening without changing pixels.
+  const ocrPdf = path.join(temp, 'invisible-ocr.pdf');
+  const ocrBefore = path.join(temp, 'ocr-before.ppm');
+  const ocrAfter = path.join(temp, 'ocr-after.ppm');
+  execFileSync(nativeExe, ['add-invisible-text', fixture, ocrPdf, '0', '40', '40', '12', 'OCR SEARCH TOKEN'], { encoding: 'utf8' });
+  const ocrText = execFileSync(nativeExe, ['text', ocrPdf, '0'], { encoding: 'utf8' });
+  assert.match(ocrText, /OCR SEARCH TOKEN/);
+  assert.match(ocrText, /PAGE ONE/);
+  execFileSync(nativeExe, ['render', fixture, '0', ocrBefore], { encoding: 'utf8' });
+  execFileSync(nativeExe, ['render', ocrPdf, '0', ocrAfter], { encoding: 'utf8' });
+  assert.deepEqual(await fs.readFile(ocrAfter), await fs.readFile(ocrBefore), 'Invisible OCR must preserve rendered page pixels');
+
 
   // Use the UI action after pointer placement/resize. The E2E file dialog
   // queue supplies the JPEG fixture and the saved PDF is checked below.
