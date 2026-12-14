@@ -71,7 +71,7 @@ function makeLargePagePdf(filePath, pageCount) {
 }
 
 function launchElectron(userData, fixture, savePaths, openPaths = [fixture]) {
-  return spawn(electron, [
+  const child = spawn(electron, [
     ROOT,
     '--headless=new',
     '--disable-gpu',
@@ -92,6 +92,9 @@ function launchElectron(userData, fixture, savePaths, openPaths = [fixture]) {
       PROPDF_E2E_SAVE_PATHS: JSON.stringify(savePaths)
     }
   });
+  child.stdout?.on('data', chunk => process.stdout.write('[electron stdout] ' + chunk.toString()));
+  child.stderr?.on('data', chunk => process.stderr.write('[electron stderr] ' + chunk.toString()));
+  return child;
 }
 
 async function waitForPage(child) {
@@ -285,7 +288,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
 
   // Use the UI action after pointer placement/resize. The E2E file dialog
   // queue supplies the JPEG fixture and the saved PDF is checked below.
-  await evaluate(page.webSocketDebuggerUrl, '(async () => { const button = [...document.querySelectorAll("button")].find(item => item.textContent.includes("Insert JPEG Image & Export")); if (!button) throw new Error("Image export button was not available."); button.click(); return true; })()');
+  await evaluate(page.webSocketDebuggerUrl, '(async () => { const button = [...document.querySelectorAll("button")].find(item => item.textContent.includes("Insert JPEG Image & Export")); if (!button) throw new Error("Image export button was not available."); if (button.disabled) throw new Error("Image export button is disabled before click. Page diagnostics: " + document.body.innerText.slice(-1000)); button.click(); return { clicked: true, disabled: button.disabled }; })()');
   const imageExportStatus = await evaluate(page.webSocketDebuggerUrl, '(async () => { for (let i = 0; i < 600; i++) { const status = document.body.innerText; if (status.includes("Embedded JPEG image in exported PDF")) return status; const alert = document.querySelector("[role=alert]")?.innerText; if (alert) throw new Error("UI image insertion reported an error: " + alert + " | page=" + status.slice(-1200)); await new Promise(r => setTimeout(r, 100)); } throw new Error("UI image insertion did not complete within 60 seconds. Page diagnostics: " + document.body.innerText.slice(-2000)); })()', 70000);
   assert.match(imageExportStatus, /image\.pdf/);
   const imageInfo = JSON.parse(execFileSync(nativeExe, ['info', save('image.pdf')], { encoding: 'utf8' }).trim());
