@@ -412,7 +412,7 @@ int wmain(int argc, wchar_t** argv) {
     return 0;
   }
 
-  if (command == L"add-text" && argc >= 9) {
+  if ((command == L"add-text" || command == L"add-invisible-text") && argc >= 9) {
     wchar_t* end = nullptr;
     const long pageIndex = wcstol(argv[4], &end, 10);
     if (!end || *end != L'\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document)) {
@@ -434,6 +434,13 @@ int wmain(int argc, wchar_t** argv) {
     const int textSet = pdf.TextSetText(textObject, reinterpret_cast<const unsigned short*>(argv[8]));
     if (!textSet || !pdf.PageObjSetFillColor(textObject, 0, 0, 0, 255)) {
       fail("TEXT_OBJECT_CONFIGURATION_FAILED"); pdf.PageObjDestroy(textObject); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 16;
+    }
+    if (command == L"add-invisible-text") {
+      auto setRenderMode = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT, int)>(GetProcAddress(pdf.dll, "FPDFTextObj_SetTextRenderMode"));
+      // PDF text rendering mode 3: invisible but extractable text.
+      if (!setRenderMode || !setRenderMode(textObject, 3)) {
+        fail("INVISIBLE_TEXT_CONFIGURATION_FAILED"); pdf.PageObjDestroy(textObject); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 16;
+      }
     }
     pdf.PageObjTransform(textObject, 1, 0, 0, 1, x, y);
     pdf.PageInsertObject(page, textObject);
