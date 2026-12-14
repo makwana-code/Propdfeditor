@@ -651,7 +651,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
 
   async function closeCurrent() {
     requestRef.current++;
-    setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setOcrTextByPage({});
+    setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setOcrTextByPage({}); setFindResult('');
     pageCacheRef.current.clear();
     if (opened) await api.closePdf(opened.documentId).catch(() => false);
     setOpened(null); setPageCount(0); setPage(0); setCanUndo(false); setCanRedo(false); setDocumentRevision(value=>value+1);
@@ -664,7 +664,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       if (!next) return;
       if (opened) await api.closePdf(opened.documentId).catch(() => false);
       pageCacheRef.current.clear();
-      setOpened(next); setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setOcrTextByPage({}); setPage(0); setCanUndo(next.canUndo); setCanRedo(next.canRedo); setDocumentRevision(value=>value+1);
+      setOpened(next); setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setOcrTextByPage({}); setFindResult(''); setPage(0); setCanUndo(next.canUndo); setCanRedo(next.canRedo); setDocumentRevision(value=>value+1);
       const info = await api.getPdfInfo(next.documentId);
       setPageCount(info.pageCount);
       setStatus(`${next.recoveredSession?'Recovered previous editing session':'Opened locally'} · ${info.pageCount.toLocaleString()} pages · ${(next.sizeBytes / (1024 * 1024)).toFixed(1)} MB`);
@@ -692,6 +692,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       setPageCount(saved.pageCount as number);
       setPage(current => Math.min(current, (saved.pageCount as number) - 1));
     }
+    // Page edits can change content or page order; discard stale OCR and search results.
+    setOcrTextByPage({}); setExtractedText(''); setFindResult('');
     setDocumentRevision(value => value + 1);
   }
   async function undoPdfEdit() {
