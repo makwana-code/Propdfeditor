@@ -720,6 +720,21 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
+  const [originalObjectText, setOriginalObjectText] = useState('');
+  const [replacementObjectText, setReplacementObjectText] = useState('');
+  async function replaceOriginalObject() {
+    if (!opened || busy || textBusy || !originalObjectText.trim() || !replacementObjectText.trim()) return;
+    setBusy(true); setError('');
+    try {
+      const bridge = api as typeof api & { replaceTextObject: (id: string, page: number, original: string, text: string) => Promise<{name:string;sizeBytes:number;pageCount:number}|null> };
+      const saved = await bridge.replaceTextObject(opened.documentId, page, originalObjectText, replacementObjectText);
+      if (!saved) return;
+      markDocumentChanged(saved);
+      setOriginalObjectText(''); setReplacementObjectText('');
+      setStatus('Native text replacement exported · ' + saved.name);
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  }
   async function addTextToPdf() {
     if (!opened || !insertText.trim()) return;
     setBusy(true); setError('');
@@ -1085,6 +1100,9 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <input aria-label="Text Y position in points" title="Y position (PDF points)" value={insertY} onChange={e=>setInsertY(e.target.value)} disabled={!opened||busy} style={{width:48,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <input aria-label="Inserted text font size" title="Font size (points)" value={insertFontSize} onChange={e=>setInsertFontSize(e.target.value)} disabled={!opened||busy} style={{width:42,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void addTextToPdf()} disabled={!opened||busy||!insertText.trim()}>Add Text & Export</button>
+      <input aria-label="Original complete text object" placeholder="Exact original text" value={originalObjectText} onChange={e=>setOriginalObjectText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:150,padding:8}}/>
+      <input aria-label="Replacement text" placeholder="Replacement text" value={replacementObjectText} onChange={e=>setReplacementObjectText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:150,padding:8}}/>
+      <button style={buttonStyle} title="Experimental: replace a unique complete native text object, not a partial word or scanned image" onClick={()=>void replaceOriginalObject()} disabled={!opened||busy||textBusy||!originalObjectText.trim()||!replacementObjectText.trim()||originalObjectText===replacementObjectText}>Edit Original Text & Export</button>
       <input aria-label="Drawing line start point" title="Line start X,Y in PDF points" placeholder="Start X,Y" value={lineStart} onChange={e=>setLineStart(e.target.value)} disabled={!opened||busy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <input aria-label="Drawing line end point" title="Line end X,Y in PDF points" placeholder="End X,Y" value={lineEnd} onChange={e=>setLineEnd(e.target.value)} disabled={!opened||busy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <input aria-label="Image placement" title="Drag a rectangle on the page to set X,Y,width,height in PDF points" placeholder="X,Y,W,H" value={imagePlacement} onChange={e=>setImagePlacement(e.target.value)} disabled={!opened||busy} style={{width:125,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
