@@ -366,6 +366,7 @@ ipcMain.handle('desktop:insert-image', async (event, documentId, pageIndex, x, y
   const imageHandle = await fs.open(imagePath, 'r');
   try { await imageHandle.read(signature, 0, 2, 0); } finally { await imageHandle.close(); }
   if (signature[0] !== 0xff || signature[1] !== 0xd8) throw new Error('The selected file is not a valid JPEG image.');
+  if (process.env.PROPDF_E2E === '1') console.log('[PROPDF_E2E] insert-image: JPEG validated (' + imageStat.size + ' bytes).');
   const selection = await dialog.showSaveDialog(mainWindow, {
     title: 'Export PDF with Embedded Image',
     defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + ' - Image.pdf'),
@@ -378,10 +379,15 @@ ipcMain.handle('desktop:insert-image', async (event, documentId, pageIndex, x, y
   try {
     const before = await document.handle.stat();
     if (before.size !== document.sizeBytes || before.mtimeMs !== document.modifiedMs) throw new Error('The original PDF changed after it was opened. Reopen it before editing.');
+    if (process.env.PROPDF_E2E === '1') console.log('[PROPDF_E2E] insert-image: reading source PDF metadata.');
     const info = JSON.parse(await runNativeEngine(['info', document.path]));
+    if (process.env.PROPDF_E2E === '1') console.log('[PROPDF_E2E] insert-image: source metadata returned; pages=' + info.pageCount + '.');
     if (pageIndex >= info.pageCount) throw new Error('Page number is outside this PDF.');
+    if (process.env.PROPDF_E2E === '1') console.log('[PROPDF_E2E] insert-image: invoking native JPEG insertion.');
     await runNativeEngine(['insert-jpeg', document.path, temporaryPath, String(pageIndex), imagePath, String(x), String(y), String(width), String(height)]);
+    if (process.env.PROPDF_E2E === '1') console.log('[PROPDF_E2E] insert-image: native JPEG insertion completed.');
     const exported = JSON.parse(await runNativeEngine(['info', temporaryPath]));
+    if (process.env.PROPDF_E2E === '1') console.log('[PROPDF_E2E] insert-image: output metadata validated; pages=' + exported.pageCount + '.');
     if (exported.pageCount !== info.pageCount) throw new Error('Image insertion changed the page count.');
     const after = await document.handle.stat();
     if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error('The source PDF changed during image insertion.');
