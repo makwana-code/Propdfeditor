@@ -1,5 +1,16 @@
 # ProPDF Studio
 
+## Offline Windows desktop build
+
+The repository also contains an Electron + native PDFium Windows x64 desktop application. The latest verified Windows CI build is [workflow run #279](https://github.com/makwana-code/Propdfeditor/actions/runs/49278472759) (commit `5e65dcf30a2725f64365eb9e0f4598191e71da6b`). All 21 workflow steps passed, including frontend checks, native PDFium compilation and smoke rendering, Electron editing/recovery integration tests, Windows installer/portable packaging, and artifact upload.
+
+To obtain the Windows packages, open the workflow run above, scroll to **Artifacts**, and download `propdf-studio-offline-windows`. The artifact expires on 2026-12-28. It is a CI build artifact, not a signed public release.
+
+The offline desktop app currently supports local PDF opening, bounded page rendering, text extraction, adding text, image insertion, drawing, visual whiteout, rasterized-page redaction, page rotation/reordering/deletion, merge/split, Save a Copy, and session recovery. Support varies by PDF feature and is not a claim of complete Acrobat/Nitro parity.
+
+**Known release gaps:** editing existing PDF text objects in place is not implemented in the native offline engine; native-app OCR, layout-preserving Word/Excel conversion, full-document search/indexing, and a complete redaction security audit remain pending. Physical mouse interaction and clean Windows 10/11 install/upgrade/uninstall/offline acceptance tests are also pending. Synthetic 150,000-page and sparse 30 GiB smoke tests do not establish dense 30 GiB production support. See [the offline desktop acceptance checklist](docs/OFFLINE_DESKTOP_ACCEPTANCE_CHECKLIST.md) before making release-readiness claims.
+
+
 ProPDF Studio is an existing React + TypeScript + Vite frontend and Express + TypeScript API starter for a browser-based PDF workspace.
 
 ## Implemented in this project
