@@ -58,7 +58,7 @@ This checklist is the release gate. Mark an item PASS only when a recorded autom
 For each run record: app version, commit SHA, Windows edition/build, CPU, RAM, free disk, GPU, input file size/page count/features, operation sequence, elapsed times, peak memory, peak temp storage, result, and attached sanitized logs.
 
 
-## Current implementation notes (2026-12-13)
+## Current implementation notes (updated 2026-12-14)
 
 Implemented in the current feature branch (implementation does not automatically mean release acceptance):
 - Electron local-file open through PDFium's path-based file API; bounded page rendering and page-level text extraction limits.
@@ -67,14 +67,14 @@ Implemented in the current feature branch (implementation does not automatically
 - Save a Copy and edit exports use temporary output files, validation and protected source/version paths. Save a Copy duplicates the source PDF; it is not a full edited-document export.
 - Add-text export, visual whiteout, rasterized-page secure-redaction path, vector line/rectangle/ellipse/freehand drawing, page rotation, delete/reorder, merge and split have native command paths and smoke-test coverage. Existing text replacement/edit-in-place is not supported.
 - Image placement supports four-corner resize geometry, opposite-corner anchoring, minimum size and page-bound clamping; the current geometry helper has automated tests. Full desktop interaction and saved-export verification remain separate acceptance gates.
-- Native undo/redo version stacks and a persistent session journal/recovery path exist. Session-journal unit tests cover valid recovery, changed originals and corrupt journals. A new child-process test writes the journal, exits abruptly, then verifies recovery from a fresh process; the Windows CI run for this test is in progress. A real Electron window/process crash-and-relaunch acceptance test remains outstanding.
+- Native undo/redo version stacks and a persistent session journal/recovery path exist. Session-journal unit tests cover valid recovery, changed originals and corrupt journals. A child-process test writes the journal, exits abruptly, then verifies recovery from a fresh process; this test passed in Windows workflow run 49130178488. A real Electron window/process crash-and-relaunch acceptance test remains outstanding. A real Electron window/process crash-and-relaunch acceptance test remains outstanding.
 - The native smoke test creates a 150,000-page synthetic PDF, checks page count, final-page text/render and process memory metrics. This is a native engine smoke test, not full desktop UI integration.
 - The 30 GiB fixture is sparse and contains a large unreferenced stream. It checks path-based open and page rendering with memory metrics; it does not prove dense 30 GiB content processing or editing/export at that size.
 - Redaction smoke checks include searchable-text removal, raw-byte phrase absence, a raster pixel sample, out-of-bounds rejection and preservation of a second page. These checks are useful but are not a complete adversarial audit of metadata, annotations, links, forms, attachments, alternate encodings or all hidden object streams.
-- The Windows workflow performs frontend type-checking, session-journal tests, coordinate/image-resize geometry tests, JavaScript syntax checks, PDFium compilation, native smoke tests and packaging when all preceding steps pass.
+- The Windows workflow performs frontend type-checking, Electron renderer startup/React-mount test, session-journal tests, child-process recovery test, coordinate/image-resize geometry tests, JavaScript syntax checks, PDFium compilation, native smoke tests and packaging when all preceding steps pass. Workflow concurrency now cancels superseded runs on the same ref so only the newest push continues building; this reduces redundant queued work and does not mask actual test failures.
 
 Still not release-accepted until evidence is recorded:
-- Latest-commit Windows CI completion, including native compile, all smoke tests and installer/portable package generation (run 49130178488 is currently building the Windows installer/portable package).
+- The Windows workflow run 49130178488 completed successfully: all 20 steps passed, including native compile, smoke tests, installer/portable package generation and artifact upload. Artifact ID 16682619926 was created on 2026-12-13 and expires 2026-12-27. This is build evidence, not a substitute for the remaining installation and application acceptance tests.
 - Automated Electron UI tests for image placement/resize, drawing, undo/redo, save/reopen, page operations and 150,000-page navigation/scroll responsiveness.
 - Real Electron application crash and relaunch recovery test (the lower-level child-process journal recovery test is now implemented and has passed in the latest workflow run).
 - Dense representative 1 GB, 5 GB, 10 GB and 30 GB files, with elapsed time, peak private bytes/working set and temporary disk usage recorded. Sparse-file results must not be described as dense-content validation.
