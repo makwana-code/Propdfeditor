@@ -113,7 +113,7 @@ async function evaluate(url, expression) {
   }
 }
 
-async function dispatchMouse(url, type, x, y, button = 'left') {
+async function dispatchMouseSequence(url, events) {
   const socket = new WebSocket(url);
   await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error('Timed out connecting for pointer input.')), 10000);
@@ -121,24 +121,35 @@ async function dispatchMouse(url, type, x, y, button = 'left') {
     socket.addEventListener('error', () => { clearTimeout(timeout); reject(new Error('Could not connect for pointer input.')); }, { once: true });
   });
   try {
-    await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Timed out dispatching pointer input.')), 10000);
-      const onMessage = event => {
-        let message;
-        try { message = JSON.parse(event.data); } catch { return; }
-        if (message.id !== 2) return;
-        clearTimeout(timeout);
-        socket.removeEventListener('message', onMessage);
-        if (message.error) reject(new Error(message.error.message));
-        else resolve();
-      };
-      socket.addEventListener('message', onMessage);
-      socket.send(JSON.stringify({
-        id: 2,
-        method: 'Input.dispatchMouseEvent',
-        params: { type, x, y, button, buttons: type === 'mouseReleased' || button === 'none' ? 0 : 1, clickCount: 1 }
-      }));
-    });
+    let nextId = 2;
+    for (const event of events) {
+      const id = nextId++;
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error('Timed out dispatching pointer input.')), 10000);
+        const onMessage = messageEvent => {
+          let message;
+          try { message = JSON.parse(messageEvent.data); } catch { return; }
+          if (message.id !== id) return;
+          clearTimeout(timeout);
+          socket.removeEventListener('message', onMessage);
+          if (message.error) reject(new Error(message.error.message));
+          else resolve();
+        };
+        socket.addEventListener('message', onMessage);
+        socket.send(JSON.stringify({
+          id,
+          method: 'Input.dispatchMouseEvent',
+          params: {
+            type: event.type,
+            x: event.x,
+            y: event.y,
+            button: event.button || 'left',
+            buttons: event.type === 'mouseReleased' || event.button === 'none' ? 0 : 1,
+            clickCount: 1
+          }
+        }));
+      });
+    }
   } finally {
     socket.close();
   }
@@ -207,18 +218,22 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   const previewRect = await evaluate(page.webSocketDebuggerUrl, '(async () => { for (let i = 0; i < 80; i++) { const img = document.querySelector(\'img[alt^="PDF page "]\'); if (img && img.complete && img.naturalWidth > 0) { img.scrollIntoView({ block: "center" }); await new Promise(r => setTimeout(r, 100)); const r = img.getBoundingClientRect(); if (r.width > 100 && r.height > 100) return { x: r.x, y: r.y, width: r.width, height: r.height }; } await new Promise(r => setTimeout(r, 100)); } throw new Error("PDF preview did not become available for pointer test."); })()');
   const dragStart = { x: previewRect.x + previewRect.width * 0.2, y: previewRect.y + previewRect.height * 0.2 };
   const dragEnd = { x: previewRect.x + previewRect.width * 0.65, y: previewRect.y + previewRect.height * 0.6 };
-  await dispatchMouse(page.webSocketDebuggerUrl, 'mouseMoved', dragStart.x, dragStart.y, 'none');
-  await dispatchMouse(page.webSocketDebuggerUrl, 'mousePressed', dragStart.x, dragStart.y);
-  await dispatchMouse(page.webSocketDebuggerUrl, 'mouseMoved', dragEnd.x, dragEnd.y);
-  await dispatchMouse(page.webSocketDebuggerUrl, 'mouseReleased', dragEnd.x, dragEnd.y);
+  await dispatchMouseSequence(page.webSocketDebuggerUrl, [
+    { type: 'mouseMoved', x: dragStart.x, y: dragStart.y, button: 'none' },
+    { type: 'mousePressed', x: dragStart.x, y: dragStart.y },
+    { type: 'mouseMoved', x: dragEnd.x, y: dragEnd.y },
+    { type: 'mouseReleased', x: dragEnd.x, y: dragEnd.y }
+  ]);
   const placedRect = await evaluate(page.webSocketDebuggerUrl, '(async () => { await new Promise(r => setTimeout(r, 100)); const input = document.querySelector(\'input[aria-label="Image placement"]\'); const handle = document.querySelector(\'button[aria-label="Resize image placement se"]\'); if (!input || !handle) throw new Error("Image placement or resize handle was not rendered after drag."); const r = handle.getBoundingClientRect(); return { value: input.value, handle: { x: r.x + r.width / 2, y: r.y + r.height / 2 } }; })()');
   const beforeResize = placedRect.value.split(',').map(Number);
   assert.equal(beforeResize.length, 4);
   assert.ok(beforeResize[2] > 0 && beforeResize[3] > 0, 'pointer drag must produce a positive PDF placement rectangle');
-  await dispatchMouse(page.webSocketDebuggerUrl, 'mouseMoved', placedRect.handle.x, placedRect.handle.y, 'none');
-  await dispatchMouse(page.webSocketDebuggerUrl, 'mousePressed', placedRect.handle.x, placedRect.handle.y);
-  await dispatchMouse(page.webSocketDebuggerUrl, 'mouseMoved', placedRect.handle.x + 24, placedRect.handle.y + 18);
-  await dispatchMouse(page.webSocketDebuggerUrl, 'mouseReleased', placedRect.handle.x + 24, placedRect.handle.y + 18);
+  await dispatchMouseSequence(page.webSocketDebuggerUrl, [
+    { type: 'mouseMoved', x: placedRect.handle.x, y: placedRect.handle.y, button: 'none' },
+    { type: 'mousePressed', x: placedRect.handle.x, y: placedRect.handle.y },
+    { type: 'mouseMoved', x: placedRect.handle.x + 24, y: placedRect.handle.y + 18 },
+    { type: 'mouseReleased', x: placedRect.handle.x + 24, y: placedRect.handle.y + 18 }
+  ]);
   const resizedValue = await evaluate(page.webSocketDebuggerUrl, '(async () => { await new Promise(r => setTimeout(r, 100)); return document.querySelector(\'input[aria-label="Image placement"]\')?.value || ""; })()');
   const afterResize = resizedValue.split(',').map(Number);
   assert.equal(afterResize.length, 4);
