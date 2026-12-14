@@ -936,6 +936,23 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     }
   }
 
+  async function exportRecognizedOcr() {
+    const text = (ocrTextByPage[page] || '').trim().replace(/\s+/g, ' ');
+    if (!opened || busy || textBusy || !text) return;
+    if (!/^[\x20-\x7e]{1,1000}$/.test(text)) {
+      setError('This experimental export supports up to 1,000 printable English characters per page. No text was exported.');
+      return;
+    }
+    setBusy(true); setError('');
+    try {
+      const bridge = api as typeof api & { addOcrText: (id: string, page: number, x: number, y: number, size: number, text: string) => Promise<{name:string;sizeBytes:number;pageCount:number}|null> };
+      const saved = await bridge.addOcrText(opened.documentId, page, 10, 20, 10, text);
+      if (!saved) return;
+      markDocumentChanged(saved);
+      setStatus('Searchable OCR text exported · ' + saved.name + ' · experimental unpositioned text layer.');
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  }
   async function runNativeWorkspaceOcr() {
     if (!opened || !preview || busy || textBusy) return;
     const ocrRevision = ocrRevisionRef.current;
@@ -1134,6 +1151,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} onClick={()=>void extractCurrentPageText()} disabled={!opened||busy||textBusy}>Extract Page Text</button>
       <select aria-label="Offline OCR language" value={ocrLanguage} onChange={event=>setOcrLanguage(event.target.value)} disabled={!opened||busy||textBusy} style={{padding:8,border:'1px solid #cbd5e1',borderRadius:7}}><option value="eng">OCR English</option><option value="hin">OCR Hindi</option><option value="guj">OCR Gujarati</option><option value="eng+hin">OCR English + Hindi</option><option value="eng+guj">OCR English + Gujarati</option><option value="eng+hin+guj">OCR English + Hindi + Gujarati</option></select>
       <button style={buttonStyle} onClick={()=>void runNativeWorkspaceOcr()} disabled={!opened||!preview||busy||textBusy}>Run Offline OCR on Current Page</button>
+      <button style={buttonStyle} onClick={()=>void exportRecognizedOcr()} disabled={!opened||busy||textBusy||!ocrTextByPage[page]?.trim()} title="Experimental English-only searchable text layer; word positions are not preserved.">Export Searchable OCR Page (Beta)</button>
       <input aria-label="Find text on current page" placeholder="Find on page…" value={findQuery} onChange={e=>setFindQuery(e.target.value)} disabled={!opened||busy} style={{width:145,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void findOnCurrentPage()} disabled={!opened||busy||textBusy||!findQuery.trim()}>Find</button>
       <button style={buttonStyle} onClick={()=>void findNextInDocument()} disabled={!opened||busy||textBusy||!findQuery.trim()}>Find Next Page</button>
