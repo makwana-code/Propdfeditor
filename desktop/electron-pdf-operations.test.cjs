@@ -165,6 +165,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.doesNotMatch(history.afterUndo, /E2E INSERTED TEXT/);
   assert.match(history.afterRedo, /E2E INSERTED TEXT/);
 
+  const nativeExe = path.join(ROOT, 'native', 'bin', 'propdf-native.exe');
   // Save a Copy must copy the active edited session version, not the original fixture.
   const copied = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; return await window.proPdfDesktop.savePdfCopy(id); })()');
   assert.equal(copied.name, 'copy.pdf');
@@ -177,7 +178,6 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   const insertedImage = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; return await window.proPdfDesktop.insertImage(id, 0, 40, 40, 120, 90); })()');
   assert.equal(insertedImage.name, 'image.pdf');
   assert.equal(insertedImage.imageEmbedded, true);
-  const nativeExe = path.join(ROOT, 'native', 'bin', 'propdf-native.exe');
   const imageInfo = JSON.parse(execFileSync(nativeExe, ['info', save('image.pdf')], { encoding: 'utf8' }).trim());
   assert.equal(imageInfo.pageCount, 2);
   const imagePpm = path.join(temp, 'image-export.ppm');
