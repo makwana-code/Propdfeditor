@@ -36,7 +36,7 @@ function makeTwoPagePdf(filePath) {
   require('node:fs').writeFileSync(filePath, body, 'ascii');
 }
 
-function launchElectron(userData, fixture, savePaths) {
+function launchElectron(userData, fixture, savePaths, openPaths = [fixture]) {
   return spawn(electron, [
     ROOT,
     '--headless=new',
@@ -54,6 +54,7 @@ function launchElectron(userData, fixture, savePaths) {
       ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
       PROPDF_E2E: '1',
       PROPDF_E2E_OPEN_PATH: fixture,
+      PROPDF_E2E_OPEN_PATHS: JSON.stringify(openPaths),
       PROPDF_E2E_SAVE_PATHS: JSON.stringify(savePaths)
     }
   });
@@ -133,7 +134,9 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   const fixture = path.join(temp, 'two-page-fixture.pdf');
   makeTwoPagePdf(fixture);
   const save = name => path.join(temp, name);
-  const savePaths = ['edited.pdf', 'copy.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf'].map(save);
+  const jpegPath = path.join(temp, 'one-pixel.jpg');
+  await fs.writeFile(jpegPath, Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAAB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EB//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EB//2Q==', 'base64'));
+  const savePaths = ['edited.pdf', 'copy.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf'].map(save);
   let child = launchElectron(userData, fixture, savePaths);
   t.after(async () => {
     await killTree(child);
@@ -149,7 +152,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
 
   // Deliberately terminate Electron without the graceful before-quit path.
   await killTree(child);
-  child = launchElectron(userData, fixture, savePaths.slice(1));
+  child = launchElectron(userData, fixture, savePaths.slice(1), [fixture, jpegPath]);
   page = await waitForPage(child);
 
   const recovered = await evaluate(page.webSocketDebuggerUrl, '(async () => { const opened = await window.proPdfDesktop.openPdf(); const info = await window.proPdfDesktop.getPdfInfo(opened.documentId); const text = await window.proPdfDesktop.extractPdfPageText(opened.documentId, 0); return { opened, info, text }; })()');
@@ -169,6 +172,27 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   const copiedText = execFileSync(nativeExe, ['text', save('copy.pdf'), '0'], { encoding: 'utf8' }).trim();
   assert.match(copiedText, /E2E INSERTED TEXT/);
   assert.match(copiedText, /PAGE ONE/);
+
+  // Image insertion must pass through Electron's native file picker, embed the JPEG,
+  // publish a valid PDF, and preserve the image in the saved output after reopening.
+  const insertedImage = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; return await window.proPdfDesktop.insertImage(id, 0, 40, 40, 120, 90); })()');
+  assert.equal(insertedImage.name, 'image.pdf');
+  assert.equal(insertedImage.imageEmbedded, true);
+  const nativeExe = path.join(ROOT, 'native', 'bin', 'propdf-native.exe');
+  const imageInfo = JSON.parse(execFileSync(nativeExe, ['info', save('image.pdf')], { encoding: 'utf8' }).trim());
+  assert.equal(imageInfo.pageCount, 2);
+  const imagePpm = path.join(temp, 'image-export.ppm');
+  const sourcePpm = path.join(temp, 'image-source.ppm');
+  execFileSync(nativeExe, ['render', save('image.pdf'), '0', imagePpm], { encoding: 'utf8' });
+  execFileSync(nativeExe, ['render', fixture, '0', sourcePpm], { encoding: 'utf8' });
+  const imagePixels = await fs.readFile(imagePpm);
+  const sourcePixels = await fs.readFile(sourcePpm);
+  assert.notDeepEqual(imagePixels, sourcePixels, 'saved image export must change rendered page pixels');
+
+  const rotated = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; return await window.proPdfDesktop.rotatePage(id, 0, 1); })()');
+  assert.equal(rotated.name, 'rotated.pdf');
+  const rotation = JSON.parse(execFileSync(nativeExe, ['rotation', save('rotated.pdf'), '0'], { encoding: 'utf8' }).trim());
+  assert.equal(rotation.rotation, 1, 'rotation must persist after export and reopen');
 
   const pageOps = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; await window.proPdfDesktop.reorderPages(id, [2, 1]); const firstPageAfterReorder = await window.proPdfDesktop.extractPdfPageText(id, 0); const secondPageAfterReorder = await window.proPdfDesktop.extractPdfPageText(id, 1); const deleted = await window.proPdfDesktop.deletePage(id, 1); const afterDelete = await window.proPdfDesktop.getPdfInfo(id); const remainingText = await window.proPdfDesktop.extractPdfPageText(id, 0); await window.proPdfDesktop.undo(id); const afterUndoDelete = await window.proPdfDesktop.getPdfInfo(id); await window.proPdfDesktop.redo(id); const afterRedoDelete = await window.proPdfDesktop.getPdfInfo(id); return { firstPageAfterReorder, secondPageAfterReorder, deleted, afterDelete, remainingText, afterUndoDelete, afterRedoDelete }; })()');
   assert.match(pageOps.firstPageAfterReorder, /PAGE TWO/);
