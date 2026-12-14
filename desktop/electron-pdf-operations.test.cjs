@@ -133,7 +133,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   const fixture = path.join(temp, 'two-page-fixture.pdf');
   makeTwoPagePdf(fixture);
   const save = name => path.join(temp, name);
-  const savePaths = ['edited.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf'].map(save);
+  const savePaths = ['edited.pdf', 'copy.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf'].map(save);
   let child = launchElectron(userData, fixture, savePaths);
   t.after(async () => {
     await killTree(child);
@@ -161,6 +161,14 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   const history = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; await window.proPdfDesktop.undo(id); const afterUndo = await window.proPdfDesktop.extractPdfPageText(id, 0); await window.proPdfDesktop.redo(id); const afterRedo = await window.proPdfDesktop.extractPdfPageText(id, 0); return { afterUndo, afterRedo }; })()');
   assert.doesNotMatch(history.afterUndo, /E2E INSERTED TEXT/);
   assert.match(history.afterRedo, /E2E INSERTED TEXT/);
+
+  // Save a Copy must copy the active edited session version, not the original fixture.
+  const copied = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; return await window.proPdfDesktop.savePdfCopy(id); })()');
+  assert.equal(copied.name, 'copy.pdf');
+  const nativeExe = path.join(ROOT, 'native', 'bin', 'propdf-native.exe');
+  const copiedText = execFileSync(nativeExe, ['text', save('copy.pdf'), '0'], { encoding: 'utf8' }).trim();
+  assert.match(copiedText, /E2E INSERTED TEXT/);
+  assert.match(copiedText, /PAGE ONE/);
 
   const pageOps = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; await window.proPdfDesktop.reorderPages(id, [2, 1]); const firstPageAfterReorder = await window.proPdfDesktop.extractPdfPageText(id, 0); const secondPageAfterReorder = await window.proPdfDesktop.extractPdfPageText(id, 1); const deleted = await window.proPdfDesktop.deletePage(id, 1); const afterDelete = await window.proPdfDesktop.getPdfInfo(id); const remainingText = await window.proPdfDesktop.extractPdfPageText(id, 0); await window.proPdfDesktop.undo(id); const afterUndoDelete = await window.proPdfDesktop.getPdfInfo(id); await window.proPdfDesktop.redo(id); const afterRedoDelete = await window.proPdfDesktop.getPdfInfo(id); return { firstPageAfterReorder, secondPageAfterReorder, deleted, afterDelete, remainingText, afterUndoDelete, afterRedoDelete }; })()');
   assert.match(pageOps.firstPageAfterReorder, /PAGE TWO/);
