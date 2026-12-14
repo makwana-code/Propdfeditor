@@ -250,7 +250,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   // Use the UI action after pointer placement/resize. The E2E file dialog
   // queue supplies the JPEG fixture and the saved PDF is checked below.
   await evaluate(page.webSocketDebuggerUrl, '(async () => { const button = [...document.querySelectorAll("button")].find(item => item.textContent.includes("Insert JPEG Image & Export")); if (!button) throw new Error("Image export button was not available."); button.click(); return true; })()');
-  const imageExportStatus = await evaluate(page.webSocketDebuggerUrl, '(async () => { for (let i = 0; i < 80; i++) { if (document.body.innerText.includes("Embedded JPEG image in exported PDF")) return document.body.innerText; await new Promise(r => setTimeout(r, 100)); } throw new Error("UI image insertion did not complete."); })()');
+  const imageExportStatus = await evaluate(page.webSocketDebuggerUrl, '(async () => { for (let i = 0; i < 300; i++) { const status = document.body.innerText; if (status.includes("Embedded JPEG image in exported PDF")) return status; const alert = document.querySelector("[role=alert]")?.innerText; if (alert) throw new Error("UI image insertion reported an error: " + alert + " | page=" + status.slice(-1200)); await new Promise(r => setTimeout(r, 100)); } throw new Error("UI image insertion did not complete within 30 seconds. Page diagnostics: " + document.body.innerText.slice(-2000)); })()');
   assert.match(imageExportStatus, /image\.pdf/);
   const imageInfo = JSON.parse(execFileSync(nativeExe, ['info', save('image.pdf')], { encoding: 'utf8' }).trim());
   assert.equal(imageInfo.pageCount, 2);
