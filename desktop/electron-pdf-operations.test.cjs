@@ -168,7 +168,6 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   // Save a Copy must copy the active edited session version, not the original fixture.
   const copied = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; return await window.proPdfDesktop.savePdfCopy(id); })()');
   assert.equal(copied.name, 'copy.pdf');
-  const nativeExe = path.join(ROOT, 'native', 'bin', 'propdf-native.exe');
   const copiedText = execFileSync(nativeExe, ['text', save('copy.pdf'), '0'], { encoding: 'utf8' }).trim();
   assert.match(copiedText, /E2E INSERTED TEXT/);
   assert.match(copiedText, /PAGE ONE/);
