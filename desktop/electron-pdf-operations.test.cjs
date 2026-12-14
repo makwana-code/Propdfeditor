@@ -219,7 +219,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   await fs.writeFile(jpegPath, Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAAB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EB//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EB//2Q==', 'base64'));
   const largePdf = path.join(temp, '150k-pages.pdf');
   makeLargePagePdf(largePdf, 150000);
-  const savePaths = ['edited.pdf', 'copy.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf'].map(save);
+  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf'].map(save);
   let child = launchElectron(userData, fixture, savePaths);
   t.after(async () => {
     await killTree(child);
@@ -233,15 +233,20 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.match(first.text, /E2E INSERTED TEXT/);
   assert.equal(first.opened.recoveredSession, false);
 
+  const replacement = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = '+JSON.stringify(first.opened.documentId)+'; const edit = await window.proPdfDesktop.replaceTextObject(id, 0, "E2E INSERTED TEXT", "E2E REPLACED TEXT"); const text = await window.proPdfDesktop.extractPdfPageText(id, 0); return { edit, text }; })()');
+  assert.equal(replacement.edit.pageCount, 2);
+  assert.match(replacement.text, /E2E REPLACED TEXT/);
+  assert.doesNotMatch(replacement.text, /E2E INSERTED TEXT/);
+
   // Deliberately terminate Electron without the graceful before-quit path.
   await killTree(child);
-  child = launchElectron(userData, fixture, savePaths.slice(1), [fixture, fixture, jpegPath, largePdf]);
+  child = launchElectron(userData, fixture, savePaths.slice(2), [fixture, fixture, jpegPath, largePdf]);
   page = await waitForPage(child);
 
   const recovered = await evaluate(page.webSocketDebuggerUrl, '(async () => { const opened = await window.proPdfDesktop.openPdf(); const info = await window.proPdfDesktop.getPdfInfo(opened.documentId); const text = await window.proPdfDesktop.extractPdfPageText(opened.documentId, 0); return { opened, info, text }; })()');
   assert.equal(recovered.opened.recoveredSession, true);
   assert.equal(recovered.info.pageCount, 2);
-  assert.match(recovered.text, /E2E INSERTED TEXT/);
+  assert.match(recovered.text, /E2E REPLACED TEXT/);
 
   const id = JSON.stringify(recovered.opened.documentId);
 
