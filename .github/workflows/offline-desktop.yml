@@ -65,6 +65,8 @@ jobs:
             Copy-Item -Destination desktop/native/bin/ -Force
       - name: Verify native PDFium open and page rendering
         run: node desktop/native/smoke-test.cjs
+      - name: Test Electron PDF editing IPC, page operations and crash recovery
+        run: node --test desktop/electron-pdf-operations.test.cjs
       - name: Build Windows installer and portable package
         working-directory: desktop
         run: npm run dist:win
