@@ -642,6 +642,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [error, setError] = useState('');
   const [status, setStatus] = useState('Open a PDF stored on this computer.');
   const requestRef = useRef(0);
+  const ocrRevisionRef = useRef(0);
+  useEffect(() => () => { ocrRevisionRef.current++; }, []);
   const lastAnnouncedPageRef = useRef<{ documentId: string | null; page: number }>({ documentId: null, page: -1 });
   // Keep at most two rendered pages (current + one neighbour) in memory.
   // This is a bounded LRU cache; it never grows with the document page count.
@@ -650,6 +652,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const buttonStyle = { border: '1px solid #cbd5e1', borderRadius: 7, background: '#fff', padding: '8px 12px', color: '#17243b', cursor: 'pointer', fontWeight: 600 };
 
   async function closeCurrent() {
+    ocrRevisionRef.current++;
     requestRef.current++;
     setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setOcrTextByPage({}); setFindResult('');
     pageCacheRef.current.clear();
@@ -662,6 +665,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     try {
       const next = await api.openPdf();
       if (!next) return;
+      ocrRevisionRef.current++;
       if (opened) await api.closePdf(opened.documentId).catch(() => false);
       pageCacheRef.current.clear();
       setOpened(next); setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setOcrTextByPage({}); setFindResult(''); setPage(0); setCanUndo(next.canUndo); setCanRedo(next.canRedo); setDocumentRevision(value=>value+1);
@@ -685,6 +689,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     }
   }
   function markDocumentChanged(saved: {pageCount?:number}) {
+    ocrRevisionRef.current++;
     pageCacheRef.current.clear();
     setCanUndo(true);
     setCanRedo(false);
@@ -932,7 +937,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   }
 
   async function runNativeWorkspaceOcr() {
-    if (!opened || !preview) return;
+    if (!opened || !preview || busy || textBusy) return;
+    const ocrRevision = ocrRevisionRef.current;
     setTextBusy(true); setError('');
     let worker: any = null;
     try {
@@ -946,6 +952,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       });
       await worker.setParameters({ preserve_interword_spaces: '1', user_defined_dpi: '300' });
       const result: any = await worker.recognize(preview);
+      if (ocrRevision !== ocrRevisionRef.current) return;
       const recognized = String(result.data?.text || '').trim();
       setOcrTextByPage(previous => ({ ...previous, [page]: recognized }));
       setExtractedText(recognized);
@@ -953,7 +960,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
         ? 'Offline OCR complete · page ' + (page + 1) + ' · ' + recognized.length.toLocaleString() + ' characters recognized. OCR text is available for page search and copy.'
         : 'Offline OCR completed · no readable text detected on page ' + (page + 1) + '.');
     } catch (e) {
-      setError('Offline OCR failed: ' + (e instanceof Error ? e.message : String(e)));
+      if (ocrRevision === ocrRevisionRef.current) setError('Offline OCR failed: ' + (e instanceof Error ? e.message : String(e)));
     } finally {
       if (worker) await worker.terminate().catch(() => undefined);
       setTextBusy(false);
