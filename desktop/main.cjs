@@ -35,15 +35,15 @@ if (!app.isPackaged && process.env.PROPDF_E2E === '1') {
   }
   dialog.showOpenDialog = async () => {
     const filePath = testOpenPaths.length ? testOpenPaths.shift() : testOpenPath;
-    return filePath
-      ? { canceled: false, filePaths: [filePath] }
-      : { canceled: true, filePaths: [] };
+    if (!filePath) throw new Error('PROPDF_E2E_OPEN_DIALOG_QUEUE_EXHAUSTED');
+    console.log('[PROPDF_E2E] open dialog selected ' + filePath + '; queued paths remaining: ' + testOpenPaths.length);
+    return { canceled: false, filePaths: [filePath] };
   };
   dialog.showSaveDialog = async () => {
     const filePath = testSavePaths.shift();
-    return filePath
-      ? { canceled: false, filePath }
-      : { canceled: true, filePath: null };
+    if (!filePath) throw new Error('PROPDF_E2E_SAVE_DIALOG_QUEUE_EXHAUSTED');
+    console.log('[PROPDF_E2E] save dialog selected ' + filePath + '; queued paths remaining: ' + testSavePaths.length);
+    return { canceled: false, filePath };
   };
 }
 const openDocuments = new Map();
