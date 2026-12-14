@@ -961,6 +961,37 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [opened?.documentId, pageCount]);
 
+  const documentSearchCancelRef = useRef(false);
+  const [documentSearching, setDocumentSearching] = useState(false);
+  useEffect(() => () => { documentSearchCancelRef.current = true; }, []);
+
+  async function findNextInDocument() {
+    const query = findQuery.trim().toLocaleLowerCase();
+    if (!opened || !query || pageCount < 1 || textBusy || busy) return;
+    documentSearchCancelRef.current = false;
+    setDocumentSearching(true); setTextBusy(true); setBusy(true); setError('');
+    try {
+      // Stream one page at a time, starting after the current page and wrapping once.
+      for (let offset = 1; offset <= pageCount; offset++) {
+        if (documentSearchCancelRef.current) break;
+        const index = (page + offset) % pageCount;
+        setFindResult(`Searching document: ${offset.toLocaleString()} / ${pageCount.toLocaleString()} pages…`);
+        const native = await api.extractPdfPageText(opened.documentId, index);
+        if (documentSearchCancelRef.current) break;
+        const combined = [native.trim(), (ocrTextByPage[index] || '').trim()].filter(Boolean).join('\n');
+        if (combined.toLocaleLowerCase().includes(query)) {
+          setPage(index); setExtractedText(combined);
+          setFindResult(`Found on page ${index + 1}.`);
+          return;
+        }
+      }
+      setFindResult(documentSearchCancelRef.current ? 'Document search cancelled.' : 'No match in native text or previously recognized OCR pages.');
+    } catch (e) {
+      setFindResult('Document search stopped.');
+      setError(e instanceof Error ? e.message : String(e));
+    } finally { setDocumentSearching(false); setTextBusy(false); setBusy(false); }
+  }
+
   async function findOnCurrentPage() {
     const query = findQuery.trim();
     if (!opened || !query) { setFindResult('Enter text to find on this page.'); return; }
@@ -1078,6 +1109,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} onClick={()=>void runNativeWorkspaceOcr()} disabled={!opened||!preview||busy||textBusy}>Run Offline OCR on Current Page</button>
       <input aria-label="Find text on current page" placeholder="Find on page…" value={findQuery} onChange={e=>setFindQuery(e.target.value)} disabled={!opened||busy} style={{width:145,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void findOnCurrentPage()} disabled={!opened||busy||textBusy||!findQuery.trim()}>Find</button>
+      <button style={buttonStyle} onClick={()=>void findNextInDocument()} disabled={!opened||busy||textBusy||!findQuery.trim()}>Find Next Page</button>
+      {documentSearching && <button style={buttonStyle} onClick={()=>{documentSearchCancelRef.current=true;}}>Cancel Search</button>}
       <button style={buttonStyle} onClick={()=>void closeCurrent()} disabled={!opened||busy}>Close</button>
     </header>
     <nav style={{display:'flex',alignItems:'center',justifyContent:'center',gap:10,padding:10,background:'#f8fafc',borderBottom:'1px solid #dbe3ed'}}>
