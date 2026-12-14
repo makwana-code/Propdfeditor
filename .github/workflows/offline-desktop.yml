@@ -50,6 +50,8 @@ jobs:
       - name: Build local renderer for Electron integration smoke test
         working-directory: desktop
         run: npm run build:web
+      - name: Verify offline OCR worker, WebAssembly and language assets
+        run: node --test desktop/offline-assets.test.cjs
       - name: Test Electron renderer startup and React mount
         run: node --test desktop/electron-startup.test.cjs
       - name: Test persistent PDF session journal and recovery
@@ -59,7 +61,7 @@ jobs:
       - name: Test desktop PDF coordinate conversions
         run: node --experimental-strip-types --test frontend/src/desktopGeometry.test.ts
       - name: Validate desktop JavaScript syntax
-        run: node --check desktop/main.cjs && node --check desktop/preload.cjs && node --check desktop/session-journal.cjs && node --check desktop/session-journal.test.cjs && node --check desktop/session-crash-recovery.test.cjs && node --check desktop/native/smoke-test.cjs && node --check desktop/electron-pdf-operations.test.cjs
+        run: node --check desktop/main.cjs && node --check desktop/preload.cjs && node --check desktop/offline-assets.test.cjs && node --check desktop/session-journal.cjs && node --check desktop/session-journal.test.cjs && node --check desktop/session-crash-recovery.test.cjs && node --check desktop/native/smoke-test.cjs && node --check desktop/electron-pdf-operations.test.cjs
       - name: Download pinned PDFium Windows x64 package
         run: nuget install bblanchon.PDFium.Win32 -Version 160.0.8193 -OutputDirectory desktop/native/vendor -ExcludeVersion
       - name: Configure native PDFium host
