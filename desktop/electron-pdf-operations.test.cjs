@@ -113,6 +113,37 @@ async function evaluate(url, expression) {
   }
 }
 
+async function dispatchMouse(url, type, x, y, button = 'left') {
+  const socket = new WebSocket(url);
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Timed out connecting for pointer input.')), 10000);
+    socket.addEventListener('open', () => { clearTimeout(timeout); resolve(); }, { once: true });
+    socket.addEventListener('error', () => { clearTimeout(timeout); reject(new Error('Could not connect for pointer input.')); }, { once: true });
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Timed out dispatching pointer input.')), 10000);
+      const onMessage = event => {
+        let message;
+        try { message = JSON.parse(event.data); } catch { return; }
+        if (message.id !== 2) return;
+        clearTimeout(timeout);
+        socket.removeEventListener('message', onMessage);
+        if (message.error) reject(new Error(message.error.message));
+        else resolve();
+      };
+      socket.addEventListener('message', onMessage);
+      socket.send(JSON.stringify({
+        id: 2,
+        method: 'Input.dispatchMouseEvent',
+        params: { type, x, y, button, buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 }
+      }));
+    });
+  } finally {
+    socket.close();
+  }
+}
+
 async function killTree(child) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32' && child.pid) {
@@ -161,6 +192,29 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.match(recovered.text, /E2E INSERTED TEXT/);
 
   const id = JSON.stringify(recovered.opened.documentId);
+
+  // Exercise the real React preview surface with Chromium pointer input:
+  // drag a placement rectangle, then resize it using the southeast handle.
+  const previewRect = await evaluate(page.webSocketDebuggerUrl, '(async () => { for (let i = 0; i < 80; i++) { const img = document.querySelector(\'img[alt^="PDF page "]\'); if (img && img.complete && img.naturalWidth > 0) { img.scrollIntoView({ block: "center" }); await new Promise(r => setTimeout(r, 100)); const r = img.getBoundingClientRect(); if (r.width > 100 && r.height > 100) return { x: r.x, y: r.y, width: r.width, height: r.height }; } await new Promise(r => setTimeout(r, 100)); } throw new Error("PDF preview did not become available for pointer test."); })()');
+  const dragStart = { x: previewRect.x + previewRect.width * 0.2, y: previewRect.y + previewRect.height * 0.2 };
+  const dragEnd = { x: previewRect.x + previewRect.width * 0.65, y: previewRect.y + previewRect.height * 0.6 };
+  await dispatchMouse(page.webSocketDebuggerUrl, 'mouseMoved', dragStart.x, dragStart.y, 'none');
+  await dispatchMouse(page.webSocketDebuggerUrl, 'mousePressed', dragStart.x, dragStart.y);
+  await dispatchMouse(page.webSocketDebuggerUrl, 'mouseMoved', dragEnd.x, dragEnd.y);
+  await dispatchMouse(page.webSocketDebuggerUrl, 'mouseReleased', dragEnd.x, dragEnd.y);
+  const placedRect = await evaluate(page.webSocketDebuggerUrl, '(async () => { await new Promise(r => setTimeout(r, 100)); const input = document.querySelector(\'input[aria-label="Image placement"]\'); const handle = document.querySelector(\'button[aria-label="Resize image placement se"]\'); if (!input || !handle) throw new Error("Image placement or resize handle was not rendered after drag."); const r = handle.getBoundingClientRect(); return { value: input.value, handle: { x: r.x + r.width / 2, y: r.y + r.height / 2 } }; })()');
+  const beforeResize = placedRect.value.split(',').map(Number);
+  assert.equal(beforeResize.length, 4);
+  assert.ok(beforeResize[2] > 0 && beforeResize[3] > 0, 'pointer drag must produce a positive PDF placement rectangle');
+  await dispatchMouse(page.webSocketDebuggerUrl, 'mouseMoved', placedRect.handle.x, placedRect.handle.y, 'none');
+  await dispatchMouse(page.webSocketDebuggerUrl, 'mousePressed', placedRect.handle.x, placedRect.handle.y);
+  await dispatchMouse(page.webSocketDebuggerUrl, 'mouseMoved', placedRect.handle.x + 24, placedRect.handle.y + 18);
+  await dispatchMouse(page.webSocketDebuggerUrl, 'mouseReleased', placedRect.handle.x + 24, placedRect.handle.y + 18);
+  const resizedValue = await evaluate(page.webSocketDebuggerUrl, '(async () => { await new Promise(r => setTimeout(r, 100)); return document.querySelector(\'input[aria-label="Image placement"]\')?.value || ""; })()');
+  const afterResize = resizedValue.split(',').map(Number);
+  assert.equal(afterResize.length, 4);
+  assert.ok(afterResize[2] > beforeResize[2] && afterResize[3] > beforeResize[3], 'southeast pointer resize must enlarge the PDF placement rectangle');
+
   const history = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; await window.proPdfDesktop.undo(id); const afterUndo = await window.proPdfDesktop.extractPdfPageText(id, 0); await window.proPdfDesktop.redo(id); const afterRedo = await window.proPdfDesktop.extractPdfPageText(id, 0); return { afterUndo, afterRedo }; })()');
   assert.doesNotMatch(history.afterUndo, /E2E INSERTED TEXT/);
   assert.match(history.afterRedo, /E2E INSERTED TEXT/);
