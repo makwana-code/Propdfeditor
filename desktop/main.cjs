@@ -578,6 +578,49 @@ ipcMain.handle('desktop:add-text', async (event, documentId, pageIndex, x, y, fo
   }
 });
 
+ipcMain.handle('desktop:replace-text-object', async (event, documentId, pageIndex, original, text) => {
+  const document = getDocument(event, documentId);
+  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
+  for (const value of [original, text]) {
+    if (typeof value !== 'string' || !value.trim() || value.length > 1000 || /[^\x20-\x7E]/.test(value)) throw new Error('Enter 1–1000 printable English characters.');
+  }
+  if (original === text) throw new Error('Replacement must differ from original text.');
+  const selection = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export PDF with Replaced Text',
+    defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + ' - Edited.pdf'),
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
+  });
+  if (selection.canceled || !selection.filePath) return null;
+  const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
+  assertSafeExportDestination(document, destination);
+  const temporaryPath = path.join(path.dirname(destination), '.propdf-edit-' + randomUUID() + '.tmp.pdf');
+  try {
+    const sourceBefore = await document.handle.stat();
+    if (sourceBefore.size !== document.sizeBytes || sourceBefore.mtimeMs !== document.modifiedMs) {
+      throw new Error('The original PDF changed after it was opened. Reopen it before editing.');
+    }
+    const info = JSON.parse(await runNativeEngine(['info', document.path]));
+    if (pageIndex >= info.pageCount) throw new Error('Page number is outside this PDF.');
+    await runNativeEngine(['replace-text-object', document.path, temporaryPath, String(pageIndex), original, text]);
+    const exportedInfo = JSON.parse(await runNativeEngine(['info', temporaryPath]));
+    if (exportedInfo.pageCount !== info.pageCount) throw new Error('Export validation failed: page count changed.');
+    const exportedText = await runNativeEngine(['text', temporaryPath, String(pageIndex)]);
+    if (!exportedText.includes(text)) throw new Error('Export validation failed: replacement text could not be found after reopening.');
+    const sourceAfter = await document.handle.stat();
+    if (sourceAfter.size !== sourceBefore.size || sourceAfter.mtimeMs !== sourceBefore.mtimeMs) {
+      throw new Error('The source PDF changed during editing. Export was cancelled.');
+    }
+    const resultStat = await fs.stat(temporaryPath);
+    if (!resultStat.isFile() || resultStat.size < 1) throw new Error('Export validation failed: output file is empty.');
+    await fs.rename(temporaryPath, destination);
+    await adoptExportedPdf(document, destination);
+    return { name: path.basename(destination), sizeBytes: resultStat.size, pageCount: exportedInfo.pageCount };
+  } catch (error) {
+    await fs.unlink(temporaryPath).catch(() => {});
+    throw new Error('Could not export edited PDF: ' + String(error.message || error).slice(0, 400));
+  }
+});
+
 ipcMain.handle('desktop:rotate-page', async (event, documentId, pageIndex, quarterTurns) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
