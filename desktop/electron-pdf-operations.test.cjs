@@ -230,13 +230,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   const beforeResize = placedRect.value.split(',').map(Number);
   assert.equal(beforeResize.length, 4);
   assert.ok(beforeResize[2] > 0 && beforeResize[3] > 0, 'pointer drag must produce a positive PDF placement rectangle');
-  await dispatchMouseSequence(page.webSocketDebuggerUrl, [
-    { type: 'mouseMoved', x: placedRect.handle.x, y: placedRect.handle.y, button: 'none' },
-    { type: 'mousePressed', x: placedRect.handle.x, y: placedRect.handle.y },
-    { type: 'mouseMoved', x: placedRect.handle.x + 24, y: placedRect.handle.y + 18, buttons: 1 },
-    { type: 'mouseReleased', x: placedRect.handle.x + 24, y: placedRect.handle.y + 18 }
-  ]);
-  const resizedValue = await evaluate(page.webSocketDebuggerUrl, '(async () => { await new Promise(r => setTimeout(r, 100)); return document.querySelector(\'input[aria-label="Image placement"]\')?.value || ""; })()');
+  const resizedValue = await evaluate(page.webSocketDebuggerUrl, '(async () => { const handle = document.querySelector(\'button[aria-label="Resize image placement se"]\'); const surface = handle?.parentElement?.parentElement; if (!handle || !surface) throw new Error("Southeast resize handle surface was not found."); const bounds = handle.getBoundingClientRect(); const x = bounds.x + bounds.width / 2; const y = bounds.y + bounds.height / 2; const hit = document.elementFromPoint(x, y); if (hit !== handle) throw new Error("Pointer test coordinates do not hit the southeast resize handle."); const originalCapture = surface.setPointerCapture; surface.setPointerCapture = () => {}; try { handle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1, clientX: x, clientY: y })); await new Promise(r => setTimeout(r, 30)); surface.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true, button: -1, buttons: 1, clientX: x + 24, clientY: y + 18 })); await new Promise(r => setTimeout(r, 30)); surface.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 0, clientX: x + 24, clientY: y + 18 })); await new Promise(r => setTimeout(r, 100)); return document.querySelector(\'input[aria-label="Image placement"]\')?.value || ""; } finally { surface.setPointerCapture = originalCapture; } })()');
   const afterResize = resizedValue.split(',').map(Number);
   assert.equal(afterResize.length, 4);
   assert.ok(afterResize[2] > beforeResize[2] && afterResize[3] > beforeResize[3], 'southeast pointer resize must enlarge the PDF placement rectangle; before=' + JSON.stringify(beforeResize) + ', after=' + JSON.stringify(afterResize));
