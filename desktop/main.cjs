@@ -14,6 +14,28 @@ const execFileAsync = promisify(execFile);
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 
 const MAX_RANGE_BYTES = 8 * 1024 * 1024;
+
+// Deterministic native-IPC integration tests only. This is disabled in packaged
+// builds and requires an explicit opt-in environment flag in an unpackaged app.
+if (!app.isPackaged && process.env.PROPDF_E2E === '1') {
+  const testOpenPath = process.env.PROPDF_E2E_OPEN_PATH ? path.resolve(process.env.PROPDF_E2E_OPEN_PATH) : null;
+  let testSavePaths = [];
+  try {
+    const parsed = JSON.parse(process.env.PROPDF_E2E_SAVE_PATHS || '[]');
+    if (Array.isArray(parsed)) testSavePaths = parsed.filter(value => typeof value === 'string' && value.length > 0).map(value => path.resolve(value));
+  } catch {
+    throw new Error('PROPDF_E2E_SAVE_PATHS must be a JSON array of file paths.');
+  }
+  dialog.showOpenDialog = async () => testOpenPath
+    ? { canceled: false, filePaths: [testOpenPath] }
+    : { canceled: true, filePaths: [] };
+  dialog.showSaveDialog = async () => {
+    const filePath = testSavePaths.shift();
+    return filePath
+      ? { canceled: false, filePath }
+      : { canceled: true, filePath: null };
+  };
+}
 const openDocuments = new Map();
 let mainWindow;
 
