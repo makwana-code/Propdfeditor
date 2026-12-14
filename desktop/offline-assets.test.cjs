@@ -41,5 +41,8 @@ test('offline renderer contains every local Tesseract worker, core and language 
   assert.match(appSource, /worker\.recognize\(preview\)/, 'Large-PDF OCR must recognize the locally rendered current page.');
   assert.match(appSource, /ocrTextByPage\[page\]/, 'OCR text must be retained for page-local search.');
 
+  assert.match(appSource, /const ocrRevision = ocrRevisionRef\.current;/, 'OCR must capture the active document revision.');
+  assert.match(appSource, /if \(ocrRevision !== ocrRevisionRef\.current\) return;/, 'Stale OCR results must be discarded before publishing.');
+  assert.match(appSource, /function markDocumentChanged\(saved: \{pageCount\?:number\}\) \{\s*ocrRevisionRef\.current\+\+;/, 'Edits must invalidate in-flight OCR.');
   console.log('Verified local OCR assets: worker, ' + javascriptVariants.length + ' WASM variants, and eng/hin/guj language models.');
 });
