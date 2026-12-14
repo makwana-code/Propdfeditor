@@ -393,8 +393,11 @@ ipcMain.handle('desktop:insert-image', async (event, documentId, pageIndex, x, y
     if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error('The source PDF changed during image insertion.');
     const stat = await fs.stat(temporaryPath);
     if (!stat.isFile() || stat.size < 1) throw new Error('Image export is empty.');
+    if (process.env.PROPDF_E2E === '1') console.log('[PROPDF_E2E] insert-image: renaming validated temporary PDF.');
     await fs.rename(temporaryPath, destination);
+    if (process.env.PROPDF_E2E === '1') console.log('[PROPDF_E2E] insert-image: destination rename completed; adopting exported session.');
     await adoptExportedPdf(document, destination);
+    if (process.env.PROPDF_E2E === '1') console.log('[PROPDF_E2E] insert-image: exported session adopted; returning IPC result.');
     return { name: path.basename(destination), sizeBytes: stat.size, pageCount: exported.pageCount, imageEmbedded: true };
   } catch (error) {
     await fs.unlink(temporaryPath).catch(() => {});
