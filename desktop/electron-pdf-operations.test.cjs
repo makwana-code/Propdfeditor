@@ -219,7 +219,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   await fs.writeFile(jpegPath, Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAAB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EB//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EB//2Q==', 'base64'));
   const largePdf = path.join(temp, '150k-pages.pdf');
   makeLargePagePdf(largePdf, 150000);
-  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf'].map(save);
+  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'ocr-ipc.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf'].map(save);
   let child = launchElectron(userData, fixture, savePaths);
   t.after(async () => {
     await killTree(child);
@@ -304,6 +304,18 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   execFileSync(nativeExe, ['render', ocrPdf, '0', ocrAfter], { encoding: 'utf8' });
   assert.deepEqual(await fs.readFile(ocrAfter), await fs.readFile(ocrBefore), 'Invisible OCR must preserve rendered page pixels');
 
+
+  // Verify the real preload-to-main OCR export path and session history.
+  const ocrIpc = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; const saved = await window.proPdfDesktop.addOcrText(id, 0, 40, 40, 12, "IPC OCR TOKEN"); const text = await window.proPdfDesktop.extractPdfPageText(id, 0); await window.proPdfDesktop.undo(id); const undone = await window.proPdfDesktop.extractPdfPageText(id, 0); await window.proPdfDesktop.redo(id); const redone = await window.proPdfDesktop.extractPdfPageText(id, 0); return { saved, text, undone, redone }; })()');
+  assert.equal(ocrIpc.saved.name, 'ocr-ipc.pdf');
+  assert.equal(ocrIpc.saved.pageCount, 2);
+  assert.match(ocrIpc.text, /IPC OCR TOKEN/);
+  assert.match(ocrIpc.text, /E2E REPLACED TEXT/);
+  assert.doesNotMatch(ocrIpc.undone, /IPC OCR TOKEN/);
+  assert.match(ocrIpc.redone, /IPC OCR TOKEN/);
+  execFileSync(nativeExe, ['render', save('copy.pdf'), '0', ocrBefore], { encoding: 'utf8' });
+  execFileSync(nativeExe, ['render', save('ocr-ipc.pdf'), '0', ocrAfter], { encoding: 'utf8' });
+  assert.deepEqual(await fs.readFile(ocrAfter), await fs.readFile(ocrBefore), 'IPC OCR export must preserve page pixels');
 
   // Use the UI action after pointer placement/resize. The E2E file dialog
   // queue supplies the JPEG fixture and the saved PDF is checked below.
