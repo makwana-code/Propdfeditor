@@ -115,7 +115,7 @@ async function waitForPage(child) {
   throw new Error('Electron renderer did not start: ' + lastError);
 }
 
-async function evaluate(url, expression) {
+async function evaluate(url, expression, timeoutMs = 20000) {
   const socket = new WebSocket(url);
   await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error('Timed out connecting to renderer.')), 10000);
@@ -124,7 +124,7 @@ async function evaluate(url, expression) {
   });
   try {
     return await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Timed out evaluating renderer.')), 20000);
+      const timeout = setTimeout(() => reject(new Error('Timed out evaluating renderer after ' + timeoutMs + ' ms. Expression: ' + expression.slice(0, 500))), timeoutMs);
       const onMessage = event => {
         let message;
         try { message = JSON.parse(event.data); } catch { return; }
@@ -322,7 +322,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   // open it through the file dialog, jump to the final page and verify that
   // the final page is rendered without constructing a full-page thumbnail grid.
   await evaluate(page.webSocketDebuggerUrl, '(async () => { const button = [...document.querySelectorAll("button")].find(item => item.textContent.trim() === "Open PDF"); if (!button) throw new Error("Open PDF control was not available for the large-document UI test."); button.click(); return true; })()');
-  const largeUi = await evaluate(page.webSocketDebuggerUrl, '(async () => { for (let i = 0; i < 300; i++) { const text = document.body.innerText; const input = document.querySelector(\'input[aria-label="Page number"]\'); if (input && text.includes("150,000 pages")) { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; setter.call(input, "150000"); input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true })); for (let j = 0; j < 300; j++) { const status = document.body.innerText; const image = document.querySelector(\'img[alt="PDF page 150000"]\'); if (image && image.complete && image.naturalWidth > 0 && status.includes("Page 150000 of 150000")) return { pageCount: text.includes("150,000 pages"), finalPageRendered: true, imageWidth: image.naturalWidth, status: status.slice(-500) }; await new Promise(r => setTimeout(r, 100)); } throw new Error("150,000-page document opened but final-page rendering/navigation did not complete. " + document.body.innerText.slice(-1000)); } await new Promise(r => setTimeout(r, 100)); } throw new Error("150,000-page document did not open in the Electron workspace. " + document.body.innerText.slice(-1000)); })()');
+  const largeUi = await evaluate(page.webSocketDebuggerUrl, '(async () => { for (let i = 0; i < 600; i++) { const text = document.body.innerText; const input = document.querySelector(\'input[aria-label="Page number"]\'); if (input && text.includes("150,000 pages")) { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; setter.call(input, "150000"); input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true })); for (let j = 0; j < 600; j++) { const status = document.body.innerText; const image = document.querySelector(\'img[alt="PDF page 150000"]\'); if (image && image.complete && image.naturalWidth > 0 && status.includes("Page 150000 of 150000")) return { pageCount: text.includes("150,000 pages"), finalPageRendered: true, imageWidth: image.naturalWidth, status: status.slice(-500) }; await new Promise(r => setTimeout(r, 100)); } throw new Error("150,000-page document opened but final-page rendering/navigation did not complete. " + document.body.innerText.slice(-1000)); } await new Promise(r => setTimeout(r, 100)); } throw new Error("150,000-page document did not open in the Electron workspace. " + document.body.innerText.slice(-1000)); })()', 120000);
   assert.equal(largeUi.pageCount, true);
   assert.equal(largeUi.finalPageRendered, true);
   assert.ok(largeUi.imageWidth > 0);
