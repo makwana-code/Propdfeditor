@@ -183,7 +183,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
 
   // Deliberately terminate Electron without the graceful before-quit path.
   await killTree(child);
-  child = launchElectron(userData, fixture, savePaths.slice(1), [fixture, jpegPath]);
+  child = launchElectron(userData, fixture, savePaths.slice(1), [fixture, fixture, jpegPath]);
   page = await waitForPage(child);
 
   const recovered = await evaluate(page.webSocketDebuggerUrl, '(async () => { const opened = await window.proPdfDesktop.openPdf(); const info = await window.proPdfDesktop.getPdfInfo(opened.documentId); const text = await window.proPdfDesktop.extractPdfPageText(opened.documentId, 0); return { opened, info, text }; })()');
@@ -192,6 +192,10 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.match(recovered.text, /E2E INSERTED TEXT/);
 
   const id = JSON.stringify(recovered.opened.documentId);
+
+  // Open the PDF through the React UI as well as the IPC recovery path so
+  // the component owns the active document and renders its interactive preview.
+  await evaluate(page.webSocketDebuggerUrl, '(async () => { const button = [...document.querySelectorAll("button")].find(item => item.textContent.trim() === "Choose PDF"); if (!button) throw new Error("Choose PDF button was not available for UI interaction test."); button.click(); return true; })()');
 
   // Exercise the real React preview surface with Chromium pointer input:
   // drag a placement rectangle, then resize it using the southeast handle.
@@ -227,11 +231,11 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.match(copiedText, /E2E INSERTED TEXT/);
   assert.match(copiedText, /PAGE ONE/);
 
-  // Image insertion must pass through Electron's native file picker, embed the JPEG,
-  // publish a valid PDF, and preserve the image in the saved output after reopening.
-  const insertedImage = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; return await window.proPdfDesktop.insertImage(id, 0, 40, 40, 120, 90); })()');
-  assert.equal(insertedImage.name, 'image.pdf');
-  assert.equal(insertedImage.imageEmbedded, true);
+  // Use the UI action after pointer placement/resize. The E2E file dialog
+  // queue supplies the JPEG fixture and the saved PDF is checked below.
+  await evaluate(page.webSocketDebuggerUrl, '(async () => { const button = [...document.querySelectorAll("button")].find(item => item.textContent.includes("Insert JPEG Image & Export")); if (!button) throw new Error("Image export button was not available."); button.click(); return true; })()');
+  const imageExportStatus = await evaluate(page.webSocketDebuggerUrl, '(async () => { for (let i = 0; i < 80; i++) { if (document.body.innerText.includes("Embedded JPEG image in exported PDF")) return document.body.innerText; await new Promise(r => setTimeout(r, 100)); } throw new Error("UI image insertion did not complete."); })()');
+  assert.match(imageExportStatus, /image\.pdf/);
   const imageInfo = JSON.parse(execFileSync(nativeExe, ['info', save('image.pdf')], { encoding: 'utf8' }).trim());
   assert.equal(imageInfo.pageCount, 2);
   const imagePpm = path.join(temp, 'image-export.ppm');
