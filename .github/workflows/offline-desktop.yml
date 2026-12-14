@@ -10,6 +10,11 @@ on:
       - 'frontend/**'
       - '.github/workflows/offline-desktop.yml'
 
+# Keep only the newest run for this branch; superseded pushes should not queue duplicate Windows builds.
+concurrency:
+  group: offline-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   windows-package:
     runs-on: windows-latest
