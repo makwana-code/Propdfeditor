@@ -372,8 +372,19 @@ int wmain(int argc, wchar_t** argv) {
     }
     pdf.TextClosePage(textPage); textPage = nullptr;
     if (matches != 1) { fail("TEXT_OBJECT_NOT_UNIQUE"); cleanup(); return 63; }
+    auto getFont = reinterpret_cast<void* (__cdecl *)(FPDF_PAGEOBJECT)>(GetProcAddress(pdf.dll, "FPDFTextObj_GetFont"));
+    auto getFontSize = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT, float*)>(GetProcAddress(pdf.dll, "FPDFTextObj_GetFontSize"));
+    float originalSize = 0, replacementSize = 0;
+    if (!getFont || !getFontSize || !getFontSize(match, &originalSize)) {
+      fail("TEXT_FONT_INSPECTION_UNAVAILABLE"); cleanup(); return 66;
+    }
+    const auto originalFont = getFont(match);
+    if (!originalFont) { fail("TEXT_FONT_UNAVAILABLE"); cleanup(); return 66; }
     if (!pdf.TextSetText(match, reinterpret_cast<const unsigned short*>(argv[6])) || !pdf.PageGenerateContent(page)) {
       fail("TEXT_OBJECT_REPLACEMENT_FAILED"); cleanup(); return 64;
+    }
+    if (getFont(match) != originalFont || !getFontSize(match, &replacementSize) || std::abs(originalSize - replacementSize) > 0.001f) {
+      fail("TEXT_FONT_CHANGED"); cleanup(); return 66;
     }
     // Reject replacements that cannot be decoded with the original font.
     textPage = pdf.TextLoadPage(page);
