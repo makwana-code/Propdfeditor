@@ -38,54 +38,7 @@ function Test-InstalledRuntime {
   $installedPath = Join-Path $bin 'runtime-provenance.json'
   $expected = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
   $installed = Get-Content -LiteralPath $installedPath -Raw | ConvertFrom-Json
-  if ($expected.validationRun -ne 49521763941 -or $expected.artifactId -ne 16870808158 -or $expected.dllSha256 -notmatch '^[0-9a-fA-F]{64}
-  # NSIS requires /D to be the last argument and unquoted.
-  $process = Start-Process -FilePath $setup[0].FullName -ArgumentList "/S /D=$installDir" -PassThru
-  if (!$process.WaitForExit(180000)) { Stop-Process -Id $process.Id -Force; throw "Installer timed out." }
-  if ($process.ExitCode -ne 0) { throw "Installer returned exit code $($process.ExitCode)." }
-  if (!(Test-Path -LiteralPath $appExe -PathType Leaf)) { throw "Installed executable not found." }
-  if (!(Test-Path -LiteralPath $native -PathType Leaf)) { throw "Installed native engine not found." }
-  Test-InstalledRuntime
-}
-function Test-InstalledStartup {
-  $env:PROPDF_PACKAGED_EXE = $appExe
-  node --test $startupTest
-  if ($LASTEXITCODE -ne 0) { throw "Installed application startup failed." }
-}
-function Uninstall-Package {
-  $uninstallers = @(Get-ChildItem -LiteralPath $installDir -File -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue)
-  if ($uninstallers.Count -ne 1) { throw "Expected exactly one installed uninstaller." }
-  $process = Start-Process -FilePath $uninstallers[0].FullName -ArgumentList '/S' -PassThru
-  if (!$process.WaitForExit(180000)) { Stop-Process -Id $process.Id -Force; throw "Uninstaller timed out." }
-  if ($process.ExitCode -ne 0) { throw "Uninstaller returned exit code $($process.ExitCode)." }
-  $deadline = (Get-Date).AddSeconds(30)
-  while ((Test-Path -LiteralPath $appExe) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-  if ((Test-Path -LiteralPath $appExe) -or (Test-Path -LiteralPath $native)) { throw "Application binaries remained after uninstall." }
-}
-try {
-  Install-Package
-  $results.freshInstall=$true
-  Test-InstalledStartup
-  $results.rendererStartup=$true
-  $env:PROPDF_NATIVE_EXE=$native
-  node $smokeTest
-  if ($LASTEXITCODE -ne 0) { throw "Installed native engine regression failed." }
-  $results.nativeSmoke=$true
-  Install-Package
-  $results.reinstall=$true
-  Test-InstalledStartup
-  $results.relaunch=$true
-  Uninstall-Package
-  $results.uninstall=$true
-} finally {
-  # Do not delete the install path to mask an uninstaller failure.
-  # On failure, leave the isolated hosted-runner directory for diagnostics.
-  $results | ConvertTo-Json | Set-Content -LiteralPath 'installer-acceptance-result.json' -Encoding utf8
-  Get-Content -LiteralPath 'installer-acceptance-result.json'
-  Remove-Item Env:PROPDF_PACKAGED_EXE -ErrorAction SilentlyContinue
-  Remove-Item Env:PROPDF_NATIVE_EXE -ErrorAction SilentlyContinue
-}
-) { throw "Unexpected runtime provenance." }
+  if ($expected.validationRun -ne 49521763941 -or $expected.artifactId -ne 16870808158 -or $expected.dllSha256 -notmatch '^[0-9a-fA-F]{64}$') { throw "Unexpected runtime provenance." }
   if ((Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $installedPath -Algorithm SHA256).Hash) { throw "Installed runtime provenance differs from artifact." }
   $dll = Join-Path $bin 'pdfium.dll'
   $actual = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -108,6 +61,7 @@ function Install-Package {
   if ($process.ExitCode -ne 0) { throw "Installer returned exit code $($process.ExitCode)." }
   if (!(Test-Path -LiteralPath $appExe -PathType Leaf)) { throw "Installed executable not found." }
   if (!(Test-Path -LiteralPath $native -PathType Leaf)) { throw "Installed native engine not found." }
+  Test-InstalledRuntime
 }
 function Test-InstalledStartup {
   $env:PROPDF_PACKAGED_EXE = $appExe
