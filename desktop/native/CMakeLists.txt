@@ -8,7 +8,7 @@ endif()
 # The pinned NuGet package ships the PDFium runtime DLL, not its C headers or
 # import library. The host resolves the stable C API dynamically at runtime.
 set(PDFIUM_PACKAGE "${CMAKE_CURRENT_LIST_DIR}/vendor/bblanchon.PDFium.Win32")
-set(PDFIUM_DLL "${PDFIUM_PACKAGE}/runtimes/win-x64/native/pdfium.dll")
+set(PDFIUM_DLL "${PDFIUM_PACKAGE}/runtimes/win-x64/native/pdfium.dll" CACHE FILEPATH "PDFium Windows x64 runtime DLL (custom validated builds allowed)")
 if(NOT EXISTS "${PDFIUM_DLL}")
   message(FATAL_ERROR "PDFium x64 runtime DLL was not found at: ${PDFIUM_DLL}")
 endif()

@@ -1,0 +1,123 @@
+name: Experimental PDFium 64-bit xref validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/offline-30gb-150k-pages
+    paths:
+      - 'desktop/native/patch-pdfium-xref64.py'
+      - '.github/workflows/pdfium-xref64-validation.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  patched-engine:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      PDFium_BRANCH: chromium/8193
+      PDFium_VERSION: 160.0.8193.0
+      PDFium_TARGET_OS: win
+      PDFium_TARGET_CPU: x64
+      PDFium_BUILD_TYPE: shared
+      PDFium_ENABLE_V8: 'false'
+      PDFium_IS_DEBUG: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check patch transformation
+        run: python desktop/native/patch-pdfium-xref64.py
+      - name: Checkout pinned PDFium binary build tooling
+        uses: actions/checkout@v4
+        with:
+          repository: bblanchon/pdfium-binaries
+          ref: cc4a88492a98ca3c1c5b7ccbfe750a944824fac2
+          path: pdfium-build-tools
+          persist-credentials: false
+      - name: Configure source build environment
+        working-directory: pdfium-build-tools
+        shell: bash
+        run: steps/00-environment.sh
+      - name: Install source build prerequisites
+        working-directory: pdfium-build-tools
+        shell: bash
+        run: steps/01-install.sh
+      - name: Checkout PDFium 8193 branch and dependencies
+        working-directory: pdfium-build-tools
+        shell: bash
+        run: steps/02-checkout.sh
+      - name: Apply upstream distribution patches
+        working-directory: pdfium-build-tools
+        shell: bash
+        run: steps/03-patch.sh
+      - name: Apply checked 64-bit cross-reference offset correction
+        run: python desktop/native/patch-pdfium-xref64.py pdfium-build-tools/pdfium
+      - name: Record actual source revision and patch
+        shell: bash
+        run: |
+          mkdir -p xref64-evidence
+          git -C pdfium-build-tools/pdfium rev-parse HEAD > xref64-evidence/pdfium-revision.txt
+          git -C pdfium-build-tools/pdfium diff -- core/fpdfapi/parser/cpdf_parser.cpp > xref64-evidence/xref64.patch
+      - name: Install additional build tools
+        working-directory: pdfium-build-tools
+        shell: bash
+        run: steps/04-install-extras.sh
+      - name: Configure patched PDFium
+        working-directory: pdfium-build-tools
+        shell: bash
+        run: steps/05-configure.sh
+      - name: Build patched PDFium DLL
+        working-directory: pdfium-build-tools
+        shell: bash
+        run: steps/06-build.sh
+      - name: Stage PDFium and license records
+        working-directory: pdfium-build-tools
+        shell: bash
+        run: |
+          steps/07-stage.sh
+          steps/08-licenses.sh
+      - name: Build ProPDF native host with experimental DLL
+        shell: pwsh
+        run: |
+          $dll = (Resolve-Path pdfium-build-tools/staging/bin/pdfium.dll).Path
+          cmake -S desktop/native -B desktop/native/build-xref64 -A x64 "-DPDFIUM_DLL=$dll"
+          if ($LASTEXITCODE -ne 0) { throw "Native configure failed" }
+          cmake --build desktop/native/build-xref64 --config Release
+          if ($LASTEXITCODE -ne 0) { throw "Native compile failed" }
+      - name: Validate normal PDF operations and sparse fixture
+        shell: pwsh
+        run: |
+          $env:PROPDF_NATIVE_EXE = (Resolve-Path desktop/native/build-xref64/Release/propdf-native.exe).Path
+          node desktop/native/smoke-test.cjs
+          if ($LASTEXITCODE -ne 0) { throw "Native smoke failed" }
+      - name: Validate dense 1, 5, 10 and 30 GiB files
+        shell: pwsh
+        run: |
+          $env:PROPDF_NATIVE_EXE = (Resolve-Path desktop/native/build-xref64/Release/propdf-native.exe).Path
+          $env:PROPDF_BENCHMARK_DIR = $env:RUNNER_TEMP
+          $failed = @()
+          foreach ($size in @(1,5,10,30)) {
+            node desktop/native/dense-pdf-benchmark.cjs $size 2>&1 | Tee-Object -FilePath "xref64-evidence/dense-${size}GiB.log"
+            if ($LASTEXITCODE -ne 0) { $failed += $size }
+          }
+          if ($failed.Count -gt 0) { throw "Failed dense sizes: $failed" }
+      - name: Upload diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xref64-validation-evidence
+          path: xref64-evidence/
+      - name: Upload experimental runtime only after all tests pass
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-pdfium-xref64-windows-x64
+          path: pdfium-build-tools/staging/
