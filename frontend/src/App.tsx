@@ -1388,6 +1388,19 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
   const [ocrWords, setOcrWords] = useState<Record<number,OcrWord[]>>({});
   const [ocrLanguage, setOcrLanguage] = useState('eng');
   const [ocrScale, setOcrScale] = useState(3);
+  const [ocrExportFonts,setOcrExportFonts]=useState<Array<{name:string;bytes:Uint8Array}>>([]);
+  async function chooseOcrExportFonts(files:FileList|null){
+    if(!files?.length)return;
+    try{
+      if(files.length>4)throw new Error('Choose up to four Unicode font files.');
+      const selected=Array.from(files);
+      if(selected.some(file=>!/\.(ttf|otf)$/i.test(file.name)||file.size<1||file.size>20*1024*1024))throw new Error('Choose TTF or OTF fonts, each no larger than 20 MB.');
+      const loaded=await Promise.all(selected.map(async file=>({name:file.name,bytes:new Uint8Array(await file.arrayBuffer())})));
+      // Local fonts stay in this editor session and are not uploaded.
+      setOcrExportFonts(loaded);
+      setStatus('Loaded '+loaded.length+' local OCR export font(s). Font coverage is checked during PDF export.');
+    }catch(error){setStatus(error instanceof Error?error.message:String(error));}
+  }
   const [ocrProgress, setOcrProgress] = useState(0);
   const [originalOcrUrl, setOriginalOcrUrl] = useState('');
   const [ocrCompareMode, setOcrCompareMode] = useState(false);
@@ -3982,21 +3995,40 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           if (i===stroke.points.length-1) target.drawCircle({ x:b.x*width, y:height-b.y*height, size:stroke.width/2, color, opacity:1 });
         }
       }
-      // Embed OCR text invisibly so scanned pages become searchable in exported PDFs.
+      // Select a font that covers the entire recognized word. Never silently
+      // discard Hindi/Gujarati text or replace unsupported characters.
       const ocrFont = await pdf.embedFont(StandardFonts.Helvetica);
+      const ocrCandidates=[{font:ocrFont,coverage:new Set(ocrFont.getCharacterSet())}];
+      if(Object.keys(ocrWords).length){
+        for(const localFont of ocrExportFonts){
+          const embedded=await pdf.embedFont(localFont.bytes,{subset:false});
+          ocrCandidates.push({font:embedded,coverage:new Set(embedded.getCharacterSet())});
+        }
+      }
       for (const [pageNumber, words] of Object.entries(ocrWords)) {
-        const target = pdf.getPage(Number(pageNumber) - 1);
-        const { width, height } = target.getSize();
+        const number=Number(pageNumber);
+        if(!Number.isSafeInteger(number)||number<1||number>pdf.getPageCount())continue;
+        const target = pdf.getPage(number - 1);
+        const viewport=await getExportViewport(number);
         for (const word of words) {
-          if (!word.text || word.w <= 0 || word.h <= 0) continue;
-          const size = Math.max(3, Math.min(48, word.h * height * 0.82));
-          target.drawText(word.text, {
-            x: word.x * width,
-            y: height - (word.y + word.h) * height + size * 0.08,
-            size,
-            font: ocrFont,
-            opacity: 0,
-            maxWidth: Math.max(1, word.w * width * 1.15)
+          if (!word.text || ![word.x,word.y,word.w,word.h].every(Number.isFinite) || word.w <= 0 || word.h <= 0) continue;
+          const text=word.text.trim();
+          if(!text)continue;
+          const candidate=ocrCandidates.find(item=>Array.from(text).every(char=>item.coverage.has(char.codePointAt(0)!)));
+          if(!candidate)throw new Error('OCR export requires a local Unicode TTF/OTF font covering the text on page '+number+'. Select suitable Hindi/Gujarati fonts in the OCR panel and retry.');
+          const left=pdfPointFromNormalized(viewport,word.x,word.y+word.h*0.92);
+          const right=pdfPointFromNormalized(viewport,word.x+word.w,word.y+word.h*0.92);
+          const top=pdfPointFromNormalized(viewport,word.x,word.y);
+          const availableWidth=Math.hypot(right[0]-left[0],right[1]-left[1]);
+          const availableHeight=Math.hypot(top[0]-left[0],top[1]-left[1]);
+          const naturalWidth=candidate.font.widthOfTextAtSize(text,1);
+          if(!Number.isFinite(naturalWidth)||naturalWidth<=0||availableWidth<=0||availableHeight<=0)continue;
+          const size=Math.min(300,availableHeight,availableWidth/naturalWidth);
+          if(!Number.isFinite(size)||size<=0)continue;
+          const angle=Math.atan2(right[1]-left[1],right[0]-left[0])*180/Math.PI;
+          target.drawText(text,{
+            x:left[0],y:left[1],size,font:candidate.font,
+            rotate:degrees(angle),opacity:0
           });
         }
       }
@@ -4547,7 +4579,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         {activePanel==='outline' && <div className="nav-results"><b>Document outline</b>{bookmarks.length?bookmarks.map((item,i)=><button key={i} onClick={()=>setPage(item.page)}>{item.title}<small>Page {item.page}</small></button>):<p>This PDF does not contain a built-in outline. Use Search to find headings and topics across all pages.</p>}</div>}
         {activePanel==='search' && <div className="nav-results search-panel"><b>Find in document</b><div className="search-inline"><input value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')void runSearch()}} placeholder="Search text…"/><button onClick={()=>void runSearch()} disabled={busy}>Find</button></div>{searchResults.map((item,i)=><button key={i} onClick={()=>setPage(item.page)}><span>{item.text}</span><small>Page {item.page}</small></button>)}{searchResults.length===0&&<p>Enter a word or phrase and select Find.</p>}</div>}
         {activePanel==='history' && <div className="nav-results edit-history-panel"><div className="history-heading"><b>Edit History</b><button type="button" disabled={!historyItems.length} onClick={()=>{setHistoryItems([]);setStatus('Edit history list cleared. Current PDF edits are unchanged.');}}>Clear list</button></div><p>Choose a previous step to restore that version. Deleting an entry only removes it from this history list.</p>{historyItems.slice().reverse().map(item=><div className="history-item" key={item.id}><div><b>{item.label}</b><small>{new Date(item.createdAt).toLocaleTimeString()}</small></div><button type="button" onClick={()=>restoreHistoryItem(item)}>Restore</button><button type="button" aria-label={'Delete '+item.label+' from history'} onClick={()=>setHistoryItems(old=>old.filter(entry=>entry.id!==item.id))}>×</button></div>)}{!historyItems.length&&<p>No history entries yet.</p>}</div>}
-        {activePanel==='ocr' && <div className="nav-results ocr-panel"><b>Scanned PDF OCR</b><p>Reconstruct scanned text as visible PDF text objects where paper is clean. Photos, stamps, signatures and coloured artwork are preserved from the scan. Original stays left; edit recognized text on the right. Exact fonts and complex layouts may need manual correction.</p><label className="ocr-field">OCR language<select value={ocrLanguage} disabled={busy} onChange={event=>setOcrLanguage(event.target.value)}><option value="eng">English</option><option value="hin">Hindi</option><option value="guj">Gujarati</option><option value="eng+hin">English + Hindi</option><option value="eng+guj">English + Gujarati</option><option value="eng+hin+guj">English + Hindi + Gujarati</option></select></label><label className="ocr-field">Recognition quality<select value={ocrScale} disabled={busy} onChange={event=>setOcrScale(Number(event.target.value))}><option value={2}>Standard (2×)</option><option value={2.5}>High (2.5×)</option><option value={3}>Very High (3×)</option></select></label><button type="button" className="ocr-run-button" disabled={!document||busy} onClick={()=>void runOcr()}>{busy?'Processing OCR…':'Scan & Create Editable PDF'}</button>{busy&&<div className="ocr-progress"><div><span>OCR progress</span><b>{ocrProgress}%</b></div><div className="ocr-progress-track"><i style={{width:ocrProgress+'%'}}/></div></div>}<p>{Object.keys(ocrWords).length} page(s) have OCR text. Rebuilt text is real visible PDF text where safe to replace; image regions remain preserved. Select recognized words or lines on the right to edit.</p></div>}
+        {activePanel==='ocr' && <div className="nav-results ocr-panel"><b>Scanned PDF OCR</b><p>Reconstruct scanned text as visible PDF text objects where paper is clean. Photos, stamps, signatures and coloured artwork are preserved from the scan. Original stays left; edit recognized text on the right. Exact fonts and complex layouts may need manual correction.</p><label className="ocr-field">OCR language<select value={ocrLanguage} disabled={busy} onChange={event=>setOcrLanguage(event.target.value)}><option value="eng">English</option><option value="hin">Hindi</option><option value="guj">Gujarati</option><option value="eng+hin">English + Hindi</option><option value="eng+guj">English + Gujarati</option><option value="eng+hin+guj">English + Hindi + Gujarati</option></select></label><label className="ocr-field">Recognition quality<select value={ocrScale} disabled={busy} onChange={event=>setOcrScale(Number(event.target.value))}><option value={2}>Standard (2×)</option><option value={2.5}>High (2.5×)</option><option value={3}>Very High (3×)</option></select></label><label className="ocr-field">Optional Unicode OCR export fonts<input type="file" accept=".ttf,.otf" multiple disabled={busy} onChange={event=>{void chooseOcrExportFonts(event.target.files);event.target.value='';}}/></label><p>{ocrExportFonts.length?ocrExportFonts.map(item=>item.name).join(', '):'For Hindi/Gujarati searchable export, select local fonts that support the recognized script.'}</p>{ocrExportFonts.length>0&&<button type="button" disabled={busy} onClick={()=>setOcrExportFonts([])}>Clear OCR fonts</button>}<button type="button" className="ocr-run-button" disabled={!document||busy} onClick={()=>void runOcr()}>{busy?'Processing OCR…':'Scan & Create Editable PDF'}</button>{busy&&<div className="ocr-progress"><div><span>OCR progress</span><b>{ocrProgress}%</b></div><div className="ocr-progress-track"><i style={{width:ocrProgress+'%'}}/></div></div>}<p>{Object.keys(ocrWords).length} page(s) have OCR text. Rebuilt text is real visible PDF text where safe to replace; image regions remain preserved. Select recognized words or lines on the right to edit.</p></div>}
       </aside>
       <div className="panel-resizer left-resizer" role="separator" aria-orientation="vertical" aria-label="Resize navigation panel" title="Drag to resize navigation panel" onPointerDown={event=>{event.preventDefault();setResizingPanel('left')}} />
       </>}

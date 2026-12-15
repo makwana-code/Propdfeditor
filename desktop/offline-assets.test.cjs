@@ -50,6 +50,9 @@ test('offline renderer contains every local Tesseract worker, core and language 
   assert.match(appSource, /worker\.recognize\(processed,\s*\{\},\s*\{text:true,blocks:true\}\)/, 'Full editor must opt in to Tesseract v6 block geometry.');
   assert.match(appSource, /blockLines\.flatMap\(\(line:any\)=>line\.words\|\|\[\]\)/, 'Full editor must use nested OCR word geometry.');
   assert.match(appSource, /setOcrWords\(positionedWords\)/, 'A full OCR rerun must replace old word geometry.');
+  assert.match(appSource,/ocrCandidates\.find\(item=>Array\.from\(text\)\.every/, 'OCR export must check font coverage.');
+  assert.match(appSource,/pdfPointFromNormalized\(viewport,word\.x,word\.y\+word\.h\*0\.92\)/, 'OCR export must respect the source viewport.');
+  assert.match(appSource,/rotate:degrees\(angle\),opacity:0/, 'OCR export must place invisible rotated text.');
   console.log('Verified local OCR assets: worker, ' + javascriptVariants.length + ' WASM variants, and eng/hin/guj language models.');
 });
 
