@@ -46,3 +46,82 @@ test('offline renderer contains every local Tesseract worker, core and language 
   assert.match(appSource, /function markDocumentChanged\(saved: \{pageCount\?:number\}\) \{\s*ocrRevisionRef\.current\+\+;/, 'Edits must invalidate in-flight OCR.');
   console.log('Verified local OCR assets: worker, ' + javascriptVariants.length + ' WASM variants, and eng/hin/guj language models.');
 });
+
+
+test('native Office export generates real bounded DOCX and XLSX packages', async () => {
+  const ts = require('../frontend/node_modules/typescript');
+  const vm = require('node:vm');
+  const source = await fs.readFile(path.join(ROOT, 'frontend', 'src', 'App.tsx'), 'utf8');
+  const start = source.indexOf('function officeXmlEscape(');
+  const end = source.indexOf('type NativeDesktopDocument', start);
+  const exportStart = source.indexOf('  async function exportNativeOffice(');
+  const exportEnd = source.indexOf('  async function findNextInDocument(', exportStart);
+  assert.ok(start >= 0 && end > start && exportStart >= 0 && exportEnd > exportStart);
+  // Exercise the actual renderer export code with a fake local page extractor.
+  const fixture = {0:'Alpha & <Beta>\r\nSecond line',1:'',2:'Final page'};
+  const downloads = [];
+  const errors = [];
+  const calls = [];
+  const context = vm.createContext({
+    Blob, TextEncoder,
+    opened:{documentId:'fixture',name:'sample.pdf'},
+    busy:false,textBusy:false,officeRange:'1-3',pageCount:3,
+    ocrRevisionRef:{current:1},officeCancelRef:{current:false},
+    ocrTextByPage:{1:'Scanned OCR text'},
+    setOfficeExporting(){},setBusy(){},setTextBusy(){},setError(value){if(value)errors.push(value);},setStatus(){},
+    api:{async extractPdfPageText(id,index){assert.equal(id,'fixture');calls.push(index);return fixture[index] || '';}},
+    window:{document:{
+      createElement(){return {style:{},click(){downloads.push({name:this.download,url:this.href});},remove(){}};},
+      body:{appendChild(){}}
+    },setTimeout(){}},
+    URL:{createObjectURL(blob){return blob;},revokeObjectURL(){}}
+  });
+  const compiled = ts.transpileModule(source.slice(start,end) + '\n' + source.slice(exportStart,exportEnd) +
+    '\nglobalThis.exportNativeOffice = exportNativeOffice;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  vm.runInContext(compiled,context);
+  async function entries(blob) {
+    const buffer=Buffer.from(await blob.arrayBuffer());
+    const files=new Map();
+    let offset=0;
+    while(offset+30<=buffer.length && buffer.readUInt32LE(offset)===0x04034b50){
+      const size=buffer.readUInt32LE(offset+18);
+      const nameLength=buffer.readUInt16LE(offset+26);
+      const extraLength=buffer.readUInt16LE(offset+28);
+      const name=buffer.toString('utf8',offset+30,offset+30+nameLength);
+      const dataStart=offset+30+nameLength+extraLength;
+      assert.ok(dataStart+size<=buffer.length);
+      files.set(name,buffer.toString('utf8',dataStart,dataStart+size));
+      offset=dataStart+size;
+    }
+    assert.equal(buffer.readUInt32LE(offset),0x02014b50);
+    assert.equal(buffer.readUInt32LE(buffer.length-22),0x06054b50);
+    assert.equal(buffer.readUInt16LE(buffer.length-12),files.size);
+    assert.ok(files.has('[Content_Types].xml') && files.has('_rels/.rels'));
+    return files;
+  }
+  await context.exportNativeOffice('docx');
+  assert.deepEqual(calls,[0,1,2]);
+  assert.equal(downloads[0].name,'sample-pages-1-3.docx');
+  const word=await entries(downloads[0].url);
+  assert.match(word.get('word/document.xml'),/Alpha &amp; &lt;Beta&gt;/);
+  assert.match(word.get('word/document.xml'),/Scanned OCR text/);
+  assert.match(word.get('word/document.xml'),/Final page/);
+  await context.exportNativeOffice('xlsx');
+  assert.equal(downloads[1].name,'sample-pages-1-3.xlsx');
+  const excel=await entries(downloads[1].url);
+  assert.match(excel.get('xl/worksheets/sheet1.xml'),/Scanned OCR text/);
+  assert.match(excel.get('xl/worksheets/sheet1.xml'),/Alpha &amp; &lt;Beta&gt;/);
+  context.officeRange='1-999';
+  await context.exportNativeOffice('docx');
+  assert.match(errors.at(-1),/valid page or range/);
+  assert.equal(downloads.length,2);
+  context.officeRange='1';
+  fixture[0]='x'.repeat(1000001);
+  await context.exportNativeOffice('docx');
+  assert.match(errors.at(-1),/1 million character limit/);
+  assert.equal(downloads.length,2);
+  fixture[0]='test';
+  context.api.extractPdfPageText=async()=>{context.officeCancelRef.current=true;return 'test';};
+  await context.exportNativeOffice('xlsx');
+  assert.equal(downloads.length,2,'Cancelled export must not download an incomplete file.');
+});
