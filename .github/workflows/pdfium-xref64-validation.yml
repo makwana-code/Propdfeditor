@@ -86,12 +86,10 @@ jobs:
         working-directory: pdfium-build-tools
         shell: bash
         run: steps/06-build.sh
-      - name: Stage PDFium and license records
+      - name: Stage compiled PDFium for validation
         working-directory: pdfium-build-tools
         shell: bash
-        run: |
-          steps/07-stage.sh
-          steps/08-licenses.sh
+        run: steps/07-stage.sh
       - name: Build ProPDF native host with experimental DLL
         shell: pwsh
         run: |
@@ -117,6 +115,17 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $failed += $size }
           }
           if ($failed.Count -gt 0) { throw "Failed dense sizes: $failed" }
+      - name: Collect mandatory third-party license records before distribution
+        working-directory: pdfium-build-tools
+        shell: bash
+        run: |
+          # Older pinned source revisions can store Brotli's license at the
+          # dependency root rather than under src. Accept only a real file.
+          if [ ! -f pdfium/third_party/brotli/src/LICENSE ] && [ -f pdfium/third_party/brotli/LICENSE ]; then
+            python -c "from pathlib import Path; p=Path('steps/08-licenses.sh'); s=p.read_text(); old='third_party/brotli/src/LICENSE'; assert s.count(old)==1; p.write_text(s.replace(old,'third_party/brotli/LICENSE'))"
+          fi
+          # Never suppress a missing license or publish an incomplete bundle.
+          steps/08-licenses.sh
       - name: Upload diagnostic evidence
         if: always()
         uses: actions/upload-artifact@v4
