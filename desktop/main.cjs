@@ -631,6 +631,55 @@ ipcMain.handle('desktop:add-ocr-text', async (event, documentId, pageIndex, x, y
   }
 });
 
+ipcMain.handle('desktop:add-positioned-ocr', async (event, documentId, pageIndex, words) => {
+  const document = getDocument(event, documentId);
+  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
+  if (!Array.isArray(words) || words.length < 1 || words.length > 150) throw new Error('Positioned OCR supports 1–150 words per page.');
+  const args = [];
+  for (const word of words) {
+    if (!word || typeof word.text !== 'string' || !/^[\x21-\x7e]{1,100}$/.test(word.text)) throw new Error('Positioned OCR currently supports printable English words only.');
+    const box = [word.x0, word.y0, word.x1, word.y1];
+    if (box.some(v=>typeof v!=='number'||!Number.isFinite(v)||v<0||v>1) || box[2]<=box[0] || box[3]<=box[1]) throw new Error('Invalid OCR word position.');
+    args.push(...box.map(v=>v.toFixed(6)),word.text);
+  }
+  if (args.reduce((sum,arg)=>sum+arg.length*2+4,0)>22000) throw new Error('OCR batch exceeds the safe Windows command length.');
+  const selection = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export PDF with Searchable OCR Text',
+    defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + ' - Searchable.pdf'),
+    filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
+  });
+  if (selection.canceled || !selection.filePath) return null;
+  const destination = selection.filePath.toLowerCase().endsWith('.pdf') ? selection.filePath : selection.filePath + '.pdf';
+  assertSafeExportDestination(document, destination);
+  const temporaryPath = path.join(path.dirname(destination), '.propdf-edit-' + randomUUID() + '.tmp.pdf');
+  try {
+    const sourceBefore = await document.handle.stat();
+    if (sourceBefore.size !== document.sizeBytes || sourceBefore.mtimeMs !== document.modifiedMs) {
+      throw new Error('The original PDF changed after it was opened. Reopen it before editing.');
+    }
+    const info = JSON.parse(await runNativeEngine(['info', document.path]));
+    if (pageIndex >= info.pageCount) throw new Error('Page number is outside this PDF.');
+    const report = JSON.parse(await runNativeEngine(['add-positioned-ocr', document.path, temporaryPath, String(pageIndex), ...args]));
+    if (!report.saved || report.wordCount !== words.length) throw new Error('Native OCR word count mismatch.');
+    const exportedInfo = JSON.parse(await runNativeEngine(['info', temporaryPath]));
+    if (exportedInfo.pageCount !== info.pageCount) throw new Error('Export validation failed: page count changed.');
+    const exportedText = await runNativeEngine(['text', temporaryPath, String(pageIndex)]);
+    if (words.some(word=>!exportedText.includes(word.text))) throw new Error('Export validation failed: positioned OCR word missing after reopening.');
+    const sourceAfter = await document.handle.stat();
+    if (sourceAfter.size !== sourceBefore.size || sourceAfter.mtimeMs !== sourceBefore.mtimeMs) {
+      throw new Error('The source PDF changed during editing. Export was cancelled.');
+    }
+    const resultStat = await fs.stat(temporaryPath);
+    if (!resultStat.isFile() || resultStat.size < 1) throw new Error('Export validation failed: output file is empty.');
+    await fs.rename(temporaryPath, destination);
+    await adoptExportedPdf(document, destination);
+    return { name: path.basename(destination), sizeBytes: resultStat.size, pageCount: exportedInfo.pageCount };
+  } catch (error) {
+    await fs.unlink(temporaryPath).catch(() => {});
+    throw new Error('Could not export searchable PDF: ' + String(error.message || error).slice(0, 400));
+  }
+});
+
 ipcMain.handle('desktop:replace-text-object', async (event, documentId, pageIndex, original, text) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');

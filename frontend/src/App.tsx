@@ -640,6 +640,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [extractedText, setExtractedText] = useState('');
   const [ocrLanguage, setOcrLanguage] = useState('eng');
   const [ocrTextByPage, setOcrTextByPage] = useState<Record<number, string>>({});
+  type OcrWordBox = {text:string;x0:number;y0:number;x1:number;y1:number};
+  const [ocrBoxesByPage, setOcrBoxesByPage] = useState<Record<number,OcrWordBox[]>>({});
   const [textBusy, setTextBusy] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [insertText, setInsertText] = useState('');
@@ -677,7 +679,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     if (busy || textBusy) return;
     ocrRevisionRef.current++;
     requestRef.current++;
-    setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setOcrTextByPage({}); setFindResult('');
+    setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setOcrTextByPage({}); setOcrBoxesByPage({}); setFindResult('');
     pageCacheRef.current.clear();
     if (opened) await api.closePdf(opened.documentId).catch(() => false);
     setOpened(null); setPageCount(0); setPage(0); setCanUndo(false); setCanRedo(false); setDocumentRevision(value=>value+1);
@@ -692,7 +694,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       ocrRevisionRef.current++;
       if (opened) await api.closePdf(opened.documentId).catch(() => false);
       pageCacheRef.current.clear();
-      setOpened(next); setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setOcrTextByPage({}); setFindResult(''); setPage(0); setCanUndo(next.canUndo); setCanRedo(next.canRedo); setDocumentRevision(value=>value+1);
+      setOpened(next); setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setOcrTextByPage({}); setOcrBoxesByPage({}); setFindResult(''); setPage(0); setCanUndo(next.canUndo); setCanRedo(next.canRedo); setDocumentRevision(value=>value+1);
       const info = await api.getPdfInfo(next.documentId);
       setPageCount(info.pageCount);
       setStatus(`${next.recoveredSession?'Recovered previous editing session':'Opened locally'} · ${info.pageCount.toLocaleString()} pages · ${(next.sizeBytes / (1024 * 1024)).toFixed(1)} MB`);
@@ -722,7 +724,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       setPage(current => Math.min(current, (saved.pageCount as number) - 1));
     }
     // Page edits can change content or page order; discard stale OCR and search results.
-    setOcrTextByPage({}); setExtractedText(''); setFindResult('');
+    setOcrTextByPage({}); setOcrBoxesByPage({}); setExtractedText(''); setFindResult('');
     setDocumentRevision(value => value + 1);
   }
   async function undoPdfEdit() {
@@ -960,6 +962,22 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     }
   }
 
+  async function exportPositionedOcr() {
+    if (!opened || busy || textBusy) return;
+    const words=ocrBoxesByPage[page]||[];
+    if (!words.length || words.length>150 || words.some(w=>!/^[\x21-\x7e]{1,100}$/.test(w.text)||[w.x0,w.y0,w.x1,w.y1].some(v=>!Number.isFinite(v))||w.x1<=w.x0||w.y1<=w.y0)) {
+      setError('Positioned OCR requires 1–150 printable English words with valid positions. Run OCR again or use the basic text export.');return;
+    }
+    setBusy(true);setError('');
+    try {
+      const bridge=api as typeof api & {addPositionedOcr:(id:string,page:number,words:OcrWordBox[])=>Promise<{name:string;sizeBytes:number;pageCount:number}|null>};
+      const saved=await bridge.addPositionedOcr(opened.documentId,page,words);
+      if(!saved)return;
+      markDocumentChanged(saved);
+      setStatus('Positioned searchable OCR exported · '+saved.name+' · '+words.length+' words.');
+    } catch(e){setError(e instanceof Error?e.message:String(e));}
+    finally{setBusy(false);}
+  }
   async function exportRecognizedOcr() {
     const text = (ocrTextByPage[page] || '').trim().replace(/\s+/g, ' ');
     if (!opened || busy || textBusy || !text) return;
@@ -992,10 +1010,19 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
         workerBlobURL: false
       });
       await worker.setParameters({ preserve_interword_spaces: '1', user_defined_dpi: '300' });
-      const result: any = await worker.recognize(preview);
+      const result: any = await worker.recognize(preview, {}, {text:true,blocks:true});
       if (ocrRevision !== ocrRevisionRef.current) return;
       const recognized = String(result.data?.text || '').trim();
       setOcrTextByPage(previous => ({ ...previous, [page]: recognized }));
+      const words = (result.data?.blocks || []).flatMap((block:any)=>(block.paragraphs||[]).flatMap((paragraph:any)=>(paragraph.lines||[]).flatMap((line:any)=>line.words||[])));
+      const boxes:OcrWordBox[] = pageDimensions ? words.map((word:any)=>({
+        text:String(word.text||'').trim(),
+        x0:Math.max(0,Math.min(1,Number(word.bbox?.x0)/pageDimensions.width)),
+        y0:Math.max(0,Math.min(1,Number(word.bbox?.y0)/pageDimensions.height)),
+        x1:Math.max(0,Math.min(1,Number(word.bbox?.x1)/pageDimensions.width)),
+        y1:Math.max(0,Math.min(1,Number(word.bbox?.y1)/pageDimensions.height))
+      })).filter((word:OcrWordBox)=>word.text) : [];
+      setOcrBoxesByPage(previous=>({...previous,[page]:boxes}));
       setExtractedText(recognized);
       setStatus(recognized
         ? 'Offline OCR complete · page ' + (page + 1) + ' · ' + recognized.length.toLocaleString() + ' characters recognized. OCR text is available for page search and copy.'
@@ -1229,6 +1256,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <select aria-label="Offline OCR language" value={ocrLanguage} onChange={event=>setOcrLanguage(event.target.value)} disabled={!opened||busy||textBusy} style={{padding:8,border:'1px solid #cbd5e1',borderRadius:7}}><option value="eng">OCR English</option><option value="hin">OCR Hindi</option><option value="guj">OCR Gujarati</option><option value="eng+hin">OCR English + Hindi</option><option value="eng+guj">OCR English + Gujarati</option><option value="eng+hin+guj">OCR English + Hindi + Gujarati</option></select>
       <button style={buttonStyle} onClick={()=>void runNativeWorkspaceOcr()} disabled={!opened||!preview||busy||textBusy}>Run Offline OCR on Current Page</button>
       <button style={buttonStyle} onClick={()=>void exportRecognizedOcr()} disabled={!opened||busy||textBusy||!ocrTextByPage[page]?.trim()} title="Experimental English-only searchable text layer; word positions are not preserved.">Export Searchable OCR Page (Beta)</button>
+      <button style={buttonStyle} onClick={()=>void exportPositionedOcr()} disabled={!opened||busy||textBusy||!ocrBoxesByPage[page]?.length} title="English only, unrotated page, up to 150 words">Export Positioned OCR (Beta)</button>
       <input aria-label="Find text on current page" placeholder="Find on page…" value={findQuery} onChange={e=>setFindQuery(e.target.value)} disabled={!opened||busy||textBusy} style={{width:145,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void findOnCurrentPage()} disabled={!opened||busy||textBusy||!findQuery.trim()}>Find</button>
       <button style={buttonStyle} onClick={()=>void findNextInDocument()} disabled={!opened||busy||textBusy||!findQuery.trim()}>Find Next Page</button>

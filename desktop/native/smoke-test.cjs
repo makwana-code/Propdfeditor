@@ -164,6 +164,15 @@ try {
   const extracted = execFileSync(exe, ['text', pdf, '0'], { encoding: 'utf8' }).trim();
   if (!extracted.includes('PDFium offline smoke test')) throw new Error('Native text extraction did not return the fixture text.');
   execFileSync(exe, ['add-text', pdf, editedPdf, '0', '30', '40', '14', 'Inserted by offline editor'], { encoding: 'utf8' });
+  const positioned = path.join(dir,'positioned-ocr.pdf');
+  const positionedReport=JSON.parse(execFileSync(exe,['add-positioned-ocr',pdf,positioned,'0','0.1','0.1','0.3','0.18','OCRFIRST','0.5','0.7','0.8','0.79','OCRSECOND'],{encoding:'utf8'}).trim());
+  if(!positionedReport.saved||positionedReport.wordCount!==2)throw new Error('Positioned OCR batch failed.');
+  const positionedText=execFileSync(exe,['text',positioned,'0'],{encoding:'utf8'});
+  if(!positionedText.includes('OCRFIRST')||!positionedText.includes('OCRSECOND'))throw new Error('Positioned OCR words missing.');
+  const beforeOcr=path.join(dir,'before-positioned.ppm'),afterOcr=path.join(dir,'after-positioned.ppm');
+  execFileSync(exe,['render',pdf,'0',beforeOcr],{encoding:'utf8'});
+  execFileSync(exe,['render',positioned,'0',afterOcr],{encoding:'utf8'});
+  if(!fs.readFileSync(beforeOcr).equals(fs.readFileSync(afterOcr)))throw new Error('Invisible positioned OCR changed visible rendering.');
   const rotatedPdf = path.join(dir, 'rotated.pdf');
   execFileSync(exe, ['rotate', pdf, rotatedPdf, '0', '1'], { encoding: 'utf8' });
   const rotation = JSON.parse(execFileSync(exe, ['rotation', rotatedPdf, '0'], { encoding: 'utf8' }).trim());

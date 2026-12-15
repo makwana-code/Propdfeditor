@@ -442,6 +442,66 @@ int wmain(int argc, wchar_t** argv) {
     return 0;
   }
 
+  if (command == L"add-positioned-ocr") {
+    FPDF_PAGE page = nullptr;
+    auto cleanup = [&]() { if(page) pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); };
+    const int words = (argc - 5) / 5;
+    wchar_t* end = nullptr;
+    const long index = argc >= 5 ? wcstol(argv[4], &end, 10) : -1;
+    if (argc < 10 || (argc-5)%5 || words>150 || !end || end==argv[4] || *end ||
+        index<0 || index>=pdf.GetPageCount(document) || _wcsicmp(argv[2],argv[3])==0) {
+      fail("INVALID_POSITIONED_OCR_ARGUMENTS"); cleanup(); return 70;
+    }
+    auto setMode = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT,int)>(GetProcAddress(pdf.dll,"FPDFTextObj_SetTextRenderMode"));
+    auto bounds = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT,float*,float*,float*,float*)>(GetProcAddress(pdf.dll,"FPDFPageObj_GetBounds"));
+    auto deviceToPage = reinterpret_cast<int (__cdecl *)(FPDF_PAGE,int,int,int,int,int,int,int,double*,double*)>(GetProcAddress(pdf.dll,"FPDF_DeviceToPage"));
+    page = pdf.LoadPage(document,(int)index);
+    if (!page || !setMode || !bounds || !deviceToPage || pdf.PageGetRotation(page)!=0) {
+      fail("POSITIONED_OCR_REQUIRES_UNROTATED_PAGE_AND_API"); cleanup(); return 70;
+    }
+    for (int i=5;i<argc;i+=5) {
+      double box[4]{};
+      for(int j=0;j<4;j++){
+        wchar_t* tail=nullptr; box[j]=wcstod(argv[i+j],&tail);
+        if(!tail||tail==argv[i+j]||*tail||!std::isfinite(box[j])||box[j]<0||box[j]>1){
+          fail("INVALID_OCR_BOX");cleanup();return 70;
+        }
+      }
+      const std::wstring word=argv[i+4];
+      if(box[2]<=box[0]||box[3]<=box[1]||word.empty()||word.size()>100||
+         std::any_of(word.begin(),word.end(),[](wchar_t c){return c<33||c>126;})){
+        fail("INVALID_OCR_WORD");cleanup();return 70;
+      }
+      double left,top,right,bottom;
+      if(!deviceToPage(page,0,0,10000,10000,0,(int)std::round(box[0]*10000),(int)std::round(box[1]*10000),&left,&top)||
+         !deviceToPage(page,0,0,10000,10000,0,(int)std::round(box[2]*10000),(int)std::round(box[3]*10000),&right,&bottom)||
+         right<=left||top<=bottom){
+        fail("OCR_COORDINATE_CONVERSION_FAILED");cleanup();return 70;
+      }
+      auto object=pdf.PageObjNewTextObj(document,"Helvetica",12);
+      float l=0,b=0,r=0,t=0;
+      if(!object||!pdf.TextSetText(object,reinterpret_cast<const unsigned short*>(word.c_str()))||
+         !setMode(object,3)||!bounds(object,&l,&b,&r,&t)||r<=l||t<=b){
+        if(object)pdf.PageObjDestroy(object);fail("OCR_WORD_CREATION_FAILED");cleanup();return 71;
+      }
+      const double sx=(right-left)/(r-l),sy=(top-bottom)/(t-b);
+      pdf.PageObjTransform(object,sx,0,0,sy,left-sx*l,bottom-sy*b);
+      pdf.PageInsertObject(page,object);
+    }
+    if(!pdf.PageGenerateContent(page)){fail("OCR_CONTENT_GENERATION_FAILED");cleanup();return 71;}
+    const std::string outputPath=toUtf8(argv[3]);
+    FILE* output=nullptr;
+    fopen_s(&output,outputPath.c_str(),"wbx");
+    if(!output){fail("OUTPUT_CREATE_FAILED");cleanup();return 8;}
+    FileWriterContext writer{{1,writePdfBlock},output,false};
+    const int saved=pdf.SaveAsCopy(document,&writer.interface,0);
+    const int flushed=std::fflush(output),closed=std::fclose(output);
+    cleanup();
+    if(!saved||writer.failed||flushed!=0||closed!=0){std::remove(outputPath.c_str());fail("PDF_SAVE_FAILED");return 18;}
+    std::cout << "{\"saved\":true,\"page\":" << index << ",\"wordCount\":" << words << "}" << std::endl;
+    return 0;
+  }
+
   if ((command == L"add-text" || command == L"add-invisible-text") && argc >= 9) {
     wchar_t* end = nullptr;
     const long pageIndex = wcstol(argv[4], &end, 10);
