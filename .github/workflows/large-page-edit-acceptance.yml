@@ -1,0 +1,61 @@
+name: ProPDF Studio 150000 Page Edit Acceptance
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/offline-30gb-150k-pages
+    paths:
+      - 'desktop/native/large-page-edit-acceptance.cjs'
+      - '.github/workflows/large-page-edit-acceptance.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  large-page-edit:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate acceptance script syntax
+        run: node --check desktop/native/large-page-edit-acceptance.cjs
+      - name: Download successful Windows build 331
+        uses: actions/download-artifact@v4
+        with:
+          name: propdf-studio-offline-windows
+          run-id: '49516160104'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: package-artifact
+      - name: Locate bundled engine and confirm runtime provenance
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $run = gh api "repos/${{ github.repository }}/actions/runs/49516160104" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.conclusion -ne 'success' -or $run.head_sha -ne '0b269260be6a0eea42f68bf2fd6659705c12d6d2') { throw "Expected successful package is not available." }
+          $engine = @(Get-ChildItem -LiteralPath package-artifact -Filter propdf-native.exe -Recurse -File)
+          if ($engine.Count -ne 1) { throw "Expected exactly one packaged engine." }
+          if (!(Test-Path -LiteralPath (Join-Path $engine[0].DirectoryName 'pdfium.dll'))) { throw "Missing packaged PDFium DLL." }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PROPDF_NATIVE_EXE=$($engine[0].FullName)"
+      - name: Edit last page, export and reopen 150000-page document
+        shell: pwsh
+        run: |
+          node desktop/native/large-page-edit-acceptance.cjs | Tee-Object -FilePath large-page-edit-result.json
+          if ($LASTEXITCODE -ne 0) { throw "150000-page acceptance failed." }
+          $report = Get-Content -Raw large-page-edit-result.json | ConvertFrom-Json
+          if ($report.passed -ne $true -or $report.pageCount -ne 150000 -or $report.sourceHash -ne $report.sourceHashAfter -or @($report.samples).Count -ne 3) { throw "Invalid acceptance report." }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "150000-page synthetic native edit/export/reopen: PASS; not full desktop UI or dense 30 GiB certification."
+      - name: Upload acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: large-page-edit-result
+          path: large-page-edit-result.json
+          if-no-files-found: warn
