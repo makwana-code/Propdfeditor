@@ -480,6 +480,17 @@ int wmain(int argc, wchar_t** argv) {
     const double height = wcstod(argv[8], &numberEnd);
     if (!numberEnd || *numberEnd != L'\0' || !std::isfinite(height) || height <= 0) { fail("INVALID_REDACTION_HEIGHT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
 
+    if (_wcsicmp(argv[2], argv[3]) == 0) {
+      fail("REDACTION_OUTPUT_MUST_DIFFER_FROM_SOURCE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 41;
+    }
+    auto countObjects = reinterpret_cast<int (__cdecl *)(FPDF_PAGE)>(GetProcAddress(pdf.dll, "FPDFPage_CountObjects"));
+    auto getObject = reinterpret_cast<FPDF_PAGEOBJECT (__cdecl *)(FPDF_PAGE, int)>(GetProcAddress(pdf.dll, "FPDFPage_GetObject"));
+    auto getType = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT)>(GetProcAddress(pdf.dll, "FPDFPageObj_GetType"));
+    auto countAnnotations = reinterpret_cast<int (__cdecl *)(FPDF_PAGE)>(GetProcAddress(pdf.dll, "FPDFPage_GetAnnotCount"));
+    auto countAttachments = reinterpret_cast<int (__cdecl *)(FPDF_DOCUMENT)>(GetProcAddress(pdf.dll, "FPDFDoc_GetAttachmentCount"));
+    if (!countObjects || !getObject || !getType || !countAnnotations || !countAttachments) {
+      fail("REDACTION_AUDIT_API_UNAVAILABLE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 41;
+    }
     const int originalCount = pdf.GetPageCount(document);
     FPDF_DOCUMENT output = pdf.CreateNewDocument();
     if (!output) { fail("CREATE_DOCUMENT_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 24; }
@@ -598,7 +609,9 @@ int wmain(int argc, wchar_t** argv) {
     if (success && pdf.GetPageCount(output) != originalCount) { fail("REDACTION_PAGE_COUNT_MISMATCH"); success = false; }
     const std::string outputPath = toUtf8(argv[3]);
     FILE* outputFile = nullptr;
-    if (success) fopen_s(&outputFile, outputPath.c_str(), "wb");
+    // Never overwrite or remove an existing file, including a source alias.
+    if (success) fopen_s(&outputFile, outputPath.c_str(), "wbx");
+    const bool createdOutput = outputFile != nullptr;
     if (success && !outputFile) { fail("OUTPUT_CREATE_FAILED"); success = false; }
     bool saved = false;
     if (success) {
@@ -611,10 +624,28 @@ int wmain(int argc, wchar_t** argv) {
     }
     pdf.CloseDocument(output);
     pdf.CloseDocument(document);
+    // Audit the actual serialized output, not merely the in-memory page.
+    if (saved) {
+      FPDF_DOCUMENT reopened = pdf.LoadDocument(outputPath.c_str(), nullptr);
+      FPDF_PAGE auditedPage = reopened && pdf.GetPageCount(reopened) == originalCount
+        ? pdf.LoadPage(reopened, (int)pageIndex) : nullptr;
+      FPDF_TEXTPAGE auditedText = auditedPage ? pdf.TextLoadPage(auditedPage) : nullptr;
+      FPDF_PAGEOBJECT auditedObject = auditedPage && countObjects(auditedPage) == 1
+        ? getObject(auditedPage, 0) : nullptr;
+      // FPDF_PAGEOBJ_IMAGE = 3. The selected page must have only one image,
+      // no searchable characters, no annotations, and no document attachments.
+      const bool auditPassed = reopened && auditedPage && auditedText && auditedObject &&
+        getType(auditedObject) == 3 && pdf.TextCountChars(auditedText) == 0 &&
+        countAnnotations(auditedPage) == 0 && countAttachments(reopened) == 0;
+      if (auditedText) pdf.TextClosePage(auditedText);
+      if (auditedPage) pdf.ClosePage(auditedPage);
+      if (reopened) pdf.CloseDocument(reopened);
+      if (!auditPassed) { fail("REDACTION_OUTPUT_STRUCTURE_AUDIT_FAILED"); saved = false; }
+    }
     pdf.DestroyLibrary();
-    if (!saved) { std::remove(outputPath.c_str()); return 18; }
+    if (!saved) { if (createdOutput) std::remove(outputPath.c_str()); return 18; }
     std::cout << "{\"saved\":true,\"redaction\":\"rasterized-page\",\"pageIndex\":" << pageIndex
-      << ",\"pageCount\":" << originalCount << ",\"dpi\":144}" << std::endl;
+      << ",\"pageCount\":" << originalCount << ",\"dpi\":144,\"structureAuditPassed\":true}" << std::endl;
     return 0;
   }
 
