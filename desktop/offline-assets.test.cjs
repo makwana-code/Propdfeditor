@@ -38,7 +38,7 @@ test('offline renderer contains every local Tesseract worker, core and language 
   assert.match(appSource, /workerBlobURL:\s*false/, 'Packaged offline OCR must not create a blob worker that bypasses the local worker URL.');
 
   assert.match(appSource, /async function runNativeWorkspaceOcr\s*\(/, 'Large-PDF workspace must expose a local OCR action.');
-  assert.match(appSource, /worker\.recognize\(preview\)/, 'Large-PDF OCR must recognize the locally rendered current page.');
+  assert.match(appSource, /worker\.recognize\(preview,\s*\{\},\s*\{text:true,blocks:true\}\)/, 'Large-PDF OCR must recognize the locally rendered current page.');
   assert.match(appSource, /ocrTextByPage\[page\]/, 'OCR text must be retained for page-local search.');
 
   assert.match(appSource, /const ocrRevision = ocrRevisionRef\.current;/, 'OCR must capture the active document revision.');
