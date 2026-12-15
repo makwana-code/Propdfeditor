@@ -558,7 +558,45 @@ function createExcelBlob(pages: Array<{page:number;rows:string[][]}>) {
     {name:'xl/worksheets/sheet1.xml',content:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>'+widths+'</cols><sheetData>'+worksheetRows+'</sheetData></worksheet>'}
   ]);
 }
-type WordExportPage = {page:number;lines:string[];tableRows?:string[][];widthPoints?:number;heightPoints?:number;columnWeights?:number[]};
+type WordExportBlock = {kind:'paragraph';text:string;fontSize?:number;indentPoints?:number} | {kind:'table';rows:string[][];columnWeights?:number[]};
+type WordExportPage = {page:number;lines:string[];tableRows?:string[][];widthPoints?:number;heightPoints?:number;columnWeights?:number[];blocks?:WordExportBlock[];preserveSourceLayout?:boolean};
+
+// Split consecutive aligned multi-column rows from standalone text. Avoid
+// converting a heading, note or footer into a table cell merely because another
+// region on the page contains a table. This is heuristic, not OCR/layout proof.
+function buildWordExportBlocks(lines:Array<{cells:Array<{x:number;text:string;right:number}>;text:string;fontSize?:number}>, anchors:number[]):WordExportBlock[] {
+  const blocks:WordExportBlock[]=[];
+  const sorted=anchors.filter(Number.isFinite).sort((a,b)=>a-b);
+  const columns=sorted.length;
+  let right=columns?sorted[columns-1]+12:0;
+  let left=Infinity;
+  for(const line of lines)for(const cell of line.cells){if(Number.isFinite(cell.right))right=Math.max(right,cell.right);if(Number.isFinite(cell.x))left=Math.min(left,cell.x);}
+  const weights=sorted.map((anchor,index)=>Math.max(12,(sorted[index+1]??right)-anchor));
+  const pending:Array<{line:typeof lines[number];row:string[]}>= [];
+  const paragraph=(line:typeof lines[number]):WordExportBlock=>({kind:'paragraph',text:line.text,fontSize:line.fontSize,indentPoints:Number.isFinite(left)&&line.cells.length?Math.max(0,line.cells[0].x-left):0});
+  const flush=()=>{
+    if(pending.length>=2)blocks.push({kind:'table',rows:pending.map(entry=>entry.row),columnWeights:weights});
+    else if(pending.length)blocks.push(paragraph(pending[0].line));
+    pending.length=0;
+  };
+  for(const line of lines){
+    const row=Array<string>(columns).fill('');
+    let valid=columns>=2&&columns<=63&&line.cells.length>=2;
+    if(valid)for(const cell of line.cells){
+      let best=-1,distance=Infinity;
+      for(let index=0;index<columns;index++){
+        const delta=Math.abs(cell.x-sorted[index]);
+        if(delta<distance){best=index;distance=delta;}
+      }
+      if(best<0||distance>14){valid=false;break;}
+      row[best]+=(row[best]?' ':'')+cell.text;
+    }
+    if(valid&&row.filter(Boolean).length>=2)pending.push({line,row});
+    else {flush();blocks.push(paragraph(line));}
+  }
+  flush();
+  return blocks;
+}
 function createWordBlob(pages: WordExportPage[]) {
   const geometry=(page:WordExportPage)=>{
     const twips=(value:number|undefined,fallback:number)=>typeof value==='number'&&Number.isFinite(value)&&value>0?Math.max(1440,Math.min(31680,Math.round(value*20))):fallback;
@@ -571,17 +609,21 @@ function createWordBlob(pages: WordExportPage[]) {
     return '<w:sectPr>'+(next?'<w:type w:val="nextPage"/>':'')+'<w:pgSz w:w="'+g.width+'" w:h="'+g.height+'"'+(g.width>g.height?' w:orient="landscape"':'')+'/><w:pgMar w:top="'+g.margin+'" w:right="'+g.margin+'" w:bottom="'+g.margin+'" w:left="'+g.margin+'" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>';
   };
   const body=pages.map((page,index)=>{
-    const heading='<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Page '+page.page+'</w:t></w:r></w:p>';
-    const paragraph=(line:string)=>'<w:p><w:r><w:t xml:space="preserve">'+officeXmlEscape(line)+'</w:t></w:r></w:p>';
-    const paragraphs=page.lines.length?page.lines.map(paragraph).join(''):paragraph('[No selectable text found on this page]');
-    const rows=page.tableRows;
-    // Build a real editable Word table rather than joining detected cells with pipes.
-    // Use relative detected PDF column widths when available; text remains reflowable.
-    const columns=rows?.reduce((max,row)=>Math.max(max,row.length),0)||0;
-    let content=paragraphs;
-    if(rows && rows.length>=2 && columns>=2 && columns<=63){
+    const heading=page.preserveSourceLayout?'':'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Page '+page.page+'</w:t></w:r></w:p>';
+    const paragraph=(line:string,fontSize?:number,indentPoints?:number)=>{
+      const size=typeof fontSize==='number'&&Number.isFinite(fontSize)?Math.round(Math.max(4,Math.min(96,fontSize))*2):0;
+      const indent=typeof indentPoints==='number'&&Number.isFinite(indentPoints)?Math.round(Math.max(0,Math.min(geometry(page).usable/2,indentPoints*20))):0;
+      const props=indent?'<w:pPr><w:ind w:left="'+indent+'"/></w:pPr>':'';
+      const runProps=size?'<w:rPr><w:sz w:val="'+size+'"/><w:szCs w:val="'+size+'"/></w:rPr>':'';
+      return '<w:p>'+props+'<w:r>'+runProps+'<w:t xml:space="preserve">'+officeXmlEscape(line)+'</w:t></w:r></w:p>';
+    };
+    const paragraphs=page.lines.length?page.lines.map(line=>paragraph(line)).join(''):paragraph('[No selectable text found on this page]');
+    // Real editable tables; relative widths remain an approximation.
+    const renderTable=(rows:string[][],columnWeights?:number[])=>{
+      const columns=rows.reduce((max,row)=>Math.max(max,row.length),0);
+      if(rows.length<2||columns<2||columns>63)return rows.map(row=>paragraph(row.join('  '))).join('');
       const tableWidth=geometry(page).usable;
-      const weights=page.columnWeights?.length===columns && page.columnWeights.every(v=>Number.isFinite(v)&&v>0)?page.columnWeights:Array(columns).fill(1);
+      const weights=columnWeights?.length===columns && columnWeights.every(v=>Number.isFinite(v)&&v>0)?columnWeights:Array<number>(columns).fill(1);
       const weightSum=weights.reduce((sum,value)=>sum+value,0);
       const minimum=Math.min(240,Math.floor(tableWidth/columns));
       const remaining=tableWidth-minimum*columns;
@@ -590,8 +632,9 @@ function createWordBlob(pages: WordExportPage[]) {
       const grid=widths.map(width=>'<w:gridCol w:w="'+width+'"/>').join('');
       const border=['top','left','bottom','right','insideH','insideV'].map(edge=>'<w:'+edge+' w:val="single" w:sz="4" w:color="B0B0B0"/>').join('');
       const cells=rows.map(row=>'<w:tr>'+Array.from({length:columns},(_,col)=>'<w:tc><w:tcPr><w:tcW w:w="'+widths[col]+'" w:type="dxa"/></w:tcPr>'+paragraph(row[col]||'')+'</w:tc>').join('')+'</w:tr>').join('');
-      content='<w:tbl><w:tblPr><w:tblW w:w="'+tableWidth+'" w:type="dxa"/><w:tblBorders>'+border+'</w:tblBorders></w:tblPr><w:tblGrid>'+grid+'</w:tblGrid>'+cells+'</w:tbl>'+paragraph('');
-    }
+      return '<w:tbl><w:tblPr><w:tblW w:w="'+tableWidth+'" w:type="dxa"/><w:tblBorders>'+border+'</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>'+grid+'</w:tblGrid>'+cells+'</w:tbl>'+paragraph('');
+    };
+    const content=page.blocks?.length?page.blocks.map(block=>block.kind==='table'?renderTable(block.rows,block.columnWeights):paragraph(block.text,block.fontSize,block.indentPoints)).join(''):page.tableRows?renderTable(page.tableRows,page.columnWeights):paragraphs;
     return heading+content+(index<pages.length-1?'<w:p><w:pPr>'+section(page,true)+'</w:pPr></w:p>':'');
   }).join('');
   const documentXml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'+body+section(pages[pages.length-1]||{page:1,lines:[]},false)+'</w:body></w:document>';
@@ -3321,7 +3364,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
               cells.push({x:item.x,text:item.text,right:item.x+item.width});
             }
           }
-          return {cells,text:cells.map(cell=>cell.text).join('  ')};
+          return {cells,text:cells.map(cell=>cell.text).join('  '),fontSize:ordered.reduce((sum,item)=>sum+item.fontSize,0)/Math.max(1,ordered.length)};
         }).filter(line=>line.text.trim());
 
         // Repeated horizontal start positions reveal real table columns.
@@ -3371,9 +3414,8 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         const pageLines=pageRows.map(row=>row.filter(Boolean).join(' | '));
         pageRows.forEach(row=>row.forEach(cell=>{extractedCharacters+=cell.length;}));
         excelPages.push({page:pageNumber,rows:pageRows});
-        const tableRows=isTabular&&pageRows.some(row=>row.length>1)?pageRows:undefined;
-        const columnWeights=tableRows?stableAnchors.map((anchor,index)=>Math.max(12,(stableAnchors[index+1]??Math.max(anchor+12,...visualLines.flatMap(line=>line.cells.map(cell=>cell.right))))-anchor)):undefined;
-        wordPages.push({page:pageNumber,lines:pageLines,tableRows,widthPoints:viewport.width,heightPoints:viewport.height,columnWeights});
+        const blocks=visualLines.length?buildWordExportBlocks(visualLines,isTabular?stableAnchors:[]):undefined;
+        wordPages.push({page:pageNumber,lines:pageLines,blocks,widthPoints:viewport.width,heightPoints:viewport.height,preserveSourceLayout:true});
       }
       if(!extractedCharacters){
         throw new Error('No selectable text was found. For a scanned/image-only PDF, run OCR all pages first, then convert again.');

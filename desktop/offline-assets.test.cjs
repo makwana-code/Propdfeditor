@@ -87,7 +87,7 @@ test('native Office export generates real bounded DOCX and XLSX packages', async
     URL:{createObjectURL(blob){return blob;},revokeObjectURL(){}}
   });
   const compiled = stripTypeScriptTypes(source.slice(start,end) + '\n' + source.slice(exportStart,exportEnd) +
-    '\nglobalThis.exportNativeOffice = exportNativeOffice;\nglobalThis.createWordBlob = createWordBlob;\nglobalThis.createExcelBlob = createExcelBlob;');
+    '\nglobalThis.exportNativeOffice = exportNativeOffice;\nglobalThis.createWordBlob = createWordBlob;\nglobalThis.createExcelBlob = createExcelBlob;\nglobalThis.buildWordExportBlocks = buildWordExportBlocks;');
   vm.runInContext(compiled,context);
   async function entries(blob) {
     const buffer=Buffer.from(await blob.arrayBuffer());
@@ -129,6 +129,26 @@ test('native Office export generates real bounded DOCX and XLSX packages', async
   assert.equal(widths.length,2);
   assert.equal(widths[0]+widths[1],16840-2268);
   assert.ok(widths[0]>2*widths[1],'Detected wider description column must stay wider.');
+  const cell=(x,text)=>({x,text,right:x+text.length*5});
+  const lines=[
+    {cells:[cell(40,'REPORT TITLE')],text:'REPORT TITLE',fontSize:18},
+    {cells:[cell(40,'Item'),cell(220,'Qty')],text:'Item Qty',fontSize:10},
+    {cells:[cell(40,'Valve'),cell(220,'4')],text:'Valve 4',fontSize:10},
+    {cells:[cell(40,'Standalone note')],text:'Standalone note',fontSize:12},
+    {cells:[cell(60,'Indented paragraph')],text:'Indented paragraph',fontSize:11}
+  ];
+  const blocks=context.buildWordExportBlocks(lines,[40,220]);
+  assert.equal(JSON.stringify(blocks.map(b=>b.kind)),JSON.stringify(['paragraph','table','paragraph','paragraph']));
+  const separated=await entries(context.createWordBlob([{page:1,lines:[],blocks,widthPoints:595,heightPoints:842,preserveSourceLayout:true}]));
+  const separatedXml=separated.get('word/document.xml');
+  assert.match(separatedXml,/<w:sz w:val="36"\/>/);
+  assert.match(separatedXml,/<w:ind w:left="400"\/>/);
+  assert.doesNotMatch(separatedXml,/>Page 1<\/w:t>/);
+  assert.ok(separatedXml.indexOf('REPORT TITLE')<separatedXml.indexOf('<w:tbl>'));
+  assert.ok(separatedXml.indexOf('Standalone note')>separatedXml.indexOf('</w:tbl>'));
+  assert.equal((separatedXml.match(/<w:tr>/g)||[]).length,2);
+  assert.match(separatedXml,/<w:tblLayout w:type="fixed"\/>/);
+
   assert.throws(()=>context.createExcelBlob([{page:1,rows:[['x'.repeat(32768)]]}]),/32,767 characters/);
   assert.throws(()=>context.createExcelBlob([{page:1,rows:[Array(16385).fill('')]}]),/16,384 columns/);
   const safeExcel=await entries(context.createExcelBlob([{page:1,rows:[['=1+1','00123','12345678901234567890']]}]));
