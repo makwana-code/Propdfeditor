@@ -674,6 +674,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const buttonStyle = { border: '1px solid #cbd5e1', borderRadius: 7, background: '#fff', padding: '8px 12px', color: '#17243b', cursor: 'pointer', fontWeight: 600 };
 
   async function closeCurrent() {
+    if (busy || textBusy) return;
     ocrRevisionRef.current++;
     requestRef.current++;
     setPreview(''); setPageDimensions(null); setImageDrag(null); setExtractedText(''); setOcrTextByPage({}); setFindResult('');
@@ -683,6 +684,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     setStatus('Open a PDF stored on this computer.');
   }
   async function openPdf() {
+    if (busy || textBusy) return;
     setBusy(true); setError('');
     try {
       const next = await api.openPdf();
@@ -945,7 +947,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     }
   }
   async function extractCurrentPageText() {
-    if (!opened) return;
+    if (!opened || busy || textBusy) return;
     setTextBusy(true); setError('');
     try {
       const text = await api.extractPdfPageText(opened.documentId, page);
@@ -1007,7 +1009,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   }
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (!opened || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (!opened || busy || textBusy || event.ctrlKey || event.metaKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
       if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
@@ -1022,7 +1024,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [opened?.documentId, pageCount]);
+  }, [opened?.documentId, pageCount, busy, textBusy]);
 
   const documentSearchCancelRef = useRef(false);
   const [documentSearching, setDocumentSearching] = useState(false);
@@ -1108,6 +1110,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   }
 
   async function findOnCurrentPage() {
+    if (busy || textBusy) return;
     const query = findQuery.trim();
     if (!opened || !query) { setFindResult('Enter text to find on this page.'); return; }
     setTextBusy(true); setFindResult('Searching current page…'); setError('');
@@ -1189,53 +1192,53 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     <header style={{height:58,flex:'0 0 58px',display:'flex',alignItems:'center',gap:10,padding:'0 18px',background:'#fff',borderBottom:'1px solid #dbe3ed'}}>
       <strong style={{fontSize:18}}>ProPDF Studio <span style={{color:'#2563eb'}}>Offline</span></strong>
       <span style={{color:'#64748b',fontSize:12}}>Local native page workspace</span><button style={buttonStyle} onClick={onBack} disabled={busy||textBusy}>Full editor</button><span style={{flex:1}}/>
-      <button style={buttonStyle} onClick={()=>void openPdf()} disabled={busy}>Open PDF</button>
-      <button style={buttonStyle} onClick={()=>void saveCopy()} disabled={!opened||busy}>Save a Copy</button>
-      <button style={buttonStyle} onClick={()=>void undoPdfEdit()} disabled={!opened||busy||!canUndo}>Undo</button>
-      <button style={buttonStyle} onClick={()=>void redoPdfEdit()} disabled={!opened||busy||!canRedo}>Redo</button>
-      <input aria-label="Text to insert" placeholder="Text to add (English)" value={insertText} onChange={e=>setInsertText(e.target.value)} disabled={!opened||busy} style={{width:130,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
-      <input aria-label="Text X position in points" title="X position (PDF points)" value={insertX} onChange={e=>setInsertX(e.target.value)} disabled={!opened||busy} style={{width:48,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
-      <input aria-label="Text Y position in points" title="Y position (PDF points)" value={insertY} onChange={e=>setInsertY(e.target.value)} disabled={!opened||busy} style={{width:48,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
-      <input aria-label="Inserted text font size" title="Font size (points)" value={insertFontSize} onChange={e=>setInsertFontSize(e.target.value)} disabled={!opened||busy} style={{width:42,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
-      <button style={buttonStyle} onClick={()=>void addTextToPdf()} disabled={!opened||busy||!insertText.trim()}>Add Text & Export</button>
+      <button style={buttonStyle} onClick={()=>void openPdf()} disabled={busy||textBusy}>Open PDF</button>
+      <button style={buttonStyle} onClick={()=>void saveCopy()} disabled={!opened||busy||textBusy}>Save a Copy</button>
+      <button style={buttonStyle} onClick={()=>void undoPdfEdit()} disabled={!opened||busy||!canUndo||textBusy}>Undo</button>
+      <button style={buttonStyle} onClick={()=>void redoPdfEdit()} disabled={!opened||busy||!canRedo||textBusy}>Redo</button>
+      <input aria-label="Text to insert" placeholder="Text to add (English)" value={insertText} onChange={e=>setInsertText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:130,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <input aria-label="Text X position in points" title="X position (PDF points)" value={insertX} onChange={e=>setInsertX(e.target.value)} disabled={!opened||busy||textBusy} style={{width:48,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <input aria-label="Text Y position in points" title="Y position (PDF points)" value={insertY} onChange={e=>setInsertY(e.target.value)} disabled={!opened||busy||textBusy} style={{width:48,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <input aria-label="Inserted text font size" title="Font size (points)" value={insertFontSize} onChange={e=>setInsertFontSize(e.target.value)} disabled={!opened||busy||textBusy} style={{width:42,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <button style={buttonStyle} onClick={()=>void addTextToPdf()} disabled={!opened||busy||!insertText.trim()||textBusy}>Add Text & Export</button>
       <input aria-label="Original complete text object" placeholder="Exact original text" value={originalObjectText} onChange={e=>setOriginalObjectText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:150,padding:8}}/>
       <input aria-label="Replacement text" placeholder="Replacement text" value={replacementObjectText} onChange={e=>setReplacementObjectText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:150,padding:8}}/>
       <button style={buttonStyle} title="Experimental: replace a unique complete native text object, not a partial word or scanned image" onClick={()=>void replaceOriginalObject()} disabled={!opened||busy||textBusy||!originalObjectText.trim()||!replacementObjectText.trim()||originalObjectText===replacementObjectText}>Edit Original Text & Export</button>
-      <input aria-label="Drawing line start point" title="Line start X,Y in PDF points" placeholder="Start X,Y" value={lineStart} onChange={e=>setLineStart(e.target.value)} disabled={!opened||busy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
-      <input aria-label="Drawing line end point" title="Line end X,Y in PDF points" placeholder="End X,Y" value={lineEnd} onChange={e=>setLineEnd(e.target.value)} disabled={!opened||busy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
-      <input aria-label="Image placement" title="Drag a rectangle on the page to set X,Y,width,height in PDF points" placeholder="X,Y,W,H" value={imagePlacement} onChange={e=>setImagePlacement(e.target.value)} disabled={!opened||busy} style={{width:125,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
-      <button style={buttonStyle} onClick={()=>void insertImageIntoPdf()} disabled={!opened||busy}>Insert JPEG Image & Export</button>
-      <input aria-label="Drawing line width" title="Line width in points" value={lineWidth} onChange={e=>setLineWidth(e.target.value)} disabled={!opened||busy} style={{width:42,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
-      <button style={buttonStyle} onClick={()=>void drawLineOnPdf()} disabled={!opened||busy}>Draw Red Line & Export</button>
-      <button style={buttonStyle} onClick={()=>void drawShapeOnPdf('rectangle')} disabled={!opened||busy}>Draw Rectangle & Export</button>
-      <button style={buttonStyle} onClick={()=>void drawShapeOnPdf('ellipse')} disabled={!opened||busy}>Draw Ellipse & Export</button>
-      <button style={{...buttonStyle,background:freehandMode?'#fee2e2':'#fff',borderColor:freehandMode?'#dc2626':'#cbd5e1'}} onClick={()=>{setFreehandMode(value=>!value);freehandPointsRef.current=[];setFreehandPoints([]);setStatus(freehandMode?'Freehand drawing mode disabled.':'Freehand mode enabled. Drag on the PDF page to draw, then release to export.');}} disabled={!opened||busy}>{freehandMode?'Finish Freehand Mode':'Freehand Draw Mode'}</button>
-      <input aria-label="Whiteout rectangle coordinates" title="X,Y,width,height in PDF points" placeholder="X,Y,W,H" value={whiteoutRect} onChange={e=>setWhiteoutRect(e.target.value)} disabled={!opened||busy} style={{width:112,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
-      <button style={buttonStyle} onClick={()=>void applyVisualWhiteout()} disabled={!opened||busy}>Visual Whiteout & Export</button>
-      <button style={{...buttonStyle,borderColor:'#b91c1c',color:'#991b1b'}} onClick={()=>void applySecureRedaction()} disabled={!opened||busy}>Secure Redact Page & Export</button>
-      <button style={buttonStyle} onClick={()=>void rotateCurrentPage(1)} disabled={!opened||busy}>Rotate 90° & Export</button>
-      <button style={buttonStyle} onClick={()=>void rotateCurrentPage(2)} disabled={!opened||busy}>Rotate 180° & Export</button>
-      <button style={buttonStyle} onClick={()=>void rotateCurrentPage(3)} disabled={!opened||busy}>Rotate 270° & Export</button>
-      <button style={buttonStyle} onClick={()=>void deleteCurrentPage()} disabled={!opened||pageCount<=1||busy}>Delete Current Page & Export</button>
-      <input aria-label="New page order" title="Comma-separated page numbers in new order" placeholder="New order: 3,1,2" value={pageOrderInput} onChange={e=>setPageOrderInput(e.target.value)} disabled={!opened||busy} style={{width:125,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
-      <button style={buttonStyle} onClick={()=>void exportReorderedPages()} disabled={!opened||pageCount<2||busy||!pageOrderInput.trim()}>Reorder Pages & Export</button>
-      <button style={buttonStyle} onClick={()=>void mergePdfFiles()} disabled={busy}>Merge PDF Files</button>
-      <input aria-label="Split page range" placeholder="Split range: 1-5" value={splitRangeInput} onChange={e=>setSplitRangeInput(e.target.value)} disabled={!opened||busy} style={{width:112,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
-      <button style={buttonStyle} onClick={()=>void splitSelectedPages()} disabled={!opened||busy||!splitRangeInput.trim()}>Split Pages & Export</button>
+      <input aria-label="Drawing line start point" title="Line start X,Y in PDF points" placeholder="Start X,Y" value={lineStart} onChange={e=>setLineStart(e.target.value)} disabled={!opened||busy||textBusy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <input aria-label="Drawing line end point" title="Line end X,Y in PDF points" placeholder="End X,Y" value={lineEnd} onChange={e=>setLineEnd(e.target.value)} disabled={!opened||busy||textBusy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <input aria-label="Image placement" title="Drag a rectangle on the page to set X,Y,width,height in PDF points" placeholder="X,Y,W,H" value={imagePlacement} onChange={e=>setImagePlacement(e.target.value)} disabled={!opened||busy||textBusy} style={{width:125,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <button style={buttonStyle} onClick={()=>void insertImageIntoPdf()} disabled={!opened||busy||textBusy}>Insert JPEG Image & Export</button>
+      <input aria-label="Drawing line width" title="Line width in points" value={lineWidth} onChange={e=>setLineWidth(e.target.value)} disabled={!opened||busy||textBusy} style={{width:42,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <button style={buttonStyle} onClick={()=>void drawLineOnPdf()} disabled={!opened||busy||textBusy}>Draw Red Line & Export</button>
+      <button style={buttonStyle} onClick={()=>void drawShapeOnPdf('rectangle')} disabled={!opened||busy||textBusy}>Draw Rectangle & Export</button>
+      <button style={buttonStyle} onClick={()=>void drawShapeOnPdf('ellipse')} disabled={!opened||busy||textBusy}>Draw Ellipse & Export</button>
+      <button style={{...buttonStyle,background:freehandMode?'#fee2e2':'#fff',borderColor:freehandMode?'#dc2626':'#cbd5e1'}} onClick={()=>{setFreehandMode(value=>!value);freehandPointsRef.current=[];setFreehandPoints([]);setStatus(freehandMode?'Freehand drawing mode disabled.':'Freehand mode enabled. Drag on the PDF page to draw, then release to export.');}} disabled={!opened||busy||textBusy}>{freehandMode?'Finish Freehand Mode':'Freehand Draw Mode'}</button>
+      <input aria-label="Whiteout rectangle coordinates" title="X,Y,width,height in PDF points" placeholder="X,Y,W,H" value={whiteoutRect} onChange={e=>setWhiteoutRect(e.target.value)} disabled={!opened||busy||textBusy} style={{width:112,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <button style={buttonStyle} onClick={()=>void applyVisualWhiteout()} disabled={!opened||busy||textBusy}>Visual Whiteout & Export</button>
+      <button style={{...buttonStyle,borderColor:'#b91c1c',color:'#991b1b'}} onClick={()=>void applySecureRedaction()} disabled={!opened||busy||textBusy}>Secure Redact Page & Export</button>
+      <button style={buttonStyle} onClick={()=>void rotateCurrentPage(1)} disabled={!opened||busy||textBusy}>Rotate 90° & Export</button>
+      <button style={buttonStyle} onClick={()=>void rotateCurrentPage(2)} disabled={!opened||busy||textBusy}>Rotate 180° & Export</button>
+      <button style={buttonStyle} onClick={()=>void rotateCurrentPage(3)} disabled={!opened||busy||textBusy}>Rotate 270° & Export</button>
+      <button style={buttonStyle} onClick={()=>void deleteCurrentPage()} disabled={!opened||pageCount<=1||busy||textBusy}>Delete Current Page & Export</button>
+      <input aria-label="New page order" title="Comma-separated page numbers in new order" placeholder="New order: 3,1,2" value={pageOrderInput} onChange={e=>setPageOrderInput(e.target.value)} disabled={!opened||busy||textBusy} style={{width:125,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <button style={buttonStyle} onClick={()=>void exportReorderedPages()} disabled={!opened||pageCount<2||busy||!pageOrderInput.trim()||textBusy}>Reorder Pages & Export</button>
+      <button style={buttonStyle} onClick={()=>void mergePdfFiles()} disabled={busy||textBusy}>Merge PDF Files</button>
+      <input aria-label="Split page range" placeholder="Split range: 1-5" value={splitRangeInput} onChange={e=>setSplitRangeInput(e.target.value)} disabled={!opened||busy||textBusy} style={{width:112,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <button style={buttonStyle} onClick={()=>void splitSelectedPages()} disabled={!opened||busy||!splitRangeInput.trim()||textBusy}>Split Pages & Export</button>
       <button style={buttonStyle} onClick={()=>void extractCurrentPageText()} disabled={!opened||busy||textBusy}>Extract Page Text</button>
       <select aria-label="Offline OCR language" value={ocrLanguage} onChange={event=>setOcrLanguage(event.target.value)} disabled={!opened||busy||textBusy} style={{padding:8,border:'1px solid #cbd5e1',borderRadius:7}}><option value="eng">OCR English</option><option value="hin">OCR Hindi</option><option value="guj">OCR Gujarati</option><option value="eng+hin">OCR English + Hindi</option><option value="eng+guj">OCR English + Gujarati</option><option value="eng+hin+guj">OCR English + Hindi + Gujarati</option></select>
       <button style={buttonStyle} onClick={()=>void runNativeWorkspaceOcr()} disabled={!opened||!preview||busy||textBusy}>Run Offline OCR on Current Page</button>
       <button style={buttonStyle} onClick={()=>void exportRecognizedOcr()} disabled={!opened||busy||textBusy||!ocrTextByPage[page]?.trim()} title="Experimental English-only searchable text layer; word positions are not preserved.">Export Searchable OCR Page (Beta)</button>
-      <input aria-label="Find text on current page" placeholder="Find on page…" value={findQuery} onChange={e=>setFindQuery(e.target.value)} disabled={!opened||busy} style={{width:145,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <input aria-label="Find text on current page" placeholder="Find on page…" value={findQuery} onChange={e=>setFindQuery(e.target.value)} disabled={!opened||busy||textBusy} style={{width:145,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void findOnCurrentPage()} disabled={!opened||busy||textBusy||!findQuery.trim()}>Find</button>
       <button style={buttonStyle} onClick={()=>void findNextInDocument()} disabled={!opened||busy||textBusy||!findQuery.trim()}>Find Next Page</button>
       {documentSearching && <button style={buttonStyle} onClick={()=>{documentSearchCancelRef.current=true;}}>Cancel Search</button>}
-      <button style={buttonStyle} onClick={()=>void closeCurrent()} disabled={!opened||busy}>Close</button>
+      <button style={buttonStyle} onClick={()=>void closeCurrent()} disabled={!opened||busy||textBusy}>Close</button>
     </header>
     <nav style={{display:'flex',alignItems:'center',justifyContent:'center',gap:10,padding:10,background:'#f8fafc',borderBottom:'1px solid #dbe3ed'}}>
-      <button style={buttonStyle} disabled={!opened||page===0||busy} onClick={()=>setPage(p=>Math.max(0,p-1))}>← Previous</button>
-      <label style={{fontSize:13}}>Page <input aria-label="Page number" type="number" min="1" max={pageCount||1} value={pageCount?page+1:1} disabled={!opened||busy} onChange={e=>{const nextPage=pageNumberToIndex(e.target.value,pageCount);if(nextPage!==null)setPage(nextPage);}} style={{width:76,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}/> / {pageCount.toLocaleString()}</label>
-      <button style={buttonStyle} disabled={!opened||page>=pageCount-1||busy} onClick={()=>setPage(p=>Math.min(pageCount-1,p+1))}>Next →</button>
+      <button style={buttonStyle} disabled={!opened||page===0||busy||textBusy} onClick={()=>setPage(p=>Math.max(0,p-1))}>← Previous</button>
+      <label style={{fontSize:13}}>Page <input aria-label="Page number" type="number" min="1" max={pageCount||1} value={pageCount?page+1:1} disabled={!opened||busy||textBusy} onChange={e=>{const nextPage=pageNumberToIndex(e.target.value,pageCount);if(nextPage!==null)setPage(nextPage);}} style={{width:76,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}/> / {pageCount.toLocaleString()}</label>
+      <button style={buttonStyle} disabled={!opened||page>=pageCount-1||busy||textBusy} onClick={()=>setPage(p=>Math.min(pageCount-1,p+1))}>Next →</button>
       <span style={{width:14}}/><button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(z=>Math.max(25,z-10))}>−</button>
       <span style={{fontSize:13,minWidth:48,textAlign:'center'}}>{zoom}%</span>
       <button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(z=>Math.min(200,z+10))}>＋</button>
@@ -1252,17 +1255,17 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       {!opened && <div style={{textAlign:'center',maxWidth:520,padding:36,background:'#fff',border:'1px solid #dbe3ed',borderRadius:14}}>
         <div style={{fontSize:42,marginBottom:12}}>▤</div><h2 style={{margin:'0 0 8px'}}>Open a PDF from your computer</h2>
         <p style={{color:'#64748b',lineHeight:1.6}}>The desktop engine reads the local file and renders one page at a time. Your original PDF is not modified.</p>
-        <button style={{...buttonStyle,background:'#2563eb',color:'#fff',borderColor:'#2563eb'}} onClick={()=>void openPdf()} disabled={busy}>Choose PDF</button>
+        <button style={{...buttonStyle,background:'#2563eb',color:'#fff',borderColor:'#2563eb'}} onClick={()=>void openPdf()} disabled={busy||textBusy}>Choose PDF</button>
       </div>}
       {opened && !preview && busy && <p style={{color:'#64748b'}}>Rendering page…</p>}
       {preview && <div style={{position:'relative',width:`${zoom}%`,maxWidth:'none',flex:'0 0 auto',touchAction:'none',userSelect:'none'}}
-          onPointerDown={event=>{if(!opened||busy)return;const r=event.currentTarget.getBoundingClientRect();const x=Math.max(0,Math.min(r.width,event.clientX-r.left));const y=Math.max(0,Math.min(r.height,event.clientY-r.top));if(freehandMode){const first=[{x,y}];freehandPointsRef.current=first;setFreehandPoints(first);event.currentTarget.setPointerCapture(event.pointerId);event.preventDefault();return;}setImageDrag({x,y,width:0,height:0});setImageDragStart({x,y});event.currentTarget.setPointerCapture(event.pointerId);}}
+          onPointerDown={event=>{if(!opened||busy||textBusy)return;const r=event.currentTarget.getBoundingClientRect();const x=Math.max(0,Math.min(r.width,event.clientX-r.left));const y=Math.max(0,Math.min(r.height,event.clientY-r.top));if(freehandMode){const first=[{x,y}];freehandPointsRef.current=first;setFreehandPoints(first);event.currentTarget.setPointerCapture(event.pointerId);event.preventDefault();return;}setImageDrag({x,y,width:0,height:0});setImageDragStart({x,y});event.currentTarget.setPointerCapture(event.pointerId);}}
           onPointerMove={event=>{const r=event.currentTarget.getBoundingClientRect();const x=Math.max(0,Math.min(r.width,event.clientX-r.left));const y=Math.max(0,Math.min(r.height,event.clientY-r.top));if(freehandMode&&freehandPointsRef.current.length){const current=freehandPointsRef.current;const last=current[current.length-1];if(Math.hypot(x-last.x,y-last.y)>=2&&current.length<500){const next=[...current,{x,y}];freehandPointsRef.current=next;setFreehandPoints(next);}return;}if(imageResizeStart){const delta={x:event.clientX-imageResizeStart.pointerX,y:event.clientY-imageResizeStart.pointerY};setImageDrag(resizeImageRect(imageResizeStart.rect,imageResizeStart.corner,delta,{width:r.width,height:r.height}));return;}if(!imageDragStart)return;setImageDrag({x:Math.min(imageDragStart.x,x),y:Math.min(imageDragStart.y,y),width:Math.abs(x-imageDragStart.x),height:Math.abs(y-imageDragStart.y)});}}
-          onPointerUp={async event=>{const r=event.currentTarget.getBoundingClientRect();if(freehandMode&&freehandPointsRef.current.length>=2&&pageDimensions&&opened){const pixelPoints=freehandPointsRef.current;freehandPointsRef.current=[];setFreehandPoints([]);const points=pixelPoints.map(point=>screenPointToPdfPoint(point,{width:r.width,height:r.height},{width:pageDimensions.widthPoints,height:pageDimensions.heightPoints}));setBusy(true);setError('');try{const saved=await api.drawFreehand(opened.documentId,page,points,Math.max(0.1,Number(lineWidth)||2),220,38,38);if(saved){markDocumentChanged(saved);setStatus('Exported PDF with freehand vector drawing · '+saved.name+' · '+saved.pageCount.toLocaleString()+' pages. Original remains unchanged.');}}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}return;}if(freehandMode){freehandPointsRef.current=[];setFreehandPoints([]);return;}if(imageResizeStart&&imageDrag&&pageDimensions){const pdfRect=screenRectToPdfRect(imageDrag,{width:r.width,height:r.height},{width:pageDimensions.widthPoints,height:pageDimensions.heightPoints});setImagePlacement([pdfRect.x,pdfRect.y,pdfRect.width,pdfRect.height].map(v=>String(Math.round(v*100)/100)).join(','));setStatus('Image placement resized. Choose Insert JPEG Image & Export to embed the JPEG.');setImageResizeStart(null);setImageDragStart(null);return;}if(!imageDragStart||!pageDimensions)return;const x=Math.max(0,Math.min(r.width,event.clientX-r.left));const y=Math.max(0,Math.min(r.height,event.clientY-r.top));const left=Math.min(imageDragStart.x,x),top=Math.min(imageDragStart.y,y),w=Math.abs(x-imageDragStart.x),h=Math.abs(y-imageDragStart.y);if(w>=8&&h>=8){const pdfRect=screenRectToPdfRect({x:left,y:top,width:w,height:h},{width:r.width,height:r.height},{width:pageDimensions.widthPoints,height:pageDimensions.heightPoints});setImagePlacement([pdfRect.x,pdfRect.y,pdfRect.width,pdfRect.height].map(v=>String(Math.round(v*100)/100)).join(','));setStatus('Image placement selected by dragging on the page. Drag a blue handle to resize. Choose Insert JPEG Image & Export to embed the JPEG.');}setImageDragStart(null);}}
+          onPointerUp={async event=>{if(busy||textBusy){freehandPointsRef.current=[];setFreehandPoints([]);setImageDragStart(null);setImageResizeStart(null);return;}const r=event.currentTarget.getBoundingClientRect();if(freehandMode&&freehandPointsRef.current.length>=2&&pageDimensions&&opened){const pixelPoints=freehandPointsRef.current;freehandPointsRef.current=[];setFreehandPoints([]);const points=pixelPoints.map(point=>screenPointToPdfPoint(point,{width:r.width,height:r.height},{width:pageDimensions.widthPoints,height:pageDimensions.heightPoints}));setBusy(true);setError('');try{const saved=await api.drawFreehand(opened.documentId,page,points,Math.max(0.1,Number(lineWidth)||2),220,38,38);if(saved){markDocumentChanged(saved);setStatus('Exported PDF with freehand vector drawing · '+saved.name+' · '+saved.pageCount.toLocaleString()+' pages. Original remains unchanged.');}}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}return;}if(freehandMode){freehandPointsRef.current=[];setFreehandPoints([]);return;}if(imageResizeStart&&imageDrag&&pageDimensions){const pdfRect=screenRectToPdfRect(imageDrag,{width:r.width,height:r.height},{width:pageDimensions.widthPoints,height:pageDimensions.heightPoints});setImagePlacement([pdfRect.x,pdfRect.y,pdfRect.width,pdfRect.height].map(v=>String(Math.round(v*100)/100)).join(','));setStatus('Image placement resized. Choose Insert JPEG Image & Export to embed the JPEG.');setImageResizeStart(null);setImageDragStart(null);return;}if(!imageDragStart||!pageDimensions)return;const x=Math.max(0,Math.min(r.width,event.clientX-r.left));const y=Math.max(0,Math.min(r.height,event.clientY-r.top));const left=Math.min(imageDragStart.x,x),top=Math.min(imageDragStart.y,y),w=Math.abs(x-imageDragStart.x),h=Math.abs(y-imageDragStart.y);if(w>=8&&h>=8){const pdfRect=screenRectToPdfRect({x:left,y:top,width:w,height:h},{width:r.width,height:r.height},{width:pageDimensions.widthPoints,height:pageDimensions.heightPoints});setImagePlacement([pdfRect.x,pdfRect.y,pdfRect.width,pdfRect.height].map(v=>String(Math.round(v*100)/100)).join(','));setStatus('Image placement selected by dragging on the page. Drag a blue handle to resize. Choose Insert JPEG Image & Export to embed the JPEG.');}setImageDragStart(null);}}
           onPointerCancel={()=>{setImageDragStart(null);setImageResizeStart(null);freehandPointsRef.current=[];setFreehandPoints([]);}}>
           <img src={preview} alt={`PDF page ${page+1}`} draggable={false} style={{display:'block',width:'100%',height:'auto',background:'#fff',boxShadow:'0 3px 18px rgba(15,23,42,.18)',pointerEvents:'none'}}/>
           {freehandPoints.length>1&&pageDimensions&&<svg aria-label="Freehand drawing preview" viewBox={'0 0 '+pageDimensions.width+' '+pageDimensions.height} preserveAspectRatio="none" style={{position:'absolute',inset:0,width:'100%',height:'100%',pointerEvents:'none'}}><polyline points={freehandPoints.map(point=>point.x+','+point.y).join(' ')} fill="none" stroke="#dc2626" strokeWidth={Math.max(1,Number(lineWidth)||2)} strokeLinecap="round" strokeLinejoin="round"/></svg>}
-          {imageDrag&&pageDimensions&&<div style={{position:'absolute',left:`${imageDrag.x/pageDimensions.width*100}%`,top:`${imageDrag.y/pageDimensions.height*100}%`,width:`${imageDrag.width/pageDimensions.width*100}%`,height:`${imageDrag.height/pageDimensions.height*100}%`,border:'2px dashed #2563eb',background:'rgba(37,99,235,.12)',boxSizing:'border-box',pointerEvents:'none'}}>{(['nw','ne','sw','se'] as const).map(corner=><button key={corner} type="button" aria-label={`Resize image placement ${corner}`} title={`Resize ${corner}`} onPointerDown={event=>{event.preventDefault();event.stopPropagation();if(!imageDrag)return;setImageResizeStart({corner,pointerX:event.clientX,pointerY:event.clientY,rect:{...imageDrag}});const surface=event.currentTarget.parentElement?.parentElement;if(surface&&'setPointerCapture' in surface)(surface as HTMLElement).setPointerCapture(event.pointerId);}} style={{position:'absolute',left:corner.endsWith('w')?0:'100%',top:corner.startsWith('n')?0:'100%',transform:'translate(-50%,-50%)',width:14,height:14,border:'2px solid #fff',borderRadius:3,background:'#2563eb',boxShadow:'0 1px 4px rgba(0,0,0,.35)',padding:0,cursor:corner==='nw'||corner==='se'?'nwse-resize':'nesw-resize',pointerEvents:'auto',touchAction:'none'}}/> )}</div>}
+          {imageDrag&&pageDimensions&&<div style={{position:'absolute',left:`${imageDrag.x/pageDimensions.width*100}%`,top:`${imageDrag.y/pageDimensions.height*100}%`,width:`${imageDrag.width/pageDimensions.width*100}%`,height:`${imageDrag.height/pageDimensions.height*100}%`,border:'2px dashed #2563eb',background:'rgba(37,99,235,.12)',boxSizing:'border-box',pointerEvents:'none'}}>{(['nw','ne','sw','se'] as const).map(corner=><button key={corner} type="button" aria-label={`Resize image placement ${corner}`} title={`Resize ${corner}`} onPointerDown={event=>{event.preventDefault();event.stopPropagation();if(!imageDrag||busy||textBusy)return;setImageResizeStart({corner,pointerX:event.clientX,pointerY:event.clientY,rect:{...imageDrag}});const surface=event.currentTarget.parentElement?.parentElement;if(surface&&'setPointerCapture' in surface)(surface as HTMLElement).setPointerCapture(event.pointerId);}} style={{position:'absolute',left:corner.endsWith('w')?0:'100%',top:corner.startsWith('n')?0:'100%',transform:'translate(-50%,-50%)',width:14,height:14,border:'2px solid #fff',borderRadius:3,background:'#2563eb',boxShadow:'0 1px 4px rgba(0,0,0,.35)',padding:0,cursor:corner==='nw'||corner==='se'?'nwse-resize':'nesw-resize',pointerEvents:'auto',touchAction:'none'}}/> )}</div>}
         </div>}
       {findResult && <div role="status" style={{position:'fixed',right:16,bottom:16,padding:10,background:'#fff',border:'1px solid #cbd5e1',borderRadius:8,fontSize:12}}>{findResult}</div>}
       {extractedText !== '' && <aside style={{position:'fixed',right:16,bottom:48,width:'min(520px,45vw)',maxHeight:'38vh',overflow:'auto',padding:12,background:'#fff',border:'1px solid #cbd5e1',borderRadius:8,boxShadow:'0 4px 18px rgba(15,23,42,.12)'}}><div style={{display:'flex',justifyContent:'space-between',fontWeight:700,marginBottom:8}}>Extracted page text <button style={buttonStyle} onClick={()=>setExtractedText('')}>Close</button></div><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontFamily:'Segoe UI,Arial,sans-serif',fontSize:13,margin:0}}>{extractedText}</pre></aside>}

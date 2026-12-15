@@ -44,6 +44,9 @@ test('offline renderer contains every local Tesseract worker, core and language 
   assert.match(appSource, /const ocrRevision = ocrRevisionRef\.current;/, 'OCR must capture the active document revision.');
   assert.match(appSource, /if \(ocrRevision !== ocrRevisionRef\.current\) return;/, 'Stale OCR results must be discarded before publishing.');
   assert.match(appSource, /function markDocumentChanged\(saved: \{pageCount\?:number\}\) \{\s*ocrRevisionRef\.current\+\+;/, 'Edits must invalidate in-flight OCR.');
+  assert.match(appSource, /if \(!opened \|\| busy \|\| textBusy \|\| event\.ctrlKey/, 'Keyboard navigation must not change pages during an active operation.');
+  assert.match(appSource, /onClick=\{\(\)=>void openPdf\(\)\} disabled=\{busy\|\|textBusy\}/, 'Open must wait for OCR or extraction.');
+  assert.match(appSource, /onClick=\{\(\)=>void closeCurrent\(\)\} disabled=\{!opened\|\|busy\|\|textBusy\}/, 'Close must wait for OCR or extraction.');
   console.log('Verified local OCR assets: worker, ' + javascriptVariants.length + ' WASM variants, and eng/hin/guj language models.');
 });
 
