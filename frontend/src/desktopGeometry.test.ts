@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pageNumberToIndex, pdfRectToScreenRect, resizeImageRect, screenPointToPdfPoint, screenRectToPdfRect } from './desktopGeometry.ts';
+import { pageNumberToIndex, pdfRectToScreenRect, resizeImageRect, screenPointToPdfPoint, screenRectToPdfRect , normalizeOcrWordBox } from './desktopGeometry.ts';
 
 test('screen rectangle maps to PDF points with bottom-left PDF origin', () => {
   assert.deepEqual(
@@ -57,4 +57,17 @@ test('image placement resize clamps to page bounds and preserves minimum dimensi
   assert.deepEqual(resizeImageRect(source, 'nw', { x: 500, y: 500 }, { width: 120, height: 100 }), { x: 92, y: 82, width: 8, height: 8 });
   assert.throws(() => resizeImageRect(source, 'se', { x: Number.NaN, y: 0 }, { width: 120, height: 100 }));
   assert.throws(() => resizeImageRect(source, 'se', { x: 0, y: 0 }, { width: 120, height: 100 }, 0));
+});
+
+
+test('OCR word boxes reject malformed coordinates and preserve valid multilingual text', () => {
+  assert.deepEqual(normalizeOcrWordBox({text:'  Valve  ',bbox:{x0:10,y0:20,x1:50,y1:60}},100,200),
+    {text:'Valve',x0:0.1,y0:0.1,x1:0.5,y1:0.3});
+  assert.deepEqual(normalizeOcrWordBox({text:'ગુજરાતી',bbox:{x0:-5,y0:20,x1:110,y1:120}},100,100),
+    {text:'ગુજરાતી',x0:0,y0:0.2,x1:1,y1:1});
+  for(const bbox of [{x0:NaN,y0:0,x1:5,y1:10},{x0:10,y0:0,x1:5,y1:10},{x0:101,y0:0,x1:110,y1:10},{x0:0,y0:0,x1:Infinity,y1:10},{x0:'0',y0:0,x1:5,y1:10}]){
+    assert.equal(normalizeOcrWordBox({text:'word',bbox},100,100),null);
+  }
+  assert.equal(normalizeOcrWordBox({text:'',bbox:{x0:0,y0:0,x1:5,y1:10}},100,100),null);
+  assert.equal(normalizeOcrWordBox({text:'word',bbox:{x0:0,y0:0,x1:5,y1:10}},0,100),null);
 });

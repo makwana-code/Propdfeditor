@@ -88,3 +88,17 @@ export function pageNumberToIndex(value: string | number, pageCount: number): nu
   if (!Number.isSafeInteger(pageNumber) || pageNumber < 1 || pageNumber > pageCount) return null;
   return pageNumber - 1;
 }
+
+
+// OCR geometry is untrusted recognizer output. Reject non-finite, inverted,
+// or wholly off-page word boxes before they can reach PDF editing operations.
+export function normalizeOcrWordBox(word: {text?:unknown;bbox?:{x0?:unknown;y0?:unknown;x1?:unknown;y1?:unknown}} | null | undefined, width: number, height: number) {
+  if (!word || typeof word.text !== 'string' || !word.text.trim() || !word.bbox ||
+      !Number.isFinite(width) || !Number.isFinite(height) || width<=0 || height<=0) return null;
+  const {x0,y0,x1,y1}=word.bbox;
+  if (typeof x0!=='number' || typeof y0!=='number' || typeof x1!=='number' || typeof y1!=='number' ||
+      ![x0,y0,x1,y1].every(Number.isFinite) || x1<=x0 || y1<=y0) return null;
+  const clamp=(value:number)=>Math.max(0,Math.min(1,value));
+  const normalized={text:word.text.trim(),x0:clamp(x0/width),y0:clamp(y0/height),x1:clamp(x1/width),y1:clamp(y1/height)};
+  return normalized.x1>normalized.x0 && normalized.y1>normalized.y0 ? normalized : null;
+}

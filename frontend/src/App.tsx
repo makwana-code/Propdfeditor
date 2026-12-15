@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
-import { pageNumberToIndex, resizeImageRect, screenPointToPdfPoint, screenRectToPdfRect } from './desktopGeometry';
+import { pageNumberToIndex, resizeImageRect, screenPointToPdfPoint, screenRectToPdfRect, normalizeOcrWordBox } from './desktopGeometry';
 import * as pdfjs from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, rgb, degrees } from 'pdf-lib';
@@ -690,6 +690,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [page, setPage] = useState(0);
   const [zoom, setZoom] = useState(100);
   const [preview, setPreview] = useState('');
+  const [previewIdentity, setPreviewIdentity] = useState('');
   const [pageDimensions, setPageDimensions] = useState<{ width: number; height: number; widthPoints: number; heightPoints: number } | null>(null);
   const [imageDrag, setImageDrag] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
   const [imageDragStart, setImageDragStart] = useState<{ x: number; y: number } | null>(null);
@@ -722,6 +723,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [documentRevision, setDocumentRevision] = useState(0);
+  const currentPreviewIdentity = JSON.stringify([opened?.documentId ?? null, page, documentRevision]);
+  const previewReady = Boolean(opened && preview && pageDimensions && previewIdentity === currentPreviewIdentity);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('Open a PDF stored on this computer.');
@@ -1056,7 +1059,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     finally { setBusy(false); }
   }
   async function runNativeWorkspaceOcr() {
-    if (!opened || !preview || busy || textBusy) return;
+    if (!opened || !previewReady || !pageDimensions || busy || textBusy) return;
     const ocrRevision = ocrRevisionRef.current;
     setTextBusy(true); setError('');
     let worker: any = null;
@@ -1075,13 +1078,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       const recognized = String(result.data?.text || '').trim();
       setOcrTextByPage(previous => ({ ...previous, [page]: recognized }));
       const words = (result.data?.blocks || []).flatMap((block:any)=>(block.paragraphs||[]).flatMap((paragraph:any)=>(paragraph.lines||[]).flatMap((line:any)=>line.words||[])));
-      const boxes:OcrWordBox[] = pageDimensions ? words.map((word:any)=>({
-        text:String(word.text||'').trim(),
-        x0:Math.max(0,Math.min(1,Number(word.bbox?.x0)/pageDimensions.width)),
-        y0:Math.max(0,Math.min(1,Number(word.bbox?.y0)/pageDimensions.height)),
-        x1:Math.max(0,Math.min(1,Number(word.bbox?.x1)/pageDimensions.width)),
-        y1:Math.max(0,Math.min(1,Number(word.bbox?.y1)/pageDimensions.height))
-      })).filter((word:OcrWordBox)=>word.text) : [];
+      const boxes:OcrWordBox[] = words.map((word:any)=>normalizeOcrWordBox(word,pageDimensions.width,pageDimensions.height)).filter((word:OcrWordBox|null): word is OcrWordBox=>word!==null);
       setOcrBoxesByPage(previous=>({...previous,[page]:boxes}));
       setExtractedText(recognized);
       setStatus(recognized
@@ -1225,9 +1222,11 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       cached.usedAt = ++cacheClockRef.current;
       setPreview(cached.dataUrl);
       setPageDimensions(cached.metadata);
+      setPreviewIdentity(currentPreviewIdentity);
       setBusy(false);
       if (shouldAnnouncePage) setStatus(`Page ${page + 1} of ${pageCount.toLocaleString()} · loaded from local page cache`);
     } else {
+      setPreview(''); setPageDimensions(null); setPreviewIdentity('');
       setBusy(true); setError('');
       api.renderPdfPage(opened.documentId, page).then(result => {
         if (!active || request !== requestRef.current) return;
@@ -1244,6 +1243,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
           pageCacheRef.current.delete(oldestPage);
         }
         setPreview(dataUrl);
+        setPreviewIdentity(currentPreviewIdentity);
         if (shouldAnnouncePage) setStatus(`Page ${page + 1} of ${pageCount.toLocaleString()} · ${result.metadata.width} × ${result.metadata.height} px`);
         // Warm exactly one adjacent page in the background. The two-entry LRU
         // keeps this prefetch bounded even when the document has 150k pages.
@@ -1314,7 +1314,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} onClick={()=>void splitSelectedPages()} disabled={!opened||busy||!splitRangeInput.trim()||textBusy}>Split Pages & Export</button>
       <button style={buttonStyle} onClick={()=>void extractCurrentPageText()} disabled={!opened||busy||textBusy}>Extract Page Text</button>
       <select aria-label="Offline OCR language" value={ocrLanguage} onChange={event=>setOcrLanguage(event.target.value)} disabled={!opened||busy||textBusy} style={{padding:8,border:'1px solid #cbd5e1',borderRadius:7}}><option value="eng">OCR English</option><option value="hin">OCR Hindi</option><option value="guj">OCR Gujarati</option><option value="eng+hin">OCR English + Hindi</option><option value="eng+guj">OCR English + Gujarati</option><option value="eng+hin+guj">OCR English + Hindi + Gujarati</option></select>
-      <button style={buttonStyle} onClick={()=>void runNativeWorkspaceOcr()} disabled={!opened||!preview||busy||textBusy}>Run Offline OCR on Current Page</button>
+      <button style={buttonStyle} onClick={()=>void runNativeWorkspaceOcr()} disabled={!opened||!previewReady||busy||textBusy}>Run Offline OCR on Current Page</button>
       <button style={buttonStyle} onClick={()=>void exportRecognizedOcr()} disabled={!opened||busy||textBusy||!ocrTextByPage[page]?.trim()} title="Experimental English-only searchable text layer; word positions are not preserved.">Export Searchable OCR Page (Beta)</button>
       <button style={buttonStyle} onClick={()=>void exportPositionedOcr()} disabled={!opened||busy||textBusy||!ocrBoxesByPage[page]?.length} title="English only, unrotated page, up to 150 words">Export Positioned OCR (Beta)</button>
       <input aria-label="Find text on current page" placeholder="Find on page…" value={findQuery} onChange={e=>setFindQuery(e.target.value)} disabled={!opened||busy||textBusy} style={{width:145,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
@@ -1345,8 +1345,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
         <p style={{color:'#64748b',lineHeight:1.6}}>The desktop engine reads the local file and renders one page at a time. Your original PDF is not modified.</p>
         <button style={{...buttonStyle,background:'#2563eb',color:'#fff',borderColor:'#2563eb'}} onClick={()=>void openPdf()} disabled={busy||textBusy}>Choose PDF</button>
       </div>}
-      {opened && !preview && busy && <p style={{color:'#64748b'}}>Rendering page…</p>}
-      {preview && <div style={{position:'relative',width:`${zoom}%`,maxWidth:'none',flex:'0 0 auto',touchAction:'none',userSelect:'none'}}
+      {opened && !previewReady && busy && <p style={{color:'#64748b'}}>Rendering page…</p>}
+      {previewReady && <div style={{position:'relative',width:`${zoom}%`,maxWidth:'none',flex:'0 0 auto',touchAction:'none',userSelect:'none'}}
           onPointerDown={event=>{if(!opened||busy||textBusy)return;const r=event.currentTarget.getBoundingClientRect();const x=Math.max(0,Math.min(r.width,event.clientX-r.left));const y=Math.max(0,Math.min(r.height,event.clientY-r.top));if(freehandMode){const first=[{x,y}];freehandPointsRef.current=first;setFreehandPoints(first);event.currentTarget.setPointerCapture(event.pointerId);event.preventDefault();return;}setImageDrag({x,y,width:0,height:0});setImageDragStart({x,y});event.currentTarget.setPointerCapture(event.pointerId);}}
           onPointerMove={event=>{const r=event.currentTarget.getBoundingClientRect();const x=Math.max(0,Math.min(r.width,event.clientX-r.left));const y=Math.max(0,Math.min(r.height,event.clientY-r.top));if(freehandMode&&freehandPointsRef.current.length){const current=freehandPointsRef.current;const last=current[current.length-1];if(Math.hypot(x-last.x,y-last.y)>=2&&current.length<500){const next=[...current,{x,y}];freehandPointsRef.current=next;setFreehandPoints(next);}return;}if(imageResizeStart){const delta={x:event.clientX-imageResizeStart.pointerX,y:event.clientY-imageResizeStart.pointerY};setImageDrag(resizeImageRect(imageResizeStart.rect,imageResizeStart.corner,delta,{width:r.width,height:r.height}));return;}if(!imageDragStart)return;setImageDrag({x:Math.min(imageDragStart.x,x),y:Math.min(imageDragStart.y,y),width:Math.abs(x-imageDragStart.x),height:Math.abs(y-imageDragStart.y)});}}
           onPointerUp={async event=>{if(busy||textBusy){freehandPointsRef.current=[];setFreehandPoints([]);setImageDragStart(null);setImageResizeStart(null);return;}const r=event.currentTarget.getBoundingClientRect();if(freehandMode&&freehandPointsRef.current.length>=2&&pageDimensions&&opened){const pixelPoints=freehandPointsRef.current;freehandPointsRef.current=[];setFreehandPoints([]);const points=pixelPoints.map(point=>screenPointToPdfPoint(point,{width:r.width,height:r.height},{width:pageDimensions.widthPoints,height:pageDimensions.heightPoints}));setBusy(true);setError('');try{const saved=await api.drawFreehand(opened.documentId,page,points,Math.max(0.1,Number(lineWidth)||2),220,38,38);if(saved){markDocumentChanged(saved);setStatus('Exported PDF with freehand vector drawing · '+saved.name+' · '+saved.pageCount.toLocaleString()+' pages. Original remains unchanged.');}}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}return;}if(freehandMode){freehandPointsRef.current=[];setFreehandPoints([]);return;}if(imageResizeStart&&imageDrag&&pageDimensions){const pdfRect=screenRectToPdfRect(imageDrag,{width:r.width,height:r.height},{width:pageDimensions.widthPoints,height:pageDimensions.heightPoints});setImagePlacement([pdfRect.x,pdfRect.y,pdfRect.width,pdfRect.height].map(v=>String(Math.round(v*100)/100)).join(','));setStatus('Image placement resized. Choose Insert JPEG Image & Export to embed the JPEG.');setImageResizeStart(null);setImageDragStart(null);return;}if(!imageDragStart||!pageDimensions)return;const x=Math.max(0,Math.min(r.width,event.clientX-r.left));const y=Math.max(0,Math.min(r.height,event.clientY-r.top));const left=Math.min(imageDragStart.x,x),top=Math.min(imageDragStart.y,y),w=Math.abs(x-imageDragStart.x),h=Math.abs(y-imageDragStart.y);if(w>=8&&h>=8){const pdfRect=screenRectToPdfRect({x:left,y:top,width:w,height:h},{width:r.width,height:r.height},{width:pageDimensions.widthPoints,height:pageDimensions.heightPoints});setImagePlacement([pdfRect.x,pdfRect.y,pdfRect.width,pdfRect.height].map(v=>String(Math.round(v*100)/100)).join(','));setStatus('Image placement selected by dragging on the page. Drag a blue handle to resize. Choose Insert JPEG Image & Export to embed the JPEG.');}setImageDragStart(null);}}
