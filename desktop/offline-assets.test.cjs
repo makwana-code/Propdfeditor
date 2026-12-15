@@ -202,3 +202,38 @@ test('native Office export generates real bounded DOCX and XLSX packages', async
   await context.exportNativeOffice('xlsx');
   assert.equal(downloads.length,4,'Cancelled export must not download an incomplete file.');
 });
+
+
+test('native work queue bounds subprocess concurrency and recovers from failures', async () => {
+  const {createNativeWorkQueue}=require('./native-work-queue.cjs');
+  const enqueue=createNativeWorkQueue(2,2);
+  let active=0,peak=0;
+  const started=[],release=[];
+  const work=n=>async()=>{
+    active++;peak=Math.max(peak,active);started.push(n);
+    try {
+      await new Promise(resolve=>{release[n]=resolve;});
+      if(n===1)throw new Error('synthetic failure');
+      return n;
+    }finally{active--;}
+  };
+  const a=enqueue(work(0));
+  const b=enqueue(work(1));
+  const failure=assert.rejects(b,/synthetic failure/);
+  const c=enqueue(work(2));
+  const d=enqueue(work(3));
+  await assert.rejects(enqueue(work(4)),/engine is busy/);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(started,[0,1]);
+  release[1]();await failure;
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(started,[0,1,2]);
+  release[0]();assert.equal(await a,0);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(started,[0,1,2,3]);
+  release[2]();release[3]();
+  assert.deepEqual(await Promise.all([c,d]),[2,3]);
+  assert.equal(peak,2);assert.equal(active,0);
+  await assert.rejects(enqueue(()=>{throw new Error('sync failure');}),/sync failure/);
+  assert.equal(await enqueue(()=>42),42);
+});

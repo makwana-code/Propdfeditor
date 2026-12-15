@@ -25,6 +25,7 @@
     "files": [
       "main.cjs",
       "session-journal.cjs",
+      "native-work-queue.cjs",
       "preload.cjs",
       "package.json",
       "renderer/**/*",

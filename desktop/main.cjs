@@ -9,6 +9,8 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { pathToFileURL } = require('node:url');
 const execFileAsync = promisify(execFile);
+const { createNativeWorkQueue } = require('./native-work-queue.cjs');
+const enqueueNativeWork = createNativeWorkQueue(2, 32);
 
 // A standard, secure app:// origin allows bundled workers, WASM and OCR language
 // assets to load locally without enabling remote access or disabling web security.
@@ -121,11 +123,11 @@ function nativeEnginePath() {
 async function runNativeEngine(args) {
   const executable = nativeEnginePath();
   try {
-    const { stdout } = await execFileAsync(executable, args, {
+    const { stdout } = await enqueueNativeWork(() => execFileAsync(executable, args, {
       windowsHide: true,
       timeout: 120000,
       maxBuffer: 4 * 1024 * 1024
-    });
+    }));
     return stdout.trim();
   } catch (error) {
     const detail = String(error.stderr || error.message || 'Unknown native engine error').trim();
@@ -829,8 +831,14 @@ ipcMain.handle('desktop:merge-pdfs', async (event) => {
   }
   const temporaryPath = path.join(path.dirname(destination), '.propdf-merge-' + randomUUID() + '.tmp.pdf');
   try {
-    const infos = await Promise.all(sources.map(source => runNativeEngine(['info', source]).then(JSON.parse)));
-    const expectedPages = infos.reduce((sum, info) => sum + info.pageCount, 0);
+    // Do not open all source PDFs concurrently during merge preflight.
+    let expectedPages = 0;
+    for (const source of sources) {
+      const info = JSON.parse(await runNativeEngine(['info', source]));
+      if (!Number.isSafeInteger(info.pageCount) || info.pageCount < 1) throw new Error('A source PDF has invalid page metadata.');
+      expectedPages += info.pageCount;
+      if (!Number.isSafeInteger(expectedPages)) throw new Error('Merged page count exceeds the supported range.');
+    }
     if (expectedPages < 1) throw new Error('Selected PDFs contain no pages.');
     await runNativeEngine(['merge-pdfs', temporaryPath, ...sources]);
     const exported = JSON.parse(await runNativeEngine(['info', temporaryPath]));
