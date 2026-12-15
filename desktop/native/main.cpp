@@ -374,6 +374,22 @@ int wmain(int argc, wchar_t** argv) {
     if (matches != 1) { fail("TEXT_OBJECT_NOT_UNIQUE"); cleanup(); return 63; }
     auto getFont = reinterpret_cast<void* (__cdecl *)(FPDF_PAGEOBJECT)>(GetProcAddress(pdf.dll, "FPDFTextObj_GetFont"));
     auto getFontSize = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT, float*)>(GetProcAddress(pdf.dll, "FPDFTextObj_GetFontSize"));
+    // PDFium's FS_MATRIX is six consecutive floats (a, b, c, d, e, f).
+    struct TextMatrix { float a, b, c, d, e, f; };
+    auto getMatrix = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT, TextMatrix*)>(GetProcAddress(pdf.dll, "FPDFPageObj_GetMatrix"));
+    auto getFill = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT, unsigned int*, unsigned int*, unsigned int*, unsigned int*)>(GetProcAddress(pdf.dll, "FPDFPageObj_GetFillColor"));
+    auto getStroke = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT, unsigned int*, unsigned int*, unsigned int*, unsigned int*)>(GetProcAddress(pdf.dll, "FPDFPageObj_GetStrokeColor"));
+    auto getRenderMode = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT)>(GetProcAddress(pdf.dll, "FPDFTextObj_GetTextRenderMode"));
+    TextMatrix originalMatrix{}, replacementMatrix{};
+    unsigned int originalFill[4]{}, replacementFill[4]{}, originalStroke[4]{}, replacementStroke[4]{};
+    if (!getMatrix || !getFill || !getStroke || !getRenderMode ||
+        !getMatrix(match, &originalMatrix) ||
+        !getFill(match, &originalFill[0], &originalFill[1], &originalFill[2], &originalFill[3]) ||
+        !getStroke(match, &originalStroke[0], &originalStroke[1], &originalStroke[2], &originalStroke[3])) {
+      fail("TEXT_STYLE_INSPECTION_UNAVAILABLE"); cleanup(); return 66;
+    }
+    const int originalRenderMode = getRenderMode(match);
+    if (originalRenderMode < 0) { fail("TEXT_RENDER_MODE_UNAVAILABLE"); cleanup(); return 66; }
     float originalSize = 0, replacementSize = 0;
     if (!getFont || !getFontSize || !getFontSize(match, &originalSize)) {
       fail("TEXT_FONT_INSPECTION_UNAVAILABLE"); cleanup(); return 66;
@@ -385,6 +401,20 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (getFont(match) != originalFont || !getFontSize(match, &replacementSize) || std::abs(originalSize - replacementSize) > 0.001f) {
       fail("TEXT_FONT_CHANGED"); cleanup(); return 66;
+    }
+    if (!getMatrix(match, &replacementMatrix) ||
+        !getFill(match, &replacementFill[0], &replacementFill[1], &replacementFill[2], &replacementFill[3]) ||
+        !getStroke(match, &replacementStroke[0], &replacementStroke[1], &replacementStroke[2], &replacementStroke[3]) ||
+        getRenderMode(match) != originalRenderMode ||
+        std::abs(originalMatrix.a - replacementMatrix.a) > 0.001f ||
+        std::abs(originalMatrix.b - replacementMatrix.b) > 0.001f ||
+        std::abs(originalMatrix.c - replacementMatrix.c) > 0.001f ||
+        std::abs(originalMatrix.d - replacementMatrix.d) > 0.001f ||
+        std::abs(originalMatrix.e - replacementMatrix.e) > 0.001f ||
+        std::abs(originalMatrix.f - replacementMatrix.f) > 0.001f ||
+        !std::equal(originalFill, originalFill + 4, replacementFill) ||
+        !std::equal(originalStroke, originalStroke + 4, replacementStroke)) {
+      fail("TEXT_STYLE_CHANGED"); cleanup(); return 66;
     }
     // Reject replacements that cannot be decoded with the original font.
     textPage = pdf.TextLoadPage(page);
@@ -408,7 +438,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!saved || writer.failed || flushed != 0 || closed != 0) {
       std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
     }
-    std::cout << "{\"saved\":true,\"page\":" << index << "}" << std::endl;
+    std::cout << "{\"saved\":true,\"page\":" << index << ",\"styleAuditPassed\":true}" << std::endl;
     return 0;
   }
 
