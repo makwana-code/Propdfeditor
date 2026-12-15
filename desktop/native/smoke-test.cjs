@@ -253,7 +253,7 @@ try {
   makePdf(styledExpected, styledStream('NEW TEXT'), 'Courier-Bold');
   const sourceBytes = fs.readFileSync(styledSource);
   const styledResult = JSON.parse(execFileSync(exe, ['replace-text-object', styledSource, styledEdited, '0', 'OLD TEXT', 'NEW TEXT'], {encoding:'utf8'}).trim());
-  if (!styledResult.saved || !styledResult.styleAuditPassed) throw new Error('Native text style audit did not pass.');
+  if (!styledResult.saved || !styledResult.styleAuditPassed || !styledResult.reopenAuditPassed) throw new Error('Native text style or exported-file audit did not pass.');
   const styledText = execFileSync(exe, ['text', styledEdited, '0'], {encoding:'utf8'});
   if (!styledText.includes('NEW TEXT') || styledText.includes('OLD TEXT') || !fs.readFileSync(styledSource).equals(sourceBytes)) throw new Error('Styled text replacement failed or changed its source.');
   const expectedPpm = path.join(dir, 'styled-expected.ppm');
@@ -277,6 +277,23 @@ try {
   try { execFileSync(exe, ['replace-text-object', styledSource, missingOutput, '0', 'NOT PRESENT', 'NEW TEXT'], {encoding:'utf8'}); }
   catch (error) { missingRejected = String(error.stderr || '').includes('TEXT_OBJECT_NOT_UNIQUE'); }
   if (!missingRejected || fs.existsSync(missingOutput)) throw new Error('Missing text replacement produced an output.');
+
+  const duplicateSource = path.join(dir, 'duplicate-text.pdf');
+  const duplicateOutput = path.join(dir, 'duplicate-replacement.pdf');
+  makePdf(duplicateSource, 'BT /F1 14 Tf 30 140 Td (DUPLICATE TEXT) Tj ET\nBT /F1 14 Tf 30 70 Td (DUPLICATE TEXT) Tj ET\n');
+  const duplicateBytes = fs.readFileSync(duplicateSource);
+  let duplicateRejected = false;
+  try { execFileSync(exe, ['replace-text-object', duplicateSource, duplicateOutput, '0', 'DUPLICATE TEXT', 'NEW TEXT'], {encoding:'utf8'}); }
+  catch (error) { duplicateRejected = String(error.stderr || '').includes('TEXT_OBJECT_NOT_UNIQUE'); }
+  if (!duplicateRejected || fs.existsSync(duplicateOutput) || !fs.readFileSync(duplicateSource).equals(duplicateBytes)) throw new Error('Ambiguous text edit was not safely rejected.');
+
+  const protectedOutput = path.join(dir, 'existing-replacement-output.pdf');
+  const protectedBytes = Buffer.from('EXISTING OUTPUT MUST NOT CHANGE');
+  fs.writeFileSync(protectedOutput, protectedBytes);
+  let existingRejected = false;
+  try { execFileSync(exe, ['replace-text-object', styledSource, protectedOutput, '0', 'OLD TEXT', 'NEW TEXT'], {encoding:'utf8'}); }
+  catch (error) { existingRejected = String(error.stderr || '').includes('OUTPUT_CREATE_FAILED'); }
+  if (!existingRejected || !fs.readFileSync(protectedOutput).equals(protectedBytes) || !fs.readFileSync(styledSource).equals(sourceBytes)) throw new Error('Existing destination or source was modified by text replacement.');
 
   const redactedPdf = path.join(dir, 'secure-redacted-raster.pdf');
   const redactionResult = JSON.parse(execFileSync(exe, ['redact-raster', pdf, redactedPdf, '0', '20', '80', '200', '40'], { encoding: 'utf8' }).trim());

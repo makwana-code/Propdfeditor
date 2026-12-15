@@ -361,6 +361,9 @@ int wmain(int argc, wchar_t** argv) {
     if (!textPage) { fail("TEXT_PAGE_LOAD_FAILED"); cleanup(); return 62; }
     FPDF_PAGEOBJECT match = nullptr;
     int matches = 0;
+    int existingReplacementMatches = 0;
+    const std::wstring originalValue(argv[5]), replacementValue(argv[6]);
+    const int originalPageCount = pdf.GetPageCount(document);
     for (int i = 0; i < countObjects(page); ++i) {
       auto object = getObject(page, i);
       if (!object || getType(object) != 1) continue;
@@ -368,7 +371,9 @@ int wmain(int argc, wchar_t** argv) {
       if (bytes < 2 || bytes > 2097152 || bytes % 2) continue;
       std::vector<unsigned short> buffer(bytes / 2 + 1, 0);
       if (getText(object, textPage, buffer.data(), bytes) != bytes) continue;
-      if (std::wstring(reinterpret_cast<const wchar_t*>(buffer.data())) == argv[5]) { match = object; ++matches; }
+      const std::wstring value(reinterpret_cast<const wchar_t*>(buffer.data()));
+      if (value == originalValue) { match = object; ++matches; }
+      if (value == replacementValue) ++existingReplacementMatches;
     }
     pdf.TextClosePage(textPage); textPage = nullptr;
     if (matches != 1) { fail("TEXT_OBJECT_NOT_UNIQUE"); cleanup(); return 63; }
@@ -434,11 +439,44 @@ int wmain(int argc, wchar_t** argv) {
     const int saved = pdf.SaveAsCopy(document, &writer.interface, 0);
     const int flushed = std::fflush(output);
     const int closed = std::fclose(output);
-    cleanup();
     if (!saved || writer.failed || flushed != 0 || closed != 0) {
-      std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+      cleanup(); std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
     }
-    std::cout << "{\"saved\":true,\"page\":" << index << ",\"styleAuditPassed\":true}" << std::endl;
+    // Verify the actual exported bytes before allowing the desktop to adopt them.
+    // Count exact page objects rather than relying on substring matches.
+    FPDF_DOCUMENT reopened = pdf.LoadDocument(outputPath.c_str(), nullptr);
+    FPDF_PAGE reopenedPage = nullptr;
+    FPDF_TEXTPAGE reopenedText = nullptr;
+    bool reopenOk = reopened && pdf.GetPageCount(reopened) == originalPageCount;
+    if (reopenOk) reopenedPage = pdf.LoadPage(reopened, static_cast<int>(index));
+    if (reopenedPage) reopenedText = pdf.TextLoadPage(reopenedPage);
+    int oldCount = 0, newCount = 0;
+    if (reopenedText) {
+      for (int i = 0; i < countObjects(reopenedPage); ++i) {
+        auto object = getObject(reopenedPage, i);
+        if (!object || getType(object) != 1) continue;
+        const unsigned long size = getText(object, reopenedText, nullptr, 0);
+        if (size < 2 || size > 2097152 || size % 2) continue;
+        std::vector<unsigned short> buffer(size / 2 + 1, 0);
+        if (getText(object, reopenedText, buffer.data(), size) != size) continue;
+        const std::wstring value(reinterpret_cast<const wchar_t*>(buffer.data()));
+        if (value == originalValue) ++oldCount;
+        if (value == replacementValue) ++newCount;
+      }
+      reopenOk = originalValue == replacementValue
+        ? oldCount == 1
+        : oldCount == 0 && newCount == existingReplacementMatches + 1;
+    } else {
+      reopenOk = false;
+    }
+    if (reopenedText) pdf.TextClosePage(reopenedText);
+    if (reopenedPage) pdf.ClosePage(reopenedPage);
+    if (reopened) pdf.CloseDocument(reopened);
+    cleanup();
+    if (!reopenOk) {
+      std::remove(outputPath.c_str()); fail("REPLACEMENT_EXPORT_VERIFICATION_FAILED"); return 67;
+    }
+    std::cout << "{\"saved\":true,\"page\":" << index << ",\"styleAuditPassed\":true,\"reopenAuditPassed\":true}" << std::endl;
     return 0;
   }
 
