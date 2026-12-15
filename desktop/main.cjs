@@ -923,12 +923,30 @@ ipcMain.handle('desktop:get-pdf-info', async (event, documentId) => {
   return { pageCount: info.pageCount };
 });
 
+const pageTextCache = new Map();
+
 ipcMain.handle('desktop:extract-pdf-page-text', async (event, documentId, pageIndex) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
+  // Cache only in memory for now: PDF text can contain confidential information.
+  // Version identity prevents reuse after edits, undo, redo or external changes.
+  const before = await fs.stat(document.path, { bigint: true });
+  const key = JSON.stringify([document.path, String(before.size), String(before.mtimeNs), String(before.ctimeNs), pageIndex]);
+  const cached = pageTextCache.get(key);
+  if (cached !== undefined) {
+    pageTextCache.delete(key);
+    pageTextCache.set(key, cached);
+    return cached;
+  }
   const output = await runNativeEngine(['text', document.path, String(pageIndex)]);
   if (Buffer.byteLength(output, 'utf8') > 2 * 1024 * 1024) {
     throw new Error('Extracted page text exceeds the 2 MB transfer limit.');
+  }
+  const after = await fs.stat(document.path, { bigint: true });
+  if (before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs) {
+    pageTextCache.set(key, output);
+    // At most 16 pages, each limited to 2 MB UTF-8.
+    while (pageTextCache.size > 16) pageTextCache.delete(pageTextCache.keys().next().value);
   }
   return output;
 });
