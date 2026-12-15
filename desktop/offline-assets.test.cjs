@@ -49,7 +49,8 @@ test('offline renderer contains every local Tesseract worker, core and language 
 
 
 test('native Office export generates real bounded DOCX and XLSX packages', async () => {
-  const ts = require('../frontend/node_modules/typescript');
+  // Resolve through Node's normal ancestor lookup; npm workspaces can hoist TypeScript.
+  const ts = require(require.resolve('typescript', { paths: [path.join(ROOT, 'frontend'), ROOT, __dirname] }));
   const vm = require('node:vm');
   const source = await fs.readFile(path.join(ROOT, 'frontend', 'src', 'App.tsx'), 'utf8');
   const start = source.indexOf('function officeXmlEscape(');
