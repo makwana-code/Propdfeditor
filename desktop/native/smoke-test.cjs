@@ -9,13 +9,12 @@ const pdf = path.join(dir, 'smoke.pdf');
 const ppm = path.join(dir, 'page.ppm');
 const editedPdf = path.join(dir, 'edited.pdf');
 
-function makePdf() {
-  const stream = 'BT /F1 18 Tf 30 100 Td (PDFium offline smoke test) Tj ET\n';
+function makePdf(filePath = pdf, stream = 'BT /F1 18 Tf 30 100 Td (PDFium offline smoke test) Tj ET\n', font = 'Helvetica') {
   const objects = [
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
     '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
     '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
-    '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /' + font + ' >>\nendobj\n',
     '5 0 obj\n<< /Length ' + Buffer.byteLength(stream, 'ascii') + ' >>\nstream\n' + stream + 'endstream\nendobj\n'
   ];
   let body = '%PDF-1.4\n';
@@ -28,7 +27,7 @@ function makePdf() {
   body += 'xref\n0 6\n0000000000 65535 f \n';
   for (let i = 1; i <= 5; i++) body += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
   body += 'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
-  fs.writeFileSync(pdf, body, 'ascii');
+  fs.writeFileSync(filePath, body, 'ascii');
 }
 
 
@@ -215,6 +214,40 @@ try {
   try { execFileSync(exe, ['draw-freehand', pdf, path.join(dir, 'invalid-freehand.pdf'), '0', '3', '20', '80', '220', '30', '30'], { encoding: 'utf8' }); }
   catch (error) { invalidFreehandRejected = String(error.stderr || '').includes('INVALID_FREEHAND_ARGUMENT'); }
   if (!invalidFreehandRejected) throw new Error('Freehand drawing accepted fewer than two points.');
+
+  // Compare replacement against an independently generated styled reference.
+  const styledSource = path.join(dir, 'styled-source.pdf');
+  const styledExpected = path.join(dir, 'styled-expected.pdf');
+  const styledEdited = path.join(dir, 'styled-edited.pdf');
+  const styledStream = value => 'BT /F1 22 Tf 0.2 0.4 0.8 rg 1 0.12 0 1 40 110 Tm (' + value + ') Tj ET\n';
+  makePdf(styledSource, styledStream('OLD TEXT'), 'Courier-Bold');
+  makePdf(styledExpected, styledStream('NEW TEXT'), 'Courier-Bold');
+  const sourceBytes = fs.readFileSync(styledSource);
+  const styledResult = JSON.parse(execFileSync(exe, ['replace-text-object', styledSource, styledEdited, '0', 'OLD TEXT', 'NEW TEXT'], {encoding:'utf8'}).trim());
+  if (!styledResult.saved || !styledResult.styleAuditPassed) throw new Error('Native text style audit did not pass.');
+  const styledText = execFileSync(exe, ['text', styledEdited, '0'], {encoding:'utf8'});
+  if (!styledText.includes('NEW TEXT') || styledText.includes('OLD TEXT') || !fs.readFileSync(styledSource).equals(sourceBytes)) throw new Error('Styled text replacement failed or changed its source.');
+  const expectedPpm = path.join(dir, 'styled-expected.ppm');
+  const editedPpm = path.join(dir, 'styled-edited.ppm');
+  execFileSync(exe, ['render', styledExpected, '0', expectedPpm], {encoding:'utf8'});
+  execFileSync(exe, ['render', styledEdited, '0', editedPpm], {encoding:'utf8'});
+  const expectedPixels = fs.readFileSync(expectedPpm);
+  const editedPixels = fs.readFileSync(editedPpm);
+  const header = expectedPixels.indexOf(Buffer.from('\n255\n')) + 5;
+  if (header < 5 || expectedPixels.length !== editedPixels.length) throw new Error('Styled replacement render dimensions changed.');
+  let inkPixels = 0, changedPixels = 0;
+  for (let i = header; i < expectedPixels.length; i += 3) {
+    const ink = Math.min(expectedPixels[i],expectedPixels[i+1],expectedPixels[i+2],editedPixels[i],editedPixels[i+1],editedPixels[i+2]) < 240;
+    if (!ink) continue;
+    inkPixels++;
+    if (Math.max(Math.abs(expectedPixels[i]-editedPixels[i]),Math.abs(expectedPixels[i+1]-editedPixels[i+1]),Math.abs(expectedPixels[i+2]-editedPixels[i+2])) > 20) changedPixels++;
+  }
+  if (!inkPixels || changedPixels / inkPixels > 0.1) throw new Error('Replacement render differs from styled reference by more than 10% of text pixels.');
+  const missingOutput = path.join(dir,'missing-text-replacement.pdf');
+  let missingRejected = false;
+  try { execFileSync(exe, ['replace-text-object', styledSource, missingOutput, '0', 'NOT PRESENT', 'NEW TEXT'], {encoding:'utf8'}); }
+  catch (error) { missingRejected = String(error.stderr || '').includes('TEXT_OBJECT_NOT_UNIQUE'); }
+  if (!missingRejected || fs.existsSync(missingOutput)) throw new Error('Missing text replacement produced an output.');
 
   const redactedPdf = path.join(dir, 'secure-redacted-raster.pdf');
   const redactionResult = JSON.parse(execFileSync(exe, ['redact-raster', pdf, redactedPdf, '0', '20', '80', '200', '40'], { encoding: 'utf8' }).trim());
