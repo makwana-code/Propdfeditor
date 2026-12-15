@@ -558,26 +558,43 @@ function createExcelBlob(pages: Array<{page:number;rows:string[][]}>) {
     {name:'xl/worksheets/sheet1.xml',content:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>'+widths+'</cols><sheetData>'+worksheetRows+'</sheetData></worksheet>'}
   ]);
 }
-function createWordBlob(pages: Array<{page:number;lines:string[];tableRows?:string[][]}>) {
+type WordExportPage = {page:number;lines:string[];tableRows?:string[][];widthPoints?:number;heightPoints?:number;columnWeights?:number[]};
+function createWordBlob(pages: WordExportPage[]) {
+  const geometry=(page:WordExportPage)=>{
+    const twips=(value:number|undefined,fallback:number)=>typeof value==='number'&&Number.isFinite(value)&&value>0?Math.max(1440,Math.min(31680,Math.round(value*20))):fallback;
+    const width=twips(page.widthPoints,11906),height=twips(page.heightPoints,16838);
+    const margin=Math.min(1134,Math.floor(Math.min(width,height)*0.1));
+    return {width,height,margin,usable:width-2*margin};
+  };
+  const section=(page:WordExportPage,next:boolean)=>{
+    const g=geometry(page);
+    return '<w:sectPr>'+(next?'<w:type w:val="nextPage"/>':'')+'<w:pgSz w:w="'+g.width+'" w:h="'+g.height+'"'+(g.width>g.height?' w:orient="landscape"':'')+'/><w:pgMar w:top="'+g.margin+'" w:right="'+g.margin+'" w:bottom="'+g.margin+'" w:left="'+g.margin+'" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>';
+  };
   const body=pages.map((page,index)=>{
     const heading='<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Page '+page.page+'</w:t></w:r></w:p>';
     const paragraph=(line:string)=>'<w:p><w:r><w:t xml:space="preserve">'+officeXmlEscape(line)+'</w:t></w:r></w:p>';
     const paragraphs=page.lines.length?page.lines.map(paragraph).join(''):paragraph('[No selectable text found on this page]');
     const rows=page.tableRows;
     // Build a real editable Word table rather than joining detected cells with pipes.
-    // A uniform grid is intentional: PDF geometry is approximate, not exact Office layout.
+    // Use relative detected PDF column widths when available; text remains reflowable.
     const columns=rows?.reduce((max,row)=>Math.max(max,row.length),0)||0;
     let content=paragraphs;
     if(rows && rows.length>=2 && columns>=2 && columns<=63){
-      const width=Math.floor(9638/columns);
-      const grid=Array.from({length:columns},()=>'<w:gridCol w:w="'+width+'"/>').join('');
+      const tableWidth=geometry(page).usable;
+      const weights=page.columnWeights?.length===columns && page.columnWeights.every(v=>Number.isFinite(v)&&v>0)?page.columnWeights:Array(columns).fill(1);
+      const weightSum=weights.reduce((sum,value)=>sum+value,0);
+      const minimum=Math.min(240,Math.floor(tableWidth/columns));
+      const remaining=tableWidth-minimum*columns;
+      const widths=weights.map(weight=>minimum+Math.floor(remaining*weight/weightSum));
+      widths[widths.length-1]+=tableWidth-widths.reduce((sum,value)=>sum+value,0);
+      const grid=widths.map(width=>'<w:gridCol w:w="'+width+'"/>').join('');
       const border=['top','left','bottom','right','insideH','insideV'].map(edge=>'<w:'+edge+' w:val="single" w:sz="4" w:color="B0B0B0"/>').join('');
-      const cells=rows.map(row=>'<w:tr>'+Array.from({length:columns},(_,col)=>'<w:tc><w:tcPr><w:tcW w:w="'+width+'" w:type="dxa"/></w:tcPr>'+paragraph(row[col]||'')+'</w:tc>').join('')+'</w:tr>').join('');
-      content='<w:tbl><w:tblPr><w:tblW w:w="9638" w:type="dxa"/><w:tblBorders>'+border+'</w:tblBorders></w:tblPr><w:tblGrid>'+grid+'</w:tblGrid>'+cells+'</w:tbl>'+paragraph('');
+      const cells=rows.map(row=>'<w:tr>'+Array.from({length:columns},(_,col)=>'<w:tc><w:tcPr><w:tcW w:w="'+widths[col]+'" w:type="dxa"/></w:tcPr>'+paragraph(row[col]||'')+'</w:tc>').join('')+'</w:tr>').join('');
+      content='<w:tbl><w:tblPr><w:tblW w:w="'+tableWidth+'" w:type="dxa"/><w:tblBorders>'+border+'</w:tblBorders></w:tblPr><w:tblGrid>'+grid+'</w:tblGrid>'+cells+'</w:tbl>'+paragraph('');
     }
-    return (index?'<w:p><w:r><w:br w:type="page"/></w:r></w:p>':'')+heading+content;
+    return heading+content+(index<pages.length-1?'<w:p><w:pPr>'+section(page,true)+'</w:pPr></w:p>':'');
   }).join('');
-  const documentXml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'+body+'<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr></w:body></w:document>';
+  const documentXml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'+body+section(pages[pages.length-1]||{page:1,lines:[]},false)+'</w:body></w:document>';
   return makeOfficeZip([
     {name:'[Content_Types].xml',content:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'},
     {name:'_rels/.rels',content:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'},
@@ -3268,11 +3285,12 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       const loadingTask=pdfjs.getDocument({data:new Uint8Array(document.bytes.slice(0))});
       const pdf=await loadingTask.promise;
       const excelPages:Array<{page:number;rows:string[][]}>= [];
-      const wordPages:Array<{page:number;lines:string[];tableRows?:string[][]}>= [];
+      const wordPages:WordExportPage[]= [];
       let extractedCharacters=0;
       for(let pageNumber=1;pageNumber<=pdf.numPages;pageNumber++){
         setStatus('Converting page '+pageNumber+' of '+pdf.numPages+'…');
         const pdfPage=await pdf.getPage(pageNumber);
+        const viewport=pdfPage.getViewport({scale:1});
         const content=await pdfPage.getTextContent();
         const items=(content.items as any[]).filter(item=>typeof item.str==='string'&&item.str.trim()).map(item=>({
           text:String(item.str).trim(),
@@ -3353,7 +3371,9 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         const pageLines=pageRows.map(row=>row.filter(Boolean).join(' | '));
         pageRows.forEach(row=>row.forEach(cell=>{extractedCharacters+=cell.length;}));
         excelPages.push({page:pageNumber,rows:pageRows});
-        wordPages.push({page:pageNumber,lines:pageLines,tableRows:isTabular&&pageRows.some(row=>row.length>1)?pageRows:undefined});
+        const tableRows=isTabular&&pageRows.some(row=>row.length>1)?pageRows:undefined;
+        const columnWeights=tableRows?stableAnchors.map((anchor,index)=>Math.max(12,(stableAnchors[index+1]??Math.max(anchor+12,...visualLines.flatMap(line=>line.cells.map(cell=>cell.right))))-anchor)):undefined;
+        wordPages.push({page:pageNumber,lines:pageLines,tableRows,widthPoints:viewport.width,heightPoints:viewport.height,columnWeights});
       }
       if(!extractedCharacters){
         throw new Error('No selectable text was found. For a scanned/image-only PDF, run OCR all pages first, then convert again.');

@@ -116,6 +116,19 @@ test('native Office export generates real bounded DOCX and XLSX packages', async
   assert.equal((xml.match(/<w:tc>/g)||[]).length,4);
   assert.match(xml,/>Valve<\/w:t>/);
   assert.doesNotMatch(xml,/Item \| Qty/);
+  const mixed=await entries(context.createWordBlob([
+    {page:1,lines:['Portrait'],widthPoints:595,heightPoints:842},
+    {page:2,lines:['Description','Qty'],tableRows:[['Description','Qty'],['Valve assembly','4']],widthPoints:842,heightPoints:595,columnWeights:[3,1]}
+  ]));
+  const mixedXml=mixed.get('word/document.xml');
+  assert.match(mixedXml,/<w:pgSz w:w="11900" w:h="16840"\/>/);
+  assert.match(mixedXml,/<w:pgSz w:w="16840" w:h="11900" w:orient="landscape"\/>/);
+  assert.equal((mixedXml.match(/<w:sectPr>/g)||[]).length,2);
+  assert.match(mixedXml,/<w:type w:val="nextPage"\/>/);
+  const widths=Array.from(mixedXml.matchAll(/<w:gridCol w:w="(\d+)"\/>/g),match=>Number(match[1]));
+  assert.equal(widths.length,2);
+  assert.equal(widths[0]+widths[1],16840-2268);
+  assert.ok(widths[0]>2*widths[1],'Detected wider description column must stay wider.');
   assert.throws(()=>context.createExcelBlob([{page:1,rows:[['x'.repeat(32768)]]}]),/32,767 characters/);
   assert.throws(()=>context.createExcelBlob([{page:1,rows:[Array(16385).fill('')]}]),/16,384 columns/);
   const safeExcel=await entries(context.createExcelBlob([{page:1,rows:[['=1+1','00123','12345678901234567890']]}]));
