@@ -4,7 +4,8 @@ const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const electron = require('electron');
+const packagedExecutable = process.env.PROPDF_PACKAGED_EXE ? path.resolve(process.env.PROPDF_PACKAGED_EXE) : null;
+const electron = packagedExecutable || require('electron');
 
 const PORT = 9229;
 const ROOT = path.resolve(__dirname);
@@ -62,8 +63,9 @@ async function evaluateInPage(url, expression) {
 
 test('Electron renderer starts and mounts the ProPDF React application', async t => {
   const userData = await fs.mkdtemp(path.join(os.tmpdir(), 'propdf-electron-startup-'));
+  if (packagedExecutable) await fs.access(packagedExecutable);
   const child = spawn(electron, [
-    ROOT,
+    ...(packagedExecutable ? [] : [ROOT]),
     '--headless=new',
     '--disable-gpu',
     '--no-sandbox',
@@ -71,7 +73,7 @@ test('Electron renderer starts and mounts the ProPDF React application', async t
     '--remote-allow-origins=*',
     '--user-data-dir=' + userData
   ], {
-    cwd: ROOT,
+    cwd: packagedExecutable ? path.dirname(packagedExecutable) : ROOT,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: 'true' }
@@ -137,4 +139,9 @@ test('Electron renderer starts and mounts the ProPDF React application', async t
   assert.ok(state.rootChildren > 0, 'React did not mount content into #root after waiting 20 seconds.');
   assert.ok(state.bodyText.length > 0, 'The renderer mounted an empty application shell.');
   assert.equal(state.appOrigin, 'app://renderer');
+  const runtime = await evaluateInPage(page.webSocketDebuggerUrl, '(async()=>{const info=await window.proPdfDesktop.getSystemInfo();const response=await fetch(new URL("./tesseract/worker.min.js",location.href));return {platform:info.platform,arch:info.arch,version:info.appVersion,workerOk:response.ok,workerBytes:(await response.arrayBuffer()).byteLength};})()');
+  assert.equal(runtime.platform, process.platform);
+  assert.ok(runtime.version);
+  assert.ok(runtime.workerOk && runtime.workerBytes > 10000, 'Local OCR worker could not be loaded from the running application.');
+  if (packagedExecutable) console.log('Packaged executable launched; React, preload IPC and bundled OCR worker loaded.');
 });

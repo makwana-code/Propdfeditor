@@ -86,6 +86,21 @@ jobs:
       - name: Build Windows installer and portable package
         working-directory: desktop
         run: npm run dist:win
+      - name: Smoke-test packaged Windows application and bundled PDFium
+        shell: pwsh
+        run: |
+          $appExe = Join-Path (Resolve-Path desktop/release/win-unpacked) 'ProPDF Studio Offline.exe'
+          if (!(Test-Path -LiteralPath $appExe)) { throw "Packaged executable missing: $appExe" }
+          $env:PROPDF_PACKAGED_EXE = $appExe
+          node --test desktop/electron-startup.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw "Packaged Electron startup failed." }
+          $native = Join-Path (Split-Path $appExe) 'resources/app.asar.unpacked/native/bin/propdf-native.exe'
+          $dll = Join-Path (Split-Path $native) 'pdfium.dll'
+          if (!(Test-Path -LiteralPath $native) -or !(Test-Path -LiteralPath $dll)) { throw "Packaged native runtime missing." }
+          # Run the same native smoke tests using the actual bundled binary.
+          $env:PROPDF_NATIVE_EXE = $native
+          node desktop/native/smoke-test.cjs
+          if ($LASTEXITCODE -ne 0) { throw "Packaged native engine smoke test failed." }
       - name: Validate Windows packages and write SHA-256 manifest
         shell: pwsh
         run: |

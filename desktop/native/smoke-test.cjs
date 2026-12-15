@@ -3,7 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-const exe = path.resolve(__dirname, 'bin/propdf-native.exe');
+const exe = path.resolve(process.env.PROPDF_NATIVE_EXE || path.join(__dirname, 'bin/propdf-native.exe'));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'propdf-native-smoke-'));
 const pdf = path.join(dir, 'smoke.pdf');
 const ppm = path.join(dir, 'page.ppm');
