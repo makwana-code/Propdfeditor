@@ -1,0 +1,126 @@
+// Dense PDF open/render benchmark. Every image stream is physically written,
+// referenced by its own page, and contains non-compressible random bytes.
+// Node 22, Windows native engine; no external PDF library or network required.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const { performance } = require('node:perf_hooks');
+
+const GiB = 1024 ** 3;
+const requested = Number(process.argv[2] || 1);
+assert.ok([1,5,10,30].includes(requested), 'Choose 1, 5, 10 or 30 GiB.');
+const exe = path.resolve(process.env.PROPDF_NATIVE_EXE || path.join(__dirname, 'bin/propdf-native.exe'));
+assert.ok(fs.existsSync(exe), 'Native executable missing: ' + exe);
+const root = path.resolve(process.env.PROPDF_BENCHMARK_DIR || os.tmpdir());
+const storage = fs.statfsSync(root, { bigint: true });
+assert.ok(storage.bavail * storage.bsize >= BigInt(requested * GiB + 512 * 1024 ** 2),
+  'Insufficient available disk space for dense test plus 512 MiB safety reserve.');
+const dir = fs.mkdtempSync(path.join(root, 'propdf-dense-bench-'));
+const pdf = path.join(dir, 'dense.pdf');
+const dimension = 2048;
+const imageLength = dimension * dimension * 3;
+const count = Math.ceil(requested * GiB / imageLength);
+const fontId = 3 + count * 3;
+const xrefId = fontId + 1;
+const colors = index => [40 + index % 150, 60 + (index * 3) % 140, 80 + (index * 7) % 130];
+
+function generate() {
+  const fd = fs.openSync(pdf, 'wx');
+  const offsets = [0];
+  let position = 0;
+  function write(input) {
+    const bytes = Buffer.isBuffer(input) ? input : Buffer.from(input, 'ascii');
+    let done = 0;
+    while (done < bytes.length) {
+      const n = fs.writeSync(fd, bytes, done, bytes.length - done, position);
+      if (n <= 0) throw new Error('Short PDF write.');
+      done += n; position += n;
+    }
+  }
+  function object(id, value) {
+    offsets[id] = position;
+    write(id + ' 0 obj\n' + value + '\nendobj\n');
+  }
+  try {
+    write('%PDF-1.5\n');
+    object(1, '<< /Type /Catalog /Pages 2 0 R >>');
+    const kids = Array.from({length:count}, (_, i) => (3 + i * 3) + ' 0 R').join(' ');
+    object(2, '<< /Type /Pages /Count ' + count + ' /Kids [' + kids + '] >>');
+    const pixels = Buffer.allocUnsafe(imageLength);
+    for (let index = 0; index < count; index++) {
+      const pageId = 3 + index * 3, imageId = pageId + 1, contentId = pageId + 2;
+      object(pageId, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 ' + fontId + ' 0 R >> /XObject << /Im1 ' + imageId + ' 0 R >> >> /Contents ' + contentId + ' 0 R >>');
+      crypto.randomFillSync(pixels);
+      const rgb = colors(index);
+      // The first half of every scanline is a known color for independent
+      // render verification. The remaining half is real uncompressed noise.
+      const rowBytes = dimension * 3;
+      const solid = Buffer.alloc(rowBytes / 2);
+      for (let x = 0; x < solid.length; x += 3) { solid[x]=rgb[0];solid[x+1]=rgb[1];solid[x+2]=rgb[2]; }
+      for (let y = 0; y < dimension; y++) solid.copy(pixels,y*rowBytes);
+      offsets[imageId] = position;
+      write(imageId + ' 0 obj\n<< /Type /XObject /Subtype /Image /Width ' + dimension + ' /Height ' + dimension + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length ' + imageLength + ' >>\nstream\n');
+      write(pixels);
+      write('\nendstream\nendobj\n');
+      const label = 'DENSE-PAGE-' + String(index + 1).padStart(6,'0');
+      const content = 'q 300 0 0 200 0 0 cm /Im1 Do Q\nBT /F1 12 Tf 1 1 1 rg 15 180 Td (' + label + ') Tj ET\n';
+      object(contentId, '<< /Length ' + Buffer.byteLength(content,'ascii') + ' >>\nstream\n' + content + 'endstream');
+    }
+    object(fontId,'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+    // Binary xref stream with 64-bit offsets supports files over 10 GB.
+    const xrefOffset = position;
+    offsets[xrefId] = position;
+    const xref = Buffer.alloc((xrefId+1)*11);
+    xref.writeUInt16BE(65535,9);
+    for (let id=1;id<=xrefId;id++) {
+      assert.ok(Number.isSafeInteger(offsets[id]));
+      const entry=id*11;
+      xref[entry]=1;
+      xref.writeBigUInt64BE(BigInt(offsets[id]),entry+1);
+    }
+    write(xrefId + ' 0 obj\n<< /Type /XRef /Root 1 0 R /Size ' + (xrefId+1) + ' /W [1 8 2] /Length ' + xref.length + ' >>\nstream\n');
+    write(xref);
+    write('\nendstream\nendobj\nstartxref\n' + xrefOffset + '\n%%EOF\n');
+    fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
+}
+
+function run(args) {
+  const start = performance.now();
+  const output = execFileSync(exe,args,{encoding:'utf8',timeout:120000,maxBuffer:4*1024**2}).trim();
+  return {output, elapsedMs:Math.round(performance.now()-start)};
+}
+function verifyMemory(metrics) {
+  assert.ok(metrics.memoryMeasured && metrics.peakWorkingSetBytes>0 && metrics.privateBytes>0, 'Missing process memory metrics.');
+  assert.ok(metrics.peakWorkingSetBytes<=2*GiB && metrics.privateBytes<=2*GiB, 'Native memory exceeded 2 GiB benchmark ceiling.');
+}
+try {
+  const start=performance.now();
+  generate();
+  const sizeBytes=fs.statSync(pdf).size;
+  const generationMs=Math.round(performance.now()-start);
+  assert.ok(sizeBytes>=requested*GiB);
+  const opened=run(['info',pdf]);
+  const info=JSON.parse(opened.output);
+  assert.equal(info.pageCount,count);verifyMemory(info);
+  const samples=[];
+  for(const index of [...new Set([count-1,0,Math.floor(count/2)])]) {
+    const text=run(['text',pdf,String(index)]);
+    assert.ok(text.output.includes('DENSE-PAGE-'+String(index+1).padStart(6,'0')), 'Incorrect page text.');
+    const ppm=path.join(dir,'page-'+index+'.ppm');
+    const rendered=run(['render',pdf,String(index),ppm]);
+    const metrics=JSON.parse(rendered.output);
+    assert.equal(metrics.width,300);assert.equal(metrics.height,200);verifyMemory(metrics);
+    const data=fs.readFileSync(ppm);
+    const header=data.indexOf(Buffer.from('\n255\n'))+5;
+    assert.ok(header>=5);
+    const offset=header+(100*300+30)*3;
+    const expected=colors(index);
+    for(let channel=0;channel<3;channel++) assert.ok(Math.abs(data[offset+channel]-expected[channel])<=5,'Page image sample did not match expected RGB.');
+    samples.push({page:index+1,textMs:text.elapsedMs,renderMs:rendered.elapsedMs,peakWorkingSetBytes:metrics.peakWorkingSetBytes,privateBytes:metrics.privateBytes,renderBytes:data.length});
+  }
+  console.log(JSON.stringify({test:'dense-referenced-image-pdf',requestedGiB:requested,sizeBytes,pageCount:count,generationMs,openMs:opened.elapsedMs,openPeakWorkingSetBytes:info.peakWorkingSetBytes,openPrivateBytes:info.privateBytes,samples,temporaryPdfBytes:sizeBytes,passed:true},null,2));
+} finally { fs.rmSync(dir,{recursive:true,force:true}); }

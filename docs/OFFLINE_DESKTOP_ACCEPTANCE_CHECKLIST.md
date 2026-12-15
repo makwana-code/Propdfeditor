@@ -88,3 +88,7 @@ Still not release-accepted until evidence is recorded:
 - Manual desktop interaction tests on a real Windows machine. These cannot be certified from source inspection or CI-only tests.
 
 Do not mark the checklist items above PASS until the named test has actually run and its result is recorded. Do not make 30 GiB or 150,000-page product-readiness claims from the current smoke tests alone.
+
+
+### Dense-content benchmark (implementation added; result pending)
+The native benchmark generates real written, page-referenced uncompressed image streams plus unique searchable page IDs and a 64-bit cross-reference stream. It verifies page count, three nonsequential text/render samples, known image colors, elapsed time and process memory, then removes its own temporary files. The default Windows CI runs the 1 GiB case. For 5, 10 or 30 GiB, on a Windows host with the built native engine and sufficient available storage, run `node desktop/native/dense-pdf-benchmark.cjs 5` (or 10 or 30). Optionally set PROPDF_BENCHMARK_DIR to a scratch drive directory and PROPDF_NATIVE_EXE to the built engine path. This is still synthetic native open/read/render testing, not actual customer documents, full desktop performance, editing or export qualification. Record actual results before marking any size accepted.
