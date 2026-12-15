@@ -27,6 +27,10 @@ concurrency:
   queue: max
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   windows-package:
     runs-on: windows-latest
@@ -36,8 +40,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install NuGet CLI
-        uses: NuGet/setup-nuget@v2
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm install --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000
@@ -62,10 +64,32 @@ jobs:
         run: node --experimental-strip-types --test frontend/src/desktopGeometry.test.ts
       - name: Validate desktop JavaScript syntax
         run: node --check desktop/main.cjs && node --check desktop/preload.cjs && node --check desktop/offline-assets.test.cjs && node --check desktop/session-journal.cjs && node --check desktop/session-journal.test.cjs && node --check desktop/session-crash-recovery.test.cjs && node --check desktop/native/smoke-test.cjs && node --check desktop/electron-pdf-operations.test.cjs
-      - name: Download pinned PDFium Windows x64 package
-        run: nuget install bblanchon.PDFium.Win32 -Version 160.0.8193 -OutputDirectory desktop/native/vendor -ExcludeVersion
+      - name: Verify validated 64-bit PDFium runtime provenance
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $run = gh api "repos/${{ github.repository }}/actions/runs/49521763941" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.conclusion -ne 'success' -or $run.head_sha -ne '4698188b99a6ade22047e7696b27ff8d7c133189') { throw "Pinned runtime validation evidence missing." }
+          $artifacts = gh api "repos/${{ github.repository }}/actions/runs/49521763941/artifacts" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "Runtime artifact lookup failed." }
+          $artifact = @($artifacts.artifacts | Where-Object { $_.id -eq 16870808158 -and !$_.expired })
+          if ($artifact.Count -ne 1 -or $artifact[0].digest -ne 'sha256:4404b95545ab29ac9c2a627865aa1fd3a056c4df8193c23fc85393991ab29c70') { throw "Pinned artifact identity or digest mismatch." }
+      - name: Download validated patched runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: experimental-pdfium-xref64-windows-x64
+          run-id: '49521763941'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: desktop/native/validated-pdfium
       - name: Configure native PDFium host
-        run: cmake -S desktop/native -B desktop/native/build -A x64
+        shell: pwsh
+        run: |
+          $dll = (Resolve-Path -LiteralPath desktop/native/validated-pdfium/bin/pdfium.dll).Path
+          $licenses = @(Get-ChildItem -LiteralPath desktop/native/validated-pdfium/licenses -File)
+          if ($licenses.Count -lt 10 -or !(Test-Path -LiteralPath desktop/native/validated-pdfium/licenses/brotli.txt) -or !(Test-Path -LiteralPath desktop/native/validated-pdfium/revinfo.json)) { throw "Runtime distribution evidence missing." }
+          cmake -S desktop/native -B desktop/native/build -A x64 "-DPDFIUM_DLL=$dll"
+          if ($LASTEXITCODE -ne 0) { throw "Native configure failed." }
       - name: Compile native PDFium host
         run: cmake --build desktop/native/build --config Release
       - name: Stage native engine runtime and license
@@ -74,9 +98,13 @@ jobs:
           New-Item -ItemType Directory -Force desktop/native/bin | Out-Null
           Copy-Item desktop/native/build/Release/propdf-native.exe desktop/native/bin/
           Copy-Item desktop/native/build/Release/pdfium.dll desktop/native/bin/
-          Get-ChildItem desktop/native/vendor/bblanchon.PDFium.Win32 -Recurse -File |
-            Where-Object { $_.Name -match '^(LICENSE|NOTICE)(\..*)?$' } |
-            Copy-Item -Destination desktop/native/bin/ -Force
+          Copy-Item desktop/native/validated-pdfium/licenses desktop/native/bin/ -Recurse -Force
+          Copy-Item desktop/native/validated-pdfium/revinfo.json desktop/native/bin/ -Force
+          Get-ChildItem desktop/native/validated-pdfium -File | Where-Object { $_.Name -match '^(LICENSE|NOTICE)(\..*)?$' } | Copy-Item -Destination desktop/native/bin/ -Force
+          $sourceHash = (Get-FileHash desktop/native/validated-pdfium/bin/pdfium.dll -Algorithm SHA256).Hash
+          $stagedHash = (Get-FileHash desktop/native/bin/pdfium.dll -Algorithm SHA256).Hash
+          if ($sourceHash -ne $stagedHash) { throw "Staged PDFium differs from validated runtime." }
+          @{validationRun=49521763941;artifactId=16870808158;sourceCommit='4698188b99a6ade22047e7696b27ff8d7c133189';dllSha256=$stagedHash;releaseStatus='candidate-pending-full-edit-acceptance'} | ConvertTo-Json | Set-Content desktop/native/bin/runtime-provenance.json
       - name: Verify native PDFium open and page rendering
         run: node desktop/native/smoke-test.cjs
       - name: Inspect redaction output with independent PDF.js parser
@@ -99,10 +127,16 @@ jobs:
           $native = Join-Path (Split-Path $appExe) 'resources/app.asar.unpacked/native/bin/propdf-native.exe'
           $dll = Join-Path (Split-Path $native) 'pdfium.dll'
           if (!(Test-Path -LiteralPath $native) -or !(Test-Path -LiteralPath $dll)) { throw "Packaged native runtime missing." }
+          $actual = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
+          $provenance = Get-Content -Raw desktop/native/bin/runtime-provenance.json | ConvertFrom-Json
+          if ($actual -ne $provenance.dllSha256 -or !(Test-Path (Join-Path (Split-Path $native) 'licenses/brotli.txt'))) { throw "Bundled runtime or license mismatch." }
           # Run the same native smoke tests using the actual bundled binary.
           $env:PROPDF_NATIVE_EXE = $native
           node desktop/native/smoke-test.cjs
           if ($LASTEXITCODE -ne 0) { throw "Packaged native engine smoke test failed." }
+          node desktop/native/dense-pdf-benchmark.cjs 5 --edit
+          if ($LASTEXITCODE -ne 0) { throw "Packaged patched engine 5 GiB edit acceptance failed." }
+          Copy-Item desktop/native/bin/runtime-provenance.json desktop/release/runtime-provenance.json
       - name: Validate Windows packages and write SHA-256 manifest
         shell: pwsh
         run: |
@@ -125,7 +159,7 @@ jobs:
       - name: Upload desktop packages
         uses: actions/upload-artifact@v4
         with:
-          name: propdf-studio-offline-windows
+          name: propdf-studio-offline-windows-xref64-candidate
           path: desktop/release/*
           if-no-files-found: error
           retention-days: 14
