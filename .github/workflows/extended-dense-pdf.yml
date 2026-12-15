@@ -1,0 +1,84 @@
+name: ProPDF Studio Extended Dense PDF Validation
+
+# On-demand validation and one initial run when this workflow is changed.
+# No recurring schedule. Independent of the desktop packaging queue.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/offline-30gb-150k-pages
+    paths:
+      - '.github/workflows/extended-dense-pdf.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  dense-pdf:
+    name: Dense ${{ matrix.gib }} GiB native validation
+    runs-on: windows-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        gib: [5, 10, 30]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: NuGet/setup-nuget@v2
+      - name: Download pinned PDFium Windows x64 package
+        run: nuget install bblanchon.PDFium.Win32 -Version 160.0.8193 -OutputDirectory desktop/native/vendor -ExcludeVersion
+      - name: Configure native PDFium host
+        run: cmake -S desktop/native -B desktop/native/build -A x64
+      - name: Compile native PDFium host
+        run: cmake --build desktop/native/build --config Release
+      - name: Stage native runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force desktop/native/bin | Out-Null
+          Copy-Item desktop/native/build/Release/propdf-native.exe desktop/native/bin/
+          Copy-Item desktop/native/build/Release/pdfium.dll desktop/native/bin/
+      - name: Check scratch disk capacity and run dense PDF benchmark
+        shell: pwsh
+        env:
+          BENCHMARK_GIB: ${{ matrix.gib }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $gib = [int]$env:BENCHMARK_GIB
+          $required = [long]$gib * 1GB + 1GB
+          $scratch = $null
+          $candidates = @($env:RUNNER_TEMP, $env:GITHUB_WORKSPACE) | Select-Object -Unique
+          foreach ($candidate in $candidates) {
+            if (!$candidate -or !(Test-Path -LiteralPath $candidate)) { continue }
+            $drive = (Get-Item -LiteralPath $candidate).PSDrive
+            Write-Host "Scratch candidate: $candidate; free bytes: $($drive.Free)"
+            if ($null -ne $drive.Free -and $drive.Free -ge $required) {
+              $scratch = $candidate
+              break
+            }
+          }
+          if (!$scratch) {
+            throw "Insufficient runner disk space for the actual dense $gib GiB fixture. Use a Windows runner with at least $($gib + 1) GiB free. This case was NOT validated."
+          }
+          $env:PROPDF_BENCHMARK_DIR = $scratch
+          $result = Join-Path $env:RUNNER_TEMP "dense-${gib}gib-result.json"
+          node desktop/native/dense-pdf-benchmark.cjs $gib | Tee-Object -FilePath $result
+          if ($LASTEXITCODE -ne 0) { throw "Dense $gib GiB benchmark failed." }
+          $report = Get-Content -Raw -LiteralPath $result | ConvertFrom-Json
+          if ($report.passed -ne $true -or $report.requestedGiB -ne $gib -or $report.sizeBytes -lt ([long]$gib * 1GB) -or @($report.samples).Count -ne 3) {
+            throw "Benchmark report did not confirm the requested dense test."
+          }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "### Dense $gib GiB PDF: PASS"
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Bytes: $($report.sizeBytes); pages: $($report.pageCount); native open: $($report.openMs) ms; 3 independent render/text samples."
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Synthetic native-engine open/read/render validation only; no full desktop editing or customer-file certification."
+      - name: Upload benchmark measurement report
+        uses: actions/upload-artifact@v4
+        with:
+          name: dense-${{ matrix.gib }}gib-measurements
+          path: ${{ runner.temp }}/dense-${{ matrix.gib }}gib-result.json
+          if-no-files-found: error
+          retention-days: 14
