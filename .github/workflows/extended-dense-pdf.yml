@@ -1,17 +1,23 @@
 name: ProPDF Studio Extended Dense PDF Validation
 
-# Manual validation only; no recurring schedule.
+# Run this acceptance once when its definition changes, or manually. No schedule.
 on:
+  push:
+    branches:
+      - feature/offline-30gb-150k-pages
+    paths:
+      - '.github/workflows/extended-dense-pdf.yml'
   workflow_dispatch:
     inputs:
       patched_run_id:
-        description: Successful experimental PDFium validation run ID (blank = stock baseline)
+        description: Successful experimental PDFium validation run ID
         type: string
-        required: false
+        required: true
+        default: '49521763941'
       edit:
         description: Verify native edit, export, reopen and unchanged source
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -35,11 +41,11 @@ jobs:
         with:
           node-version: 22
       - name: Verify experimental runtime provenance
-        if: inputs.patched_run_id != ''
+        if: (inputs.patched_run_id || '49521763941') != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PATCHED_RUN: ${{ inputs.patched_run_id }}
+          PATCHED_RUN: ${{ inputs.patched_run_id || '49521763941' }}
         run: |
           if ($env:PATCHED_RUN -notmatch '^\d+$') { throw "Invalid validation run ID." }
           $run = gh api "repos/${{ github.repository }}/actions/runs/$env:PATCHED_RUN" | ConvertFrom-Json
@@ -48,26 +54,27 @@ jobs:
           }
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Runtime: run $env:PATCHED_RUN; source commit $($run.head_sha)"
       - name: Download validated experimental runtime
-        if: inputs.patched_run_id != ''
+        if: (inputs.patched_run_id || '49521763941') != ''
         uses: actions/download-artifact@v4
         with:
           name: experimental-pdfium-xref64-windows-x64
-          run-id: ${{ inputs.patched_run_id }}
+          run-id: ${{ inputs.patched_run_id || '49521763941' }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: desktop/native/validated-pdfium
       - uses: NuGet/setup-nuget@v2
-        if: inputs.patched_run_id == ''
+        if: (inputs.patched_run_id || '49521763941') == ''
       - name: Download pinned stock PDFium Windows x64 package
-        if: inputs.patched_run_id == ''
+        if: (inputs.patched_run_id || '49521763941') == ''
         run: nuget install bblanchon.PDFium.Win32 -Version 160.0.8193 -OutputDirectory desktop/native/vendor -ExcludeVersion
       - name: Configure native PDFium host
         shell: pwsh
         env:
-          PATCHED_RUN: ${{ inputs.patched_run_id }}
+          PATCHED_RUN: ${{ inputs.patched_run_id || '49521763941' }}
         run: |
           if ($env:PATCHED_RUN) {
             $dll = (Resolve-Path -LiteralPath desktop/native/validated-pdfium/bin/pdfium.dll).Path
-            if (!(Test-Path -LiteralPath desktop/native/validated-pdfium/licenses/pdfium.txt)) { throw "License evidence missing." }
+            $licenses = @(Get-ChildItem -LiteralPath desktop/native/validated-pdfium/licenses -File)
+            if ($licenses.Count -lt 10 -or !(Test-Path -LiteralPath desktop/native/validated-pdfium/licenses/brotli.txt) -or !(Test-Path -LiteralPath desktop/native/validated-pdfium/revinfo.json)) { throw "Required license or source revision evidence missing." }
             cmake -S desktop/native -B desktop/native/build -A x64 "-DPDFIUM_DLL=$dll"
           } else {
             cmake -S desktop/native -B desktop/native/build -A x64
@@ -87,7 +94,7 @@ jobs:
         shell: pwsh
         env:
           BENCHMARK_GIB: ${{ matrix.gib }}
-          EDIT_REQUESTED: ${{ inputs.edit }}
+          EDIT_REQUESTED: ${{ github.event_name == 'push' || inputs.edit }}
         run: |
           $ErrorActionPreference = 'Stop'
           $gib = [int]$env:BENCHMARK_GIB
