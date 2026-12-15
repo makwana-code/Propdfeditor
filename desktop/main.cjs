@@ -120,12 +120,15 @@ function nativeEnginePath() {
     : path.join(__dirname, 'native', 'bin', 'propdf-native.exe');
 }
 
+// Read-only operations remain bounded to two minutes. Full-file exports
+// may legitimately take several minutes for dense multi-GiB documents.
+const nativeReadCommands = new Set(['info','text','render','rotation']);
 async function runNativeEngine(args) {
   const executable = nativeEnginePath();
   try {
     const { stdout } = await enqueueNativeWork(() => execFileAsync(executable, args, {
       windowsHide: true,
-      timeout: 120000,
+      timeout: nativeReadCommands.has(args[0]) ? 120000 : 20 * 60 * 1000,
       maxBuffer: 4 * 1024 * 1024
     }));
     return stdout.trim();

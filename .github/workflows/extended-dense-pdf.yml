@@ -7,6 +7,7 @@ on:
       - feature/offline-30gb-150k-pages
     paths:
       - '.github/workflows/extended-dense-pdf.yml'
+      - 'desktop/native/dense-pdf-benchmark.cjs'
   workflow_dispatch:
     inputs:
       patched_run_id:

@@ -101,7 +101,10 @@ function generate() {
 
 function run(args) {
   const start = performance.now();
-  const output = execFileSync(exe,args,{encoding:'utf8',timeout:120000,maxBuffer:4*1024**2}).trim();
+  // Full-file SaveAsCopy rewrites the source; allow long writes without
+  // weakening any correctness or bounded read/render memory checks.
+  const timeout = args[0]==='add-text' ? 20*60*1000 : 120000;
+  const output = execFileSync(exe,args,{encoding:'utf8',timeout,maxBuffer:4*1024**2}).trim();
   return {output, elapsedMs:Math.round(performance.now()-start)};
 }
 // Hash in bounded chunks instead of allocating a whole large PDF.
