@@ -49,8 +49,8 @@ test('offline renderer contains every local Tesseract worker, core and language 
 
 
 test('native Office export generates real bounded DOCX and XLSX packages', async () => {
-  // Resolve through Node's normal ancestor lookup; npm workspaces can hoist TypeScript.
-  const ts = require(require.resolve('typescript', { paths: [path.join(ROOT, 'frontend'), ROOT, __dirname] }));
+  // Node 22 strips erasable TypeScript annotations without depending on npm module placement.
+  const { stripTypeScriptTypes } = require('node:module');
   const vm = require('node:vm');
   const source = await fs.readFile(path.join(ROOT, 'frontend', 'src', 'App.tsx'), 'utf8');
   const start = source.indexOf('function officeXmlEscape(');
@@ -77,8 +77,8 @@ test('native Office export generates real bounded DOCX and XLSX packages', async
     },setTimeout(){}},
     URL:{createObjectURL(blob){return blob;},revokeObjectURL(){}}
   });
-  const compiled = ts.transpileModule(source.slice(start,end) + '\n' + source.slice(exportStart,exportEnd) +
-    '\nglobalThis.exportNativeOffice = exportNativeOffice;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  const compiled = stripTypeScriptTypes(source.slice(start,end) + '\n' + source.slice(exportStart,exportEnd) +
+    '\nglobalThis.exportNativeOffice = exportNativeOffice;\nglobalThis.createWordBlob = createWordBlob;');
   vm.runInContext(compiled,context);
   async function entries(blob) {
     const buffer=Buffer.from(await blob.arrayBuffer());
@@ -100,6 +100,13 @@ test('native Office export generates real bounded DOCX and XLSX packages', async
     assert.ok(files.has('[Content_Types].xml') && files.has('_rels/.rels'));
     return files;
   }
+  const table=await entries(context.createWordBlob([{page:1,lines:['Item | Qty','Valve | 4'],tableRows:[['Item','Qty'],['Valve','4']]}]));
+  const xml=table.get('word/document.xml');
+  assert.match(xml,/<w:tbl>/);
+  assert.equal((xml.match(/<w:tr>/g)||[]).length,2);
+  assert.equal((xml.match(/<w:tc>/g)||[]).length,4);
+  assert.match(xml,/>Valve<\/w:t>/);
+  assert.doesNotMatch(xml,/Item \| Qty/);
   await context.exportNativeOffice('docx');
   assert.deepEqual(calls,[0,1,2]);
   assert.equal(downloads[0].name,'sample-pages-1-3.docx');

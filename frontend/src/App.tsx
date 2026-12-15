@@ -552,11 +552,24 @@ function createExcelBlob(pages: Array<{page:number;rows:string[][]}>) {
     {name:'xl/worksheets/sheet1.xml',content:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>'+widths+'</cols><sheetData>'+worksheetRows+'</sheetData></worksheet>'}
   ]);
 }
-function createWordBlob(pages: Array<{page:number;lines:string[]}>) {
+function createWordBlob(pages: Array<{page:number;lines:string[];tableRows?:string[][]}>) {
   const body=pages.map((page,index)=>{
     const heading='<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Page '+page.page+'</w:t></w:r></w:p>';
-    const paragraphs=page.lines.length?page.lines.map(line=>'<w:p><w:r><w:t xml:space="preserve">'+officeXmlEscape(line)+'</w:t></w:r></w:p>').join(''):'<w:p><w:r><w:t>[No selectable text found on this page]</w:t></w:r></w:p>';
-    return (index?'<w:p><w:r><w:br w:type="page"/></w:r></w:p>':'')+heading+paragraphs;
+    const paragraph=(line:string)=>'<w:p><w:r><w:t xml:space="preserve">'+officeXmlEscape(line)+'</w:t></w:r></w:p>';
+    const paragraphs=page.lines.length?page.lines.map(paragraph).join(''):paragraph('[No selectable text found on this page]');
+    const rows=page.tableRows;
+    // Build a real editable Word table rather than joining detected cells with pipes.
+    // A uniform grid is intentional: PDF geometry is approximate, not exact Office layout.
+    const columns=rows?.reduce((max,row)=>Math.max(max,row.length),0)||0;
+    let content=paragraphs;
+    if(rows && rows.length>=2 && columns>=2 && columns<=63){
+      const width=Math.floor(9638/columns);
+      const grid=Array.from({length:columns},()=>'<w:gridCol w:w="'+width+'"/>').join('');
+      const border=['top','left','bottom','right','insideH','insideV'].map(edge=>'<w:'+edge+' w:val="single" w:sz="4" w:color="B0B0B0"/>').join('');
+      const cells=rows.map(row=>'<w:tr>'+Array.from({length:columns},(_,col)=>'<w:tc><w:tcPr><w:tcW w:w="'+width+'" w:type="dxa"/></w:tcPr>'+paragraph(row[col]||'')+'</w:tc>').join('')+'</w:tr>').join('');
+      content='<w:tbl><w:tblPr><w:tblW w:w="9638" w:type="dxa"/><w:tblBorders>'+border+'</w:tblBorders></w:tblPr><w:tblGrid>'+grid+'</w:tblGrid>'+cells+'</w:tbl>'+paragraph('');
+    }
+    return (index?'<w:p><w:r><w:br w:type="page"/></w:r></w:p>':'')+heading+content;
   }).join('');
   const documentXml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'+body+'<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr></w:body></w:document>';
   return makeOfficeZip([
@@ -3200,7 +3213,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       const loadingTask=pdfjs.getDocument({data:new Uint8Array(document.bytes.slice(0))});
       const pdf=await loadingTask.promise;
       const excelPages:Array<{page:number;rows:string[][]}>= [];
-      const wordPages:Array<{page:number;lines:string[]}>= [];
+      const wordPages:Array<{page:number;lines:string[];tableRows?:string[][]}>= [];
       let extractedCharacters=0;
       for(let pageNumber=1;pageNumber<=pdf.numPages;pageNumber++){
         setStatus('Converting page '+pageNumber+' of '+pdf.numPages+'…');
@@ -3285,7 +3298,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         const pageLines=pageRows.map(row=>row.filter(Boolean).join(' | '));
         pageRows.forEach(row=>row.forEach(cell=>{extractedCharacters+=cell.length;}));
         excelPages.push({page:pageNumber,rows:pageRows});
-        wordPages.push({page:pageNumber,lines:pageLines});
+        wordPages.push({page:pageNumber,lines:pageLines,tableRows:isTabular&&pageRows.some(row=>row.length>1)?pageRows:undefined});
       }
       if(!extractedCharacters){
         throw new Error('No selectable text was found. For a scanned/image-only PDF, run OCR all pages first, then convert again.');
