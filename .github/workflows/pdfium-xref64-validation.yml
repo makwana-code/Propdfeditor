@@ -74,7 +74,14 @@ jobs:
       - name: Configure patched PDFium
         working-directory: pdfium-build-tools
         shell: bash
-        run: steps/05-configure.sh
+        run: |
+          # The pinned 8193 minimal checkout excludes tools/rust. The newer
+          # distribution configuration defaults to Rust even for a no-V8 build.
+          # Keep this experimental engine C++-only, with the same checked source.
+          python -c "from pathlib import Path; p=Path('steps/05-configure.sh'); s=p.read_text(); old='enable_rust = true'; assert s.count(old)==1, 'Rust configuration anchor changed'; p.write_text(s.replace(old,'enable_rust = false'))"
+          steps/05-configure.sh
+          cat pdfium/out/args.gn
+          grep -Fx 'enable_rust = false' pdfium/out/args.gn
       - name: Build patched PDFium DLL
         working-directory: pdfium-build-tools
         shell: bash
