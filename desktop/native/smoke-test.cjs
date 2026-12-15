@@ -60,11 +60,13 @@ function makeTwoPagePdf(filePath) {
 
 function make150kPagePdf() {
   const pageCount = 150000;
-  const content = 'q 1 1 1 rg 0 0 300 200 re f Q\n';
+  // Each page has independent content and a unique searchable identifier.
+  // This is a synthetic text/vector workload, not a customer production PDF.
   const largePdf = path.join(dir, '150k-pages.pdf');
   const fd = fs.openSync(largePdf, 'w');
   const offsets = [0];
   let position = 0;
+  const fontId = 3 + pageCount * 2;
   const write = (value) => {
     const buffer = Buffer.from(value, 'ascii');
     fs.writeSync(fd, buffer, 0, buffer.length, position);
@@ -76,14 +78,22 @@ function make150kPagePdf() {
     write('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
     offsets.push(position);
     write('2 0 obj\n<< /Type /Pages /Kids [');
-    for (let i = 0; i < pageCount; i++) write((i + 3) + ' 0 R ');
+    for (let i = 0; i < pageCount; i++) write((3 + i * 2) + ' 0 R ');
     write('] /Count ' + pageCount + ' >>\nendobj\n');
     for (let i = 0; i < pageCount; i++) {
+      const pageId = 3 + i * 2;
+      const contentId = pageId + 1;
+      const label = 'PAGE-ID-' + String(i + 1).padStart(6, '0');
+      const content = 'q 0.2 0.4 0.8 RG 1 w 20 25 260 150 re S Q\n' +
+        'BT /F1 14 Tf 30 145 Td (' + label + ') Tj 0 -25 Td (Synthetic engineering document) Tj ET\n' +
+        'q 0.3 0.5 0.7 rg 30 50 ' + (40 + i % 180) + ' 12 re f Q\n';
       offsets.push(position);
-      write((i + 3) + ' 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents ' + (pageCount + 3) + ' 0 R >>\nendobj\n');
+      write(pageId + ' 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 ' + fontId + ' 0 R >> >> /Contents ' + contentId + ' 0 R >>\nendobj\n');
+      offsets.push(position);
+      write(contentId + ' 0 obj\n<< /Length ' + Buffer.byteLength(content, 'ascii') + ' >>\nstream\n' + content + 'endstream\nendobj\n');
     }
     offsets.push(position);
-    write((pageCount + 3) + ' 0 obj\n<< /Length ' + Buffer.byteLength(content, 'ascii') + ' >>\nstream\n' + content + 'endstream\nendobj\n');
+    write(fontId + ' 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n');
     const xref = position;
     write('xref\n0 ' + offsets.length + '\n0000000000 65535 f \n');
     for (let i = 1; i < offsets.length; i++) write(String(offsets[i]).padStart(10, '0') + ' 00000 n \n');
@@ -394,12 +404,25 @@ try {
   if (!largeInfo.memoryMeasured || largeInfo.peakWorkingSetBytes <= 0 || largeInfo.privateBytes <= 0) throw new Error('Native PDFium memory metrics were not reported for the 150,000-page fixture.');
   if (largeInfo.peakWorkingSetBytes > 2 * 1024 * 1024 * 1024) throw new Error('Native PDFium exceeded the 2 GiB smoke-test memory ceiling on the 150,000-page fixture.');
   console.log('150,000-page fixture memory · peak working set ' + (largeInfo.peakWorkingSetBytes / (1024 * 1024)).toFixed(1) + ' MB · private bytes ' + (largeInfo.privateBytes / (1024 * 1024)).toFixed(1) + ' MB · fixture size ' + (fs.statSync(largePdf).size / (1024 * 1024)).toFixed(1) + ' MB.');
-  const lastPageText = execFileSync(exe, ['text', largePdf, '149999'], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trim();
-  if (lastPageText.length !== 0) throw new Error('Expected the final blank fixture page to have no text.');
+  // Jump between widely separated pages and verify each independent content stream.
+  for (const index of [149999, 0, 74999, 149998, 9999]) {
+    const label = 'PAGE-ID-' + String(index + 1).padStart(6, '0');
+    const pageText = execFileSync(exe, ['text', largePdf, String(index)], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: 120000 }).trim();
+    if (!pageText.includes(label) || !pageText.includes('Synthetic engineering document')) {
+      throw new Error('Wrong content extracted at page ' + (index + 1) + ': ' + pageText);
+    }
+    const labels = pageText.match(/PAGE-ID-\d{6}/g) || [];
+    if (labels.length !== 1 || labels[0] !== label) throw new Error('Page text leaked from a different page.');
+  }
   const lastPagePpm = path.join(dir, 'last-page.ppm');
   const lastPageRender = JSON.parse(execFileSync(exe, ['render', largePdf, '149999', lastPagePpm], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trim());
   if (lastPageRender.width !== 300 || lastPageRender.height !== 200) throw new Error('Could not render page 150,000 from the native large-page fixture.');
   if (!lastPageRender.memoryMeasured || lastPageRender.peakWorkingSetBytes > 2 * 1024 * 1024 * 1024) throw new Error('150000-page final-page render memory measurement failed or exceeded 2 GiB.');
+  const middlePpm = path.join(dir, 'middle-page.ppm');
+  const middleRender = JSON.parse(execFileSync(exe, ['render', largePdf, '74999', middlePpm], {encoding:'utf8',timeout:120000}).trim());
+  if (!middleRender.memoryMeasured || middleRender.peakWorkingSetBytes > 2 * 1024 * 1024 * 1024) throw new Error('Middle-page render exceeded memory ceiling.');
+  if (fs.readFileSync(middlePpm).equals(fs.readFileSync(lastPagePpm))) throw new Error('Independent pages unexpectedly rendered the same image.');
+  console.log('150,000 unique-content pages: five non-sequential text checks and two independent render checks passed.');
 
   const sparse30GiB = make30GiBSparsePdf();
   const sparseSize = fs.statSync(sparse30GiB).size;
@@ -413,7 +436,7 @@ try {
   if (!sparseRender.memoryMeasured || sparseRender.peakWorkingSetBytes > 2 * 1024 * 1024 * 1024) throw new Error('30 GiB sparse PDF render memory measurement failed or exceeded 2 GiB.');
   console.log('30 GiB sparse PDF · logical size ' + (sparseSize / (1024 * 1024 * 1024)).toFixed(1) + ' GiB · open peak working set ' + (sparseInfo.peakWorkingSetBytes / (1024 * 1024)).toFixed(1) + ' MB · render peak working set ' + (sparseRender.peakWorkingSetBytes / (1024 * 1024)).toFixed(1) + ' MB.');
 
-  console.log('PDFium smoke test passed: normal open/edit/delete/rotation/export/reopen/render plus native metadata, final-page text and final-page render for a 150,000-page fixture. The 30 GiB case uses a sparse PDF with a 30 GiB unreferenced stream; it validates large-file addressing and bounded metadata/page rendering, not dense 30 GiB content or full UI integration.');
+  console.log('PDFium smoke test passed: normal open/edit/delete/rotation/export/reopen/render plus native metadata, non-sequential text and render checks for a 150,000-page unique-content synthetic fixture. The 30 GiB case uses a sparse PDF with a 30 GiB unreferenced stream; it validates large-file addressing and bounded metadata/page rendering, not dense 30 GiB content or full UI integration.');
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
 }
