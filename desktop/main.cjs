@@ -84,6 +84,8 @@ async function switchDocumentVersion(document, targetPath) {
     const info = JSON.parse(await runNativeEngine(['info', targetPath]));
     if (!Number.isSafeInteger(info.pageCount) || info.pageCount < 1) throw new Error('The selected session version has invalid PDF page metadata.');
     const previousHandle = document.handle;
+    // Discard cached text from previous versions, including pre-redaction text.
+    pageTextCache.clear();
     document.handle = nextHandle;
     document.path = targetPath;
     document.sizeBytes = stat.size;
@@ -938,6 +940,9 @@ ipcMain.handle('desktop:extract-pdf-page-text', async (event, documentId, pageIn
   const key = JSON.stringify([documentId, sourcePath, String(before.size), String(before.mtimeNs), String(before.ctimeNs), pageIndex]);
   const cached = pageTextCache.get(key);
   if (cached !== undefined) {
+    if (openDocuments.get(documentId) !== document || document.path !== sourcePath) {
+      throw new Error('PDF session changed during search. Please retry.');
+    }
     pageTextCache.delete(key);
     pageTextCache.set(key, cached);
     return cached;
