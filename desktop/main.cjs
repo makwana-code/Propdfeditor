@@ -331,7 +331,10 @@ ipcMain.handle('desktop:secure-redact-rect', async (event, documentId, pageIndex
     if (before.size !== document.sizeBytes || before.mtimeMs !== document.modifiedMs) throw new Error('The source PDF changed after it was opened. Reopen it before redacting.');
     const info = JSON.parse(await runNativeEngine(['info', document.path]));
     if (pageIndex >= info.pageCount) throw new Error('Page number is outside this PDF.');
-    await runNativeEngine(['redact-raster', document.path, temporaryPath, String(pageIndex), String(x), String(y), String(width), String(height)]);
+    const audit = JSON.parse(await runNativeEngine(['redact-raster', document.path, temporaryPath, String(pageIndex), String(x), String(y), String(width), String(height)]));
+    if (audit.saved !== true || audit.structureAuditPassed !== true || audit.pageIndex !== pageIndex || audit.pageCount !== info.pageCount || audit.dpi !== 144) {
+      throw new Error('Redaction validation failed: native structure audit did not confirm this export.');
+    }
     const exported = JSON.parse(await runNativeEngine(['info', temporaryPath]));
     if (exported.pageCount !== info.pageCount) throw new Error('Redaction export changed the page count.');
     const remainingText = await runNativeEngine(['text', temporaryPath, String(pageIndex)]);

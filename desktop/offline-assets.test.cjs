@@ -78,7 +78,7 @@ test('native Office export generates real bounded DOCX and XLSX packages', async
     URL:{createObjectURL(blob){return blob;},revokeObjectURL(){}}
   });
   const compiled = stripTypeScriptTypes(source.slice(start,end) + '\n' + source.slice(exportStart,exportEnd) +
-    '\nglobalThis.exportNativeOffice = exportNativeOffice;\nglobalThis.createWordBlob = createWordBlob;');
+    '\nglobalThis.exportNativeOffice = exportNativeOffice;\nglobalThis.createWordBlob = createWordBlob;\nglobalThis.createExcelBlob = createExcelBlob;');
   vm.runInContext(compiled,context);
   async function entries(blob) {
     const buffer=Buffer.from(await blob.arrayBuffer());
@@ -107,6 +107,15 @@ test('native Office export generates real bounded DOCX and XLSX packages', async
   assert.equal((xml.match(/<w:tc>/g)||[]).length,4);
   assert.match(xml,/>Valve<\/w:t>/);
   assert.doesNotMatch(xml,/Item \| Qty/);
+  assert.throws(()=>context.createExcelBlob([{page:1,rows:[['x'.repeat(32768)]]}]),/32,767 characters/);
+  assert.throws(()=>context.createExcelBlob([{page:1,rows:[Array(16385).fill('')]}]),/16,384 columns/);
+  const safeExcel=await entries(context.createExcelBlob([{page:1,rows:[['=1+1','00123','12345678901234567890']]}]));
+  const safeXml=safeExcel.get('xl/worksheets/sheet1.xml');
+  assert.match(safeXml,/t="inlineStr"/);
+  assert.match(safeXml,/>=1\+1<\/t>/);
+  assert.match(safeXml,/>00123<\/t>/);
+  assert.match(safeXml,/>12345678901234567890<\/t>/);
+  assert.doesNotMatch(safeXml,/<f>/);
   await context.exportNativeOffice('docx');
   assert.deepEqual(calls,[0,1,2]);
   assert.equal(downloads[0].name,'sample-pages-1-3.docx');

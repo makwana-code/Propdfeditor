@@ -532,16 +532,22 @@ function createExcelBlob(pages: Array<{page:number;rows:string[][]}>) {
     if(index) allRows.push([]);
     page.rows.forEach(row=>allRows.push(row));
   });
+  if(allRows.length>1048576) throw new Error('Excel worksheet exceeds 1,048,576 rows. Convert a smaller PDF.');
   const maxColumns=allRows.reduce((max,row)=>Math.max(max,row.length),1);
+  if(maxColumns>16384) throw new Error('Excel worksheet exceeds 16,384 columns.');
+  // Calculate column widths in the same pass as cell serialization rather
+  // than rescanning every row for each column.
+  const columnWidths=Array<number>(maxColumns).fill(12);
   const worksheetRows=allRows.map((row,rowIndex)=>{
     const cells=row.map((value,colIndex)=>{
+      if(value.length>32767) throw new Error('Excel cell exceeds 32,767 characters. Convert to Word or split the source.');
+      columnWidths[colIndex]=Math.max(columnWidths[colIndex],Math.min(42,value.length+2));
       const ref=excelColumnName(colIndex)+(rowIndex+1);
       return '<c r="'+ref+'" t="inlineStr"><is><t xml:space="preserve">'+officeXmlEscape(value)+'</t></is></c>';
     }).join('');
     return '<row r="'+(rowIndex+1)+'">'+cells+'</row>';
   }).join('');
-  const widths=Array.from({length:maxColumns},(_,index)=>{
-    const width=allRows.reduce((max,row)=>Math.max(max,Math.min(42,(row[index]||'').length+2)),12);
+  const widths=columnWidths.map((width,index)=>{
     return '<col min="'+(index+1)+'" max="'+(index+1)+'" width="'+width+'" customWidth="1"/>';
   }).join('');
   return makeOfficeZip([
@@ -791,7 +797,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     if (values.length !== 4 || values.some(value => !Number.isFinite(value)) || values[0] < 0 || values[1] < 0 || values[2] <= 0 || values[3] <= 0) {
       setError('Enter redaction as X,Y,width,height in PDF points (example: 20,80,150,40).'); return;
     }
-    const confirmed = window.confirm('SECURE REDACTION WARNING\n\nThe selected page will be permanently converted to a 144 DPI image. The selected area will be replaced with opaque white pixels and searchable text on that page will be removed. This reduces quality and removes selectable text from the entire page. Bookmarks, document metadata, attachments and form features may not be preserved. The source PDF is kept unchanged. This feature is not independently certified for legal or regulatory compliance; verify the exported PDF with a separate PDF inspection tool before sharing.\n\nContinue?');
+    const confirmed = window.confirm('SECURE REDACTION WARNING\n\nThe selected page will be permanently converted to a 144 DPI image. The selected area will be replaced with opaque white pixels and searchable text on that page will be removed. This reduces quality and removes selectable text from the entire page. Bookmarks, document metadata, attachments and form features may not be preserved. The source PDF is kept unchanged. Undo history, recovery files and earlier exported copies may still contain confidential content. Other pages may retain confidential information. Only share the inspected redacted export, not the original or editing history. This feature is not independently certified for legal or regulatory compliance; verify the exported PDF with a separate PDF inspection tool before sharing.\n\nContinue?');
     if (!confirmed) return;
     setBusy(true); setError('');
     try {
