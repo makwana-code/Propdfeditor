@@ -11,13 +11,15 @@ const { performance } = require('node:perf_hooks');
 
 const GiB = 1024 ** 3;
 const requested = Number(process.argv[2] || 1);
+const editRequested = process.argv.includes('--edit');
 assert.ok([1,5,10,30].includes(requested), 'Choose 1, 5, 10 or 30 GiB.');
 const exe = path.resolve(process.env.PROPDF_NATIVE_EXE || path.join(__dirname, 'bin/propdf-native.exe'));
 assert.ok(fs.existsSync(exe), 'Native executable missing: ' + exe);
 const root = path.resolve(process.env.PROPDF_BENCHMARK_DIR || os.tmpdir());
 const storage = fs.statfsSync(root, { bigint: true });
-assert.ok(storage.bavail * storage.bsize >= BigInt(requested * GiB + 512 * 1024 ** 2),
-  'Insufficient available disk space for dense test plus 512 MiB safety reserve.');
+const requiredBytes = requested * GiB * (editRequested ? 3 : 1) + 512 * 1024 ** 2;
+assert.ok(storage.bavail * storage.bsize >= BigInt(requiredBytes),
+  'Insufficient scratch disk space for the requested dense benchmark and export reserve.');
 const dir = fs.mkdtempSync(path.join(root, 'propdf-dense-bench-'));
 const pdf = path.join(dir, 'dense.pdf');
 const dimension = 2048;
@@ -93,6 +95,20 @@ function run(args) {
   const output = execFileSync(exe,args,{encoding:'utf8',timeout:120000,maxBuffer:4*1024**2}).trim();
   return {output, elapsedMs:Math.round(performance.now()-start)};
 }
+// Hash in bounded chunks instead of allocating a whole large PDF.
+function hashFile(file) {
+  const hash=crypto.createHash('sha256');
+  const fd=fs.openSync(file,'r');
+  const buffer=Buffer.allocUnsafe(4*1024**2);
+  try {
+    for (;;) {
+      const count=fs.readSync(fd,buffer,0,buffer.length,null);
+      if(!count)break;
+      hash.update(buffer.subarray(0,count));
+    }
+    return hash.digest('hex');
+  } finally { fs.closeSync(fd); }
+}
 function verifyMemory(metrics) {
   assert.ok(metrics.memoryMeasured && metrics.peakWorkingSetBytes>0 && metrics.privateBytes>0, 'Missing process memory metrics.');
   assert.ok(metrics.peakWorkingSetBytes<=2*GiB && metrics.privateBytes<=2*GiB, 'Native memory exceeded 2 GiB benchmark ceiling.');
@@ -122,5 +138,40 @@ try {
     for(let channel=0;channel<3;channel++) assert.ok(Math.abs(data[offset+channel]-expected[channel])<=5,'Page image sample did not match expected RGB.');
     samples.push({page:index+1,textMs:text.elapsedMs,renderMs:rendered.elapsedMs,peakWorkingSetBytes:metrics.peakWorkingSetBytes,privateBytes:metrics.privateBytes,renderBytes:data.length});
   }
-  console.log(JSON.stringify({test:'dense-referenced-image-pdf',requestedGiB:requested,sizeBytes,pageCount:count,generationMs,openMs:opened.elapsedMs,openPeakWorkingSetBytes:info.peakWorkingSetBytes,openPrivateBytes:info.privateBytes,samples,temporaryPdfBytes:sizeBytes,passed:true},null,2));
+  let edit=null;
+  if(editRequested){
+    const sourceHash=hashFile(pdf);
+    const target=count-1;
+    const edited=path.join(dir,'dense-edited.pdf');
+    const added='PROPDF-DENSE-EDIT-VALIDATION';
+    const operation=run(['add-text',pdf,edited,String(target),'24','25','12',added]);
+    assert.equal(JSON.parse(operation.output).saved,true,'Native edit was not saved.');
+    const editedSize=fs.statSync(edited).size;
+    assert.ok(editedSize>0,'Edited PDF was empty.');
+    const reopened=run(['info',edited]);
+    const editedInfo=JSON.parse(reopened.output);
+    assert.equal(editedInfo.pageCount,count,'Page count changed after editing.');
+    verifyMemory(editedInfo);
+    const targetText=run(['text',edited,String(target)]).output;
+    assert.ok(targetText.includes(added)&&targetText.includes('DENSE-PAGE-'+String(target+1).padStart(6,'0')),'Added or original target text missing.');
+    const unchanged=[];
+    for(const index of [...new Set([0,Math.floor(count/2)])]){
+      const originalText=run(['text',pdf,String(index)]).output;
+      const exportedText=run(['text',edited,String(index)]).output;
+      assert.equal(exportedText,originalText,'Unedited page text changed.');
+      const ppm=path.join(dir,'edited-page-'+index+'.ppm');
+      const render=JSON.parse(run(['render',edited,String(index),ppm]).output);
+      verifyMemory(render);
+      assert.ok(fs.readFileSync(ppm).equals(fs.readFileSync(path.join(dir,'page-'+index+'.ppm'))),'Unedited page artwork changed.');
+      unchanged.push(index+1);
+    }
+    const targetPpm=path.join(dir,'edited-target.ppm');
+    const render=JSON.parse(run(['render',edited,String(target),targetPpm]).output);
+    verifyMemory(render);
+    assert.ok(!fs.readFileSync(targetPpm).equals(fs.readFileSync(path.join(dir,'page-'+target+'.ppm'))),'Added text did not change target rendering.');
+    const sourceHashAfter=hashFile(pdf);
+    assert.equal(sourceHashAfter,sourceHash,'Editing modified the original large PDF.');
+    edit={passed:true,targetPage:target+1,unchangedPages:unchanged,sourceHash,sourceHashAfter,editedSizeBytes:editedSize,editMs:operation.elapsedMs,reopenMs:reopened.elapsedMs,reopenPeakWorkingSetBytes:editedInfo.peakWorkingSetBytes,temporaryPdfBytes:sizeBytes+editedSize};
+  }
+  console.log(JSON.stringify({test:'dense-referenced-image-pdf',requestedGiB:requested,sizeBytes,pageCount:count,generationMs,openMs:opened.elapsedMs,openPeakWorkingSetBytes:info.peakWorkingSetBytes,openPrivateBytes:info.privateBytes,samples,edit,temporaryPdfBytes:edit?edit.temporaryPdfBytes:sizeBytes,passed:true},null,2));
 } finally { fs.rmSync(dir,{recursive:true,force:true}); }

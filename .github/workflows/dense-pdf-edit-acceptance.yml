@@ -1,0 +1,69 @@
+name: ProPDF Studio Dense PDF Edit Acceptance
+
+# This workflow is not a recurring task. Run once on a new benchmark definition,
+# or manually against a successful packaged Windows build.
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Successful Windows package run ID
+        required: true
+        default: '49509953967'
+        type: string
+  push:
+    branches:
+      - feature/offline-30gb-150k-pages
+    paths:
+      - '.github/workflows/dense-pdf-edit-acceptance.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  dense-edit:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download previously verified package
+        uses: actions/download-artifact@v4
+        with:
+          name: propdf-studio-offline-windows
+          path: package-artifact
+          run-id: ${{ inputs.build_run_id || '49509953967' }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Validate source package and locate bundled native engine
+        shell: pwsh
+        env:
+          BUILD_RUN: ${{ inputs.build_run_id || '49509953967' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ($env:BUILD_RUN -notmatch '^\d+$') { throw "Invalid build run ID." }
+          $run = gh api "repos/${{ github.repository }}/actions/runs/$env:BUILD_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.conclusion -ne 'success' -or $run.name -ne 'ProPDF Studio Offline Windows Build') { throw "A successful desktop build is required." }
+          $engine = @(Get-ChildItem -LiteralPath package-artifact -Filter propdf-native.exe -Recurse -File)
+          if ($engine.Count -ne 1) { throw "Expected one bundled native executable; found $($engine.Count)." }
+          if (!(Test-Path -LiteralPath (Join-Path $engine[0].DirectoryName 'pdfium.dll'))) { throw "Bundled PDFium DLL missing." }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PROPDF_NATIVE_EXE=$($engine[0].FullName)"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PROPDF_BENCHMARK_DIR=$env:RUNNER_TEMP"
+      - name: Edit and reopen actual dense 1 GiB PDF using packaged native engine
+        shell: pwsh
+        run: |
+          node desktop/native/dense-pdf-benchmark.cjs 1 --edit | Tee-Object -FilePath dense-edit-result.json
+          if ($LASTEXITCODE -ne 0) { throw "Dense edit benchmark failed." }
+          $report = Get-Content -Raw -LiteralPath dense-edit-result.json | ConvertFrom-Json
+          if ($report.passed -ne $true -or $report.edit.passed -ne $true -or $report.sizeBytes -lt 1GB -or @($report.edit.unchangedPages).Count -ne 2 -or $report.edit.sourceHash -ne $report.edit.sourceHashAfter) { throw "Dense edit report did not confirm all acceptance criteria." }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Dense synthetic 1 GiB native edit, export and reopen: PASS. Not a 30 GiB or full UI acceptance result."
+      - name: Upload measured acceptance result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dense-edit-result
+          path: dense-edit-result.json
+          if-no-files-found: warn
