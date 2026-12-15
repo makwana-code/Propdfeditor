@@ -218,7 +218,7 @@ try {
 
   const redactedPdf = path.join(dir, 'secure-redacted-raster.pdf');
   const redactionResult = JSON.parse(execFileSync(exe, ['redact-raster', pdf, redactedPdf, '0', '20', '80', '200', '40'], { encoding: 'utf8' }).trim());
-  if (!redactionResult.saved || redactionResult.redaction !== 'rasterized-page' || redactionResult.dpi !== 144) throw new Error('Secure redaction did not report the expected rasterized-page export.');
+  if (!redactionResult.saved || redactionResult.redaction !== 'rasterized-page' || redactionResult.dpi !== 144 || redactionResult.structureAuditPassed !== true) throw new Error('Secure redaction did not report the expected rasterized-page export.');
   const redactedInfo = JSON.parse(execFileSync(exe, ['info', redactedPdf], { encoding: 'utf8' }).trim());
   if (redactedInfo.pageCount !== 1) throw new Error('Secure redaction changed the page count.');
   const redactedText = execFileSync(exe, ['text', redactedPdf, '0'], { encoding: 'utf8' }).trim();
@@ -237,6 +237,24 @@ try {
   try { execFileSync(exe, ['redact-raster', pdf, path.join(dir, 'invalid-redaction.pdf'), '0', '290', '180', '50', '50'], { encoding: 'utf8' }); }
   catch (error) { outOfBoundsRedactionRejected = String(error.stderr || '').includes('REDACTION_RECTANGLE_OUTSIDE_PAGE'); }
   if (!outOfBoundsRedactionRejected) throw new Error('Secure redaction accepted a rectangle outside the page.');
+
+  // Redaction failure must never truncate or delete a pre-existing destination.
+  const existingRedactionOutput = path.join(dir, 'existing-redaction-output.pdf');
+  const existingContents = Buffer.from('Existing file must remain unchanged.', 'utf8');
+  fs.writeFileSync(existingRedactionOutput, existingContents);
+  let existingOutputRejected = false;
+  try { execFileSync(exe, ['redact-raster', pdf, existingRedactionOutput, '0', '20', '80', '200', '40'], { encoding: 'utf8' }); }
+  catch (error) { existingOutputRejected = String(error.stderr || '').includes('OUTPUT_CREATE_FAILED'); }
+  if (!existingOutputRejected || !fs.readFileSync(existingRedactionOutput).equals(existingContents)) {
+    throw new Error('Redaction overwrote or removed an existing destination.');
+  }
+  const sourceBeforeRedactionAttempt = fs.readFileSync(pdf);
+  let samePathRejected = false;
+  try { execFileSync(exe, ['redact-raster', pdf, pdf, '0', '20', '80', '200', '40'], { encoding: 'utf8' }); }
+  catch (error) { samePathRejected = String(error.stderr || '').includes('REDACTION_OUTPUT_MUST_DIFFER_FROM_SOURCE'); }
+  if (!samePathRejected || !fs.readFileSync(pdf).equals(sourceBeforeRedactionAttempt)) {
+    throw new Error('Redaction failed to protect the original source path.');
+  }
 
   const whiteoutPdf = path.join(dir, 'visual-whiteout.pdf');
   execFileSync(exe, ['whiteout-rect', pdf, whiteoutPdf, '0', '20', '80', '150', '40'], { encoding: 'utf8' });
