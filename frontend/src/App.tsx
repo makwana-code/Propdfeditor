@@ -532,7 +532,7 @@ function createExcelBlob(pages: Array<{page:number;rows:string[][]}>) {
     if(index) allRows.push([]);
     page.rows.forEach(row=>allRows.push(row));
   });
-  const maxColumns=Math.max(1,...allRows.map(row=>row.length));
+  const maxColumns=allRows.reduce((max,row)=>Math.max(max,row.length),1);
   const worksheetRows=allRows.map((row,rowIndex)=>{
     const cells=row.map((value,colIndex)=>{
       const ref=excelColumnName(colIndex)+(rowIndex+1);
@@ -541,7 +541,7 @@ function createExcelBlob(pages: Array<{page:number;rows:string[][]}>) {
     return '<row r="'+(rowIndex+1)+'">'+cells+'</row>';
   }).join('');
   const widths=Array.from({length:maxColumns},(_,index)=>{
-    const width=Math.min(42,Math.max(12,...allRows.map(row=>Math.min(42,(row[index]||'').length+2))));
+    const width=allRows.reduce((max,row)=>Math.max(max,Math.min(42,(row[index]||'').length+2)),12);
     return '<col min="'+(index+1)+'" max="'+(index+1)+'" width="'+width+'" customWidth="1"/>';
   }).join('');
   return makeOfficeZip([
@@ -634,6 +634,9 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [imagePlacement, setImagePlacement] = useState('40,40,160,100');
   const [pageOrderInput, setPageOrderInput] = useState('');
   const [splitRangeInput, setSplitRangeInput] = useState('1-2');
+  const [officeRange, setOfficeRange] = useState('1');
+  const [officeExporting, setOfficeExporting] = useState(false);
+  const officeCancelRef = useRef(false);
   const [findResult, setFindResult] = useState('');
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -1006,6 +1009,58 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [documentSearching, setDocumentSearching] = useState(false);
   useEffect(() => () => { documentSearchCancelRef.current = true; }, []);
 
+  async function exportNativeOffice(format: 'docx' | 'xlsx') {
+    if (!opened || busy || textBusy) return;
+    const range = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(officeRange.trim());
+    const first = range ? Number(range[1]) : 0;
+    const last = range ? Number(range[2] || range[1]) : 0;
+    if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) ||
+        first < 1 || last < first || last > pageCount || last - first >= 200) {
+      setError('Enter a valid page or range of up to 200 pages, e.g. 1-20.');
+      return;
+    }
+    const revision = ocrRevisionRef.current;
+    officeCancelRef.current = false;
+    setOfficeExporting(true); setBusy(true); setTextBusy(true); setError('');
+    try {
+      const pages: Array<{page:number;lines:string[]}> = [];
+      let chars = 0;
+      let lineCount = 0;
+      for (let n = first; n <= last; n++) {
+        if (officeCancelRef.current || revision !== ocrRevisionRef.current) {
+          setStatus('Office export cancelled.'); return;
+        }
+        setStatus('Extracting page ' + n + ' of ' + last + ' for offline Office export…');
+        const native = await api.extractPdfPageText(opened.documentId, n - 1);
+        if (officeCancelRef.current || revision !== ocrRevisionRef.current) {
+          setStatus('Office export cancelled.'); return;
+        }
+        // Prefer native text, using recognized OCR only for otherwise empty pages.
+        const content = native.trim() || (ocrTextByPage[n - 1] || '').trim();
+        chars += content.length;
+        if (chars > 1000000) throw new Error('Text export exceeds the 1 million character limit. Choose a smaller page range.');
+        const lines = content.split(/\r\n|\n|\r/).map(line => line.trim()).filter(Boolean);
+        lineCount += lines.length;
+        if (lineCount > 20000) throw new Error('Text export exceeds 20,000 lines. Choose a smaller page range.');
+        if (format === 'xlsx' && lines.some(line => line.length > 32767)) {
+          throw new Error('A line exceeds the Excel cell limit. Export to Word instead.');
+        }
+        pages.push({page:n,lines});
+      }
+      if (!chars) throw new Error('No selectable text. Run offline OCR on the required scanned pages first.');
+      const base = opened.name.replace(/\.pdf$/i, '') || 'converted';
+      const blob = format === 'docx' ? createWordBlob(pages) : createExcelBlob(
+        pages.map(item => ({page:item.page,rows:[['Page '+item.page],...item.lines.map(line=>[line])]}))
+      );
+      if (officeCancelRef.current || revision !== ocrRevisionRef.current) {
+        setStatus('Office export cancelled.'); return;
+      }
+      downloadOfficeFile(blob, base + '-pages-' + first + '-' + last + '.' + format);
+      setStatus('Editable text export generated: ' + pages.length + ' pages, ' + chars.toLocaleString() + ' characters. Original layout and tables are not preserved.');
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setOfficeExporting(false); setTextBusy(false); setBusy(false); }
+  }
+
   async function findNextInDocument() {
     const query = findQuery.trim().toLocaleLowerCase();
     if (!opened || !query || pageCount < 1 || textBusy || busy) return;
@@ -1114,7 +1169,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   return <main style={{height:'100vh',display:'flex',flexDirection:'column',background:'#eef2f7',color:'#17243b',fontFamily:'Segoe UI,Arial,sans-serif'}}>
     <header style={{height:58,flex:'0 0 58px',display:'flex',alignItems:'center',gap:10,padding:'0 18px',background:'#fff',borderBottom:'1px solid #dbe3ed'}}>
       <strong style={{fontSize:18}}>ProPDF Studio <span style={{color:'#2563eb'}}>Offline</span></strong>
-      <span style={{color:'#64748b',fontSize:12}}>Local native page workspace</span><button style={buttonStyle} onClick={onBack}>Full editor</button><span style={{flex:1}}/>
+      <span style={{color:'#64748b',fontSize:12}}>Local native page workspace</span><button style={buttonStyle} onClick={onBack} disabled={busy||textBusy}>Full editor</button><span style={{flex:1}}/>
       <button style={buttonStyle} onClick={()=>void openPdf()} disabled={busy}>Open PDF</button>
       <button style={buttonStyle} onClick={()=>void saveCopy()} disabled={!opened||busy}>Save a Copy</button>
       <button style={buttonStyle} onClick={()=>void undoPdfEdit()} disabled={!opened||busy||!canUndo}>Undo</button>
@@ -1167,6 +1222,13 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(z=>Math.min(200,z+10))}>＋</button>
       <button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(100)}>100%</button>
     </nav>
+    {opened && <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap',padding:'8px 18px',background:'#fff',borderBottom:'1px solid #dbe3ed'}}>
+      <label style={{fontSize:13}}>Office export pages <input aria-label="Office export page range" value={officeRange} onChange={e=>setOfficeRange(e.target.value)} disabled={busy||textBusy} placeholder="1-20" style={{width:90,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}/></label>
+      <button style={buttonStyle} disabled={busy||textBusy} onClick={()=>void exportNativeOffice('docx')}>Export Word Text</button>
+      <button style={buttonStyle} disabled={busy||textBusy} onClick={()=>void exportNativeOffice('xlsx')}>Export Excel Text</button>
+      {officeExporting && <button style={buttonStyle} onClick={()=>{officeCancelRef.current=true;}}>Cancel Export</button>}
+      <small style={{color:'#64748b'}}>Offline text-only export · up to 200 pages · no original layout</small>
+    </div>}
     <section style={{flex:1,minHeight:0,display:'flex',alignItems:'center',justifyContent:'center',overflow:'auto',padding:24}}>
       {!opened && <div style={{textAlign:'center',maxWidth:520,padding:36,background:'#fff',border:'1px solid #dbe3ed',borderRadius:14}}>
         <div style={{fontSize:42,marginBottom:12}}>▤</div><h2 style={{margin:'0 0 8px'}}>Open a PDF from your computer</h2>
