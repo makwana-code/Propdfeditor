@@ -106,10 +106,15 @@ async function waitForPage(child) {
       const response = await fetch('http://127.0.0.1:' + PORT + '/json/list');
       if (response.ok) {
         const pages = await response.json();
-        const page = pages.find(item => item.type === 'page' && item.webSocketDebuggerUrl);
-        if (page) return page;
-      }
-      lastError = 'DevTools returned HTTP ' + response.status;
+        // DevTools exposes about:blank before navigation commits. Do not
+        // start any mutating IPC until the trusted app origin and React are ready.
+        const page = pages.find(item => item.type === 'page' && item.webSocketDebuggerUrl && item.url?.startsWith('app://renderer/'));
+        if (page) {
+          const ready = await evaluate(page.webSocketDebuggerUrl, 'location.origin === "app://renderer" && document.readyState === "complete" && !!document.querySelector("#root")?.children.length && typeof window.proPdfDesktop?.openPdf === "function"', 3000);
+          if (ready === true) return page;
+          lastError = 'Trusted renderer is still mounting';
+        } else lastError = 'Waiting for committed app://renderer navigation';
+      } else lastError = 'DevTools returned HTTP ' + response.status;
     } catch (error) {
       lastError = String(error.message || error);
     }
