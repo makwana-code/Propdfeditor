@@ -1,8 +1,9 @@
-const { app, BrowserWindow, dialog, ipcMain, shell, protocol, net } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, protocol, net, safeStorage } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const os = require('node:os');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
+const syncFs = require('node:fs');
 const { getSessionJournalPath, persistDocumentSession, recoverDocumentSession } = require('./session-journal.cjs');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -85,6 +86,7 @@ async function switchDocumentVersion(document, targetPath) {
     if (!Number.isSafeInteger(info.pageCount) || info.pageCount < 1) throw new Error('The selected session version has invalid PDF page metadata.');
     const previousHandle = document.handle;
     // Discard cached text from previous versions, including pre-redaction text.
+    clearPersistentPages();
     pageTextCache.clear();
     document.handle = nextHandle;
     document.path = targetPath;
@@ -929,11 +931,60 @@ ipcMain.handle('desktop:get-pdf-info', async (event, documentId) => {
 });
 
 const pageTextCache = new Map();
+// Experimental opt-in encrypted persistent page cache. Not a full-document index.
+const persistentCacheLimit = 32 * 1024 * 1024;
+function persistentCachePath() {
+  return path.join(app.getPath('userData'), 'page-text-cache-v1');
+}
+function persistentCacheEnabled() {
+  return process.platform === 'win32' && process.env.PROPDF_PERSIST_SEARCH === '1' && safeStorage.isEncryptionAvailable();
+}
+function persistentPageKey(sourcePath, stat, pageIndex) {
+  return createHash('sha256').update(JSON.stringify([sourcePath, String(stat.size), String(stat.mtimeNs), String(stat.ctimeNs), pageIndex])).digest('hex');
+}
+function readPersistentPage(key) {
+  try {
+    if (!persistentCacheEnabled()) return undefined;
+    const file = path.join(persistentCachePath(), key);
+    if (syncFs.statSync(file).size > 3 * 1024 * 1024) return undefined;
+    const value = safeStorage.decryptString(syncFs.readFileSync(file));
+    return Buffer.byteLength(value, 'utf8') <= 2 * 1024 * 1024 ? value : undefined;
+  } catch { return undefined; }
+}
+function writePersistentPage(key, value) {
+  let temporary;
+  try {
+    if (!persistentCacheEnabled()) return;
+    const directory = persistentCachePath();
+    syncFs.mkdirSync(directory, { recursive: true });
+    const encrypted = safeStorage.encryptString(value);
+    if (encrypted.length > 3 * 1024 * 1024) return;
+    const entries = syncFs.readdirSync(directory).filter(name => /^[a-f0-9]{64}$/.test(name)).map(name => {
+      const file = path.join(directory, name);
+      const stat = syncFs.statSync(file);
+      return { file, size: stat.size, time: stat.mtimeMs };
+    }).sort((a,b) => a.time-b.time);
+    let total = entries.reduce((sum, entry) => sum + entry.size, 0);
+    while (entries.length && (total + encrypted.length > persistentCacheLimit || entries.length >= 256)) {
+      const entry = entries.shift();
+      syncFs.unlinkSync(entry.file);
+      total -= entry.size;
+    }
+    temporary = path.join(directory, randomUUID()+'.tmp');
+    syncFs.writeFileSync(temporary, encrypted, { flag: 'wx' });
+    syncFs.renameSync(temporary, path.join(directory, key));
+  } catch { /* Cache failures must not prevent PDF text extraction. */ }
+  finally { if (temporary) { try { syncFs.unlinkSync(temporary); } catch {} } }
+}
+function clearPersistentPages() {
+  // Clear even when opt-in is disabled, since older versions may contain sensitive text.
+  syncFs.rmSync(persistentCachePath(), { recursive: true, force: true });
+}
 
 ipcMain.handle('desktop:extract-pdf-page-text', async (event, documentId, pageIndex) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
-  // Cache only in memory for now: PDF text can contain confidential information.
+  // Memory by default; encrypted disk caching requires explicit experimental opt-in.
   // Version identity prevents reuse after edits, undo, redo or external changes.
   const sourcePath = document.path;
   const before = await fs.stat(sourcePath, { bigint: true });
@@ -947,7 +998,9 @@ ipcMain.handle('desktop:extract-pdf-page-text', async (event, documentId, pageIn
     pageTextCache.set(key, cached);
     return cached;
   }
-  const output = await runNativeEngine(['text', sourcePath, String(pageIndex)]);
+  const diskKey = persistentPageKey(sourcePath, before, pageIndex);
+  const diskText = readPersistentPage(diskKey);
+  const output = diskText === undefined ? await runNativeEngine(['text', sourcePath, String(pageIndex)]) : diskText;
   if (Buffer.byteLength(output, 'utf8') > 2 * 1024 * 1024) {
     throw new Error('Extracted page text exceeds the 2 MB transfer limit.');
   }
@@ -956,6 +1009,7 @@ ipcMain.handle('desktop:extract-pdf-page-text', async (event, documentId, pageIn
     throw new Error('PDF changed during text extraction. Please retry.');
   }
   if (before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs) {
+    if (diskText === undefined) writePersistentPage(diskKey, output);
     pageTextCache.set(key, output);
     // At most 16 pages, each limited to 2 MB UTF-8.
     while (pageTextCache.size > 16) pageTextCache.delete(pageTextCache.keys().next().value);
