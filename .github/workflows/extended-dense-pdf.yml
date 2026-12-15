@@ -1,23 +1,27 @@
 name: ProPDF Studio Extended Dense PDF Validation
 
-# On-demand validation and one initial run when this workflow is changed.
-# No recurring schedule. Independent of the desktop packaging queue.
+# Manual validation only; no recurring schedule.
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feature/offline-30gb-150k-pages
-    paths:
-      - '.github/workflows/extended-dense-pdf.yml'
+    inputs:
+      patched_run_id:
+        description: Successful experimental PDFium validation run ID (blank = stock baseline)
+        type: string
+        required: false
+      edit:
+        description: Verify native edit, export, reopen and unchanged source
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   dense-pdf:
     name: Dense ${{ matrix.gib }} GiB native validation
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -25,14 +29,50 @@ jobs:
         gib: [5, 10, 30]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Verify experimental runtime provenance
+        if: inputs.patched_run_id != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PATCHED_RUN: ${{ inputs.patched_run_id }}
+        run: |
+          if ($env:PATCHED_RUN -notmatch '^\d+$') { throw "Invalid validation run ID." }
+          $run = gh api "repos/${{ github.repository }}/actions/runs/$env:PATCHED_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.conclusion -ne 'success' -or $run.name -ne 'Experimental PDFium 64-bit xref validation' -or $run.head_branch -ne 'feature/offline-30gb-150k-pages') {
+            throw "A successful experimental PDFium validation from the offline branch is required."
+          }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Runtime: run $env:PATCHED_RUN; source commit $($run.head_sha)"
+      - name: Download validated experimental runtime
+        if: inputs.patched_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: experimental-pdfium-xref64-windows-x64
+          run-id: ${{ inputs.patched_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: desktop/native/validated-pdfium
       - uses: NuGet/setup-nuget@v2
-      - name: Download pinned PDFium Windows x64 package
+        if: inputs.patched_run_id == ''
+      - name: Download pinned stock PDFium Windows x64 package
+        if: inputs.patched_run_id == ''
         run: nuget install bblanchon.PDFium.Win32 -Version 160.0.8193 -OutputDirectory desktop/native/vendor -ExcludeVersion
       - name: Configure native PDFium host
-        run: cmake -S desktop/native -B desktop/native/build -A x64
+        shell: pwsh
+        env:
+          PATCHED_RUN: ${{ inputs.patched_run_id }}
+        run: |
+          if ($env:PATCHED_RUN) {
+            $dll = (Resolve-Path -LiteralPath desktop/native/validated-pdfium/bin/pdfium.dll).Path
+            if (!(Test-Path -LiteralPath desktop/native/validated-pdfium/licenses/pdfium.txt)) { throw "License evidence missing." }
+            cmake -S desktop/native -B desktop/native/build -A x64 "-DPDFIUM_DLL=$dll"
+          } else {
+            cmake -S desktop/native -B desktop/native/build -A x64
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Native configure failed." }
       - name: Compile native PDFium host
         run: cmake --build desktop/native/build --config Release
       - name: Stage native runtime
@@ -42,15 +82,20 @@ jobs:
           New-Item -ItemType Directory -Force desktop/native/bin | Out-Null
           Copy-Item desktop/native/build/Release/propdf-native.exe desktop/native/bin/
           Copy-Item desktop/native/build/Release/pdfium.dll desktop/native/bin/
-      - name: Check scratch disk capacity and run dense PDF benchmark
+          Get-FileHash desktop/native/bin/pdfium.dll -Algorithm SHA256
+      - name: Run dense PDF benchmark and preserve measurement evidence
         shell: pwsh
         env:
           BENCHMARK_GIB: ${{ matrix.gib }}
+          EDIT_REQUESTED: ${{ inputs.edit }}
         run: |
           $ErrorActionPreference = 'Stop'
           $gib = [int]$env:BENCHMARK_GIB
-          $required = [long]$gib * 1GB + 1GB
+          $edit = $env:EDIT_REQUESTED -eq 'true'
+          $multiplier = if ($edit) { 3 } else { 1 }
+          $required = [long]$gib * 1GB * $multiplier + 1GB
           $scratch = $null
+          $result = Join-Path $env:RUNNER_TEMP "dense-${gib}gib-result.json"
           $candidates = @($env:RUNNER_TEMP, $env:GITHUB_WORKSPACE) | Select-Object -Unique
           foreach ($candidate in $candidates) {
             if (!$candidate -or !(Test-Path -LiteralPath $candidate)) { continue }
@@ -62,23 +107,33 @@ jobs:
             }
           }
           if (!$scratch) {
-            throw "Insufficient runner disk space for the actual dense $gib GiB fixture. Use a Windows runner with at least $($gib + 1) GiB free. This case was NOT validated."
+            @{passed=$false;requestedGiB=$gib;editRequested=$edit;failure=@{stage='disk-preflight';requiredBytes=$required}} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $result
+            throw "Insufficient scratch disk space. This case was NOT validated."
           }
           $env:PROPDF_BENCHMARK_DIR = $scratch
-          $result = Join-Path $env:RUNNER_TEMP "dense-${gib}gib-result.json"
-          node desktop/native/dense-pdf-benchmark.cjs $gib | Tee-Object -FilePath $result
-          if ($LASTEXITCODE -ne 0) { throw "Dense $gib GiB benchmark failed." }
+          $benchmarkArgs = @('desktop/native/dense-pdf-benchmark.cjs', "$gib")
+          if ($edit) { $benchmarkArgs += '--edit' }
+          node @benchmarkArgs | Tee-Object -FilePath $result
+          $exit = $LASTEXITCODE
+          if ($exit -ne 0) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "### Dense $gib GiB PDF: FAIL (exit $exit). See measurement artifact."
+            throw "Dense $gib GiB benchmark failed."
+          }
           $report = Get-Content -Raw -LiteralPath $result | ConvertFrom-Json
           if ($report.passed -ne $true -or $report.requestedGiB -ne $gib -or $report.sizeBytes -lt ([long]$gib * 1GB) -or @($report.samples).Count -ne 3) {
             throw "Benchmark report did not confirm the requested dense test."
           }
-          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "### Dense $gib GiB PDF: PASS"
+          if ($edit -and ($report.edit.passed -ne $true -or $report.edit.sourceHash -ne $report.edit.sourceHashAfter -or @($report.edit.unchangedPages).Count -ne 2)) {
+            throw "Edit/export acceptance criteria not met."
+          }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "### Dense $gib GiB PDF: PASS (edit requested: $edit)"
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Bytes: $($report.sizeBytes); pages: $($report.pageCount); native open: $($report.openMs) ms; 3 independent render/text samples."
-          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Synthetic native-engine open/read/render validation only; no full desktop editing or customer-file certification."
-      - name: Upload benchmark measurement report
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Synthetic native-engine tests only; no full desktop UI or customer-file certification."
+      - name: Upload benchmark measurement report including failures
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: dense-${{ matrix.gib }}gib-measurements
           path: ${{ runner.temp }}/dense-${{ matrix.gib }}gib-result.json
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
