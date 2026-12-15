@@ -232,11 +232,19 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.equal(first.edit.pageCount, 2);
   assert.match(first.text, /E2E INSERTED TEXT/);
   assert.equal(first.opened.recoveredSession, false);
+  // Exercise repeated extraction on the same session before changing versions.
+  const cachedText = await evaluate(page.webSocketDebuggerUrl, 'window.proPdfDesktop.extractPdfPageText('+JSON.stringify(first.opened.documentId)+', 0)');
+  assert.equal(cachedText, first.text);
+
 
   const replacement = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = '+JSON.stringify(first.opened.documentId)+'; const edit = await window.proPdfDesktop.replaceTextObject(id, 0, "E2E INSERTED TEXT", "E2E REPLACED TEXT"); const text = await window.proPdfDesktop.extractPdfPageText(id, 0); return { edit, text }; })()');
   assert.equal(replacement.edit.pageCount, 2);
   assert.match(replacement.text, /E2E REPLACED TEXT/);
   assert.doesNotMatch(replacement.text, /E2E INSERTED TEXT/);
+  const cachedReplacement = await evaluate(page.webSocketDebuggerUrl, 'window.proPdfDesktop.extractPdfPageText('+JSON.stringify(first.opened.documentId)+', 0)');
+  assert.equal(cachedReplacement, replacement.text);
+  assert.doesNotMatch(cachedReplacement, /E2E INSERTED TEXT/);
+
 
   // Deliberately terminate Electron without the graceful before-quit path.
   await killTree(child);
