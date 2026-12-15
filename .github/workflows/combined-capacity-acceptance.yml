@@ -1,0 +1,86 @@
+name: ProPDF Studio Combined Capacity Acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/offline-30gb-150k-pages
+    paths:
+      - 'scripts/combined-capacity-acceptance.cjs'
+      - 'scripts/measure-native-edit.ps1'
+      - '.github/workflows/combined-capacity-acceptance.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  combined-capacity:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate benchmark syntax
+        shell: pwsh
+        run: |
+          node --check scripts/combined-capacity-acceptance.cjs
+          if ($LASTEXITCODE -ne 0) { throw "Invalid benchmark syntax." }
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'scripts/measure-native-edit.ps1').Path,[ref]$tokens,[ref]$errors)
+          if ($errors.Count -gt 0) { $errors | Format-List; throw "Invalid process measurement script." }
+      - name: Download verified xref64 candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: propdf-studio-offline-windows-xref64-candidate
+          run-id: '49526675977'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: candidate
+      - name: Install verified candidate and check native runtime identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = @(Get-ChildItem -LiteralPath candidate -File -Filter '*Setup*.exe')
+          if ($setup.Count -ne 1) { throw "Expected a single setup executable." }
+          if ((Get-FileHash -LiteralPath $setup[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne '511186f96087a09d4382c09066dd88d8fd77cdd2b3624e77d5369fffbecee674') { throw "Installer checksum mismatch." }
+          $installDir = Join-Path $env:RUNNER_TEMP 'propdf-combined-installed'
+          $p = Start-Process -FilePath $setup[0].FullName -ArgumentList "/S /D=$installDir" -PassThru
+          if (!$p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; throw "Installer timeout." }
+          if ($p.ExitCode -ne 0) { throw "Install failed." }
+          $bin = Join-Path $installDir 'resources/app.asar.unpacked/native/bin'
+          if ((Get-FileHash -LiteralPath (Join-Path $bin 'pdfium.dll') -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'c53ba0df360118c7eae13b80a341414e80df3c25f073cdabe2ffee30980de747') { throw "Installed DLL checksum mismatch." }
+          $native = Join-Path $bin 'propdf-native.exe'
+          if (!(Test-Path -LiteralPath $native -PathType Leaf)) { throw "Native engine missing." }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PROPDF_NATIVE_EXE=$native"
+      - name: Run combined 30 GiB and 150000-page native editing with memory evidence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $result = Join-Path $env:RUNNER_TEMP 'combined-capacity-result.json'
+          $required = [long]91 * 1GB
+          $scratch = $null
+          foreach ($candidate in (@($env:RUNNER_TEMP,$env:GITHUB_WORKSPACE) | Select-Object -Unique)) {
+            $drive = (Get-Item -LiteralPath $candidate).PSDrive
+            Write-Host "Scratch: $candidate; free bytes: $($drive.Free)"
+            if ($null -ne $drive.Free -and $drive.Free -ge $required) { $scratch = $candidate; break }
+          }
+          if (!$scratch) {
+            @{passed=$false;failure=@{stage='disk-preflight';requiredBytes=$required}} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $result
+            throw "Insufficient scratch space; combined capacity not tested."
+          }
+          $env:PROPDF_BENCHMARK_DIR = $scratch
+          node scripts/combined-capacity-acceptance.cjs | Tee-Object -FilePath $result
+          if ($LASTEXITCODE -ne 0) { throw "Combined benchmark failed." }
+          $report = Get-Content -LiteralPath $result -Raw | ConvertFrom-Json
+          if ($report.passed -ne $true -or $report.pageCount -ne 150000 -or $report.sizeBytes -lt ([long]30 * 1GB) -or $report.edit.passed -ne $true -or $report.edit.sourceHash -ne $report.edit.sourceHashAfter -or @($report.samples).Count -ne 5 -or @($report.edit.unchangedPages).Count -ne 4 -or $report.edit.editMemorySamples -le 0 -or $report.edit.editPeakWorkingSetBytes -le 0 -or $report.edit.editPeakPrivateBytesSampled -le 0) { throw "Combined acceptance criteria not met." }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Combined synthetic native workload passed: $($report.sizeBytes) bytes; $($report.pageCount) pages; peak edit working set $($report.edit.editPeakWorkingSetBytes) bytes; sampled peak private memory $($report.edit.editPeakPrivateBytesSampled) bytes."
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Hosted Windows native process test only, not physical-device or full GUI performance certification."
+      - name: Upload combined capacity evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: combined-capacity-measurements
+          path: ${{ runner.temp }}/combined-capacity-result.json
+          if-no-files-found: warn
