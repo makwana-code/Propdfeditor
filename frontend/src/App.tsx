@@ -2947,7 +2947,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         const pdfPage = await pdf.getPage(pageNumber);
         const baseViewport = pdfPage.getViewport({ scale: 1 });
         const safeScale = Math.min(ocrScale, 4200 / Math.max(baseViewport.width, baseViewport.height));
-        const viewport = pdfPage.getViewport({ scale: Math.max(1.5, safeScale) });
+        const viewport = pdfPage.getViewport({ scale: Math.max(0.01, safeScale) });
         const canvas = window.document.createElement('canvas');
         canvas.width = Math.ceil(viewport.width);
         canvas.height = Math.ceil(viewport.height);
@@ -2970,12 +2970,17 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           pixels.data[i] = pixels.data[i+1] = pixels.data[i+2] = contrast;
         }
         processedContext.putImageData(pixels, 0, 0);
-        const result: any = await worker.recognize(processed);
+        const result: any = await worker.recognize(processed, {}, {text:true,blocks:true});
         const text = result.data.text.trim();
         if (text) extracted[pageNumber] = text;
         // Keep individual word boxes, not only whole-line boxes. Their x/y/width
         // coordinates preserve the OCR-detected word positions and inter-word gaps.
-        const recognizedWords = (result.data.words || []).filter((word: any) => word.text?.trim() && word.bbox && Number.isFinite(word.bbox.x0) && Number.isFinite(word.bbox.y0) && Number.isFinite(word.bbox.x1) && Number.isFinite(word.bbox.y1) && word.bbox.x1 > word.bbox.x0 && word.bbox.y1 > word.bbox.y0);
+        const blockLines = (result.data.blocks || []).flatMap((block:any)=>(block.paragraphs||[]).flatMap((paragraph:any)=>paragraph.lines||[]));
+        // Tesseract v6 returns word and line geometry inside opt-in blocks.
+        // Retain legacy flat arrays only as a compatibility fallback.
+        const validBox=(item:any)=>item.text?.trim() && item.bbox && [item.bbox.x0,item.bbox.y0,item.bbox.x1,item.bbox.y1].every(Number.isFinite) && item.bbox.x1>item.bbox.x0 && item.bbox.y1>item.bbox.y0 && item.bbox.x1>0 && item.bbox.y1>0 && item.bbox.x0<canvas.width && item.bbox.y0<canvas.height;
+        const recognizedWords = (blockLines.length ? blockLines.flatMap((line:any)=>line.words||[]) : (result.data.words||[])).filter(validBox);
+        const recognizedLines = (blockLines.length ? blockLines : (result.data.lines||[])).filter((line:any)=>validBox(line) && line.confidence>=20);
         const ocrPixels = context.getImageData(0, 0, canvas.width, canvas.height);
         const hasCleanPaperBehind = (box: any) => {
           // Sample outside the glyph box: rebuild only light, low-variation paper.
@@ -2997,7 +3002,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           w: Math.max(.004, Math.min(1, (word.bbox.x1 - word.bbox.x0) / viewport.width)),
           h: Math.max(.008, Math.min(1, (word.bbox.y1 - word.bbox.y0) / viewport.height)),
           cleanBackground: hasCleanPaperBehind(word.bbox)
-        })) : (result.data.lines || []).filter((line: any) => line.text?.trim() && line.confidence >= 20).map((line: any) => ({
+        })) : recognizedLines.map((line: any) => ({
           text: line.text.trim(), x: Math.max(0, Math.min(1, line.bbox.x0 / viewport.width)),
           y: Math.max(0, Math.min(1, line.bbox.y0 / viewport.height)),
           w: Math.max(.004, Math.min(1, (line.bbox.x1 - line.bbox.x0) / viewport.width)),
@@ -3011,8 +3016,8 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         processed.width = 0;
         processed.height = 0;
       }
-      setOcrPages(old => ({ ...old, ...extracted }));
-      setOcrWords(old => ({ ...old, ...positionedWords }));
+      setOcrPages(extracted);
+      setOcrWords(positionedWords);
       const found = Object.entries(extracted).map(([pageNumber,text]) => ({ page:Number(pageNumber), text:text.slice(0,500) }));
       // Keep the original PDF page artwork intact. OCR text is indexed as
       // positioned word boxes and edited through the same in-place annotation

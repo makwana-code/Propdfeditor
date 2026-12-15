@@ -47,6 +47,9 @@ test('offline renderer contains every local Tesseract worker, core and language 
   assert.match(appSource, /if \(!opened \|\| busy \|\| textBusy \|\| event\.ctrlKey/, 'Keyboard navigation must not change pages during an active operation.');
   assert.match(appSource, /onClick=\{\(\)=>void openPdf\(\)\} disabled=\{busy\|\|textBusy\}/, 'Open must wait for OCR or extraction.');
   assert.match(appSource, /onClick=\{\(\)=>void closeCurrent\(\)\} disabled=\{!opened\|\|busy\|\|textBusy\}/, 'Close must wait for OCR or extraction.');
+  assert.match(appSource, /worker\.recognize\(processed,\s*\{\},\s*\{text:true,blocks:true\}\)/, 'Full editor must opt in to Tesseract v6 block geometry.');
+  assert.match(appSource, /blockLines\.flatMap\(\(line:any\)=>line\.words\|\|\[\]\)/, 'Full editor must use nested OCR word geometry.');
+  assert.match(appSource, /setOcrWords\(positionedWords\)/, 'A full OCR rerun must replace old word geometry.');
   console.log('Verified local OCR assets: worker, ' + javascriptVariants.length + ' WASM variants, and eng/hin/guj language models.');
 });
 
