@@ -1,0 +1,63 @@
+name: ProPDF Studio Installer Acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Successful offline Windows build run ID
+        required: true
+        default: '49509195666'
+        type: string
+  push:
+    branches:
+      - feature/offline-30gb-150k-pages
+    paths:
+      - 'scripts/test-windows-installer.ps1'
+      - '.github/workflows/installer-acceptance.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  installed-app:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Keep acceptance assertions compatible with the chosen known build.
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download existing successful Windows package
+        uses: actions/download-artifact@v4
+        with:
+          name: propdf-studio-offline-windows
+          path: installer-artifact
+          run-id: ${{ inputs.build_run_id || '49509195666' }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Checkout native smoke and renderer test for selected package
+        shell: pwsh
+        env:
+          BUILD_RUN: ${{ inputs.build_run_id || '49509195666' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ($env:BUILD_RUN -notmatch '^\d+$') { throw "Invalid build run ID." }
+          $run = gh api "repos/${{ github.repository }}/actions/runs/$env:BUILD_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.conclusion -ne 'success' -or $run.name -ne 'ProPDF Studio Offline Windows Build') { throw "Selected run must be a successful desktop package build." }
+          git fetch --no-tags origin $run.head_sha
+          if ($LASTEXITCODE -ne 0) { throw "Could not fetch package source revision." }
+          git checkout $run.head_sha -- desktop/native/smoke-test.cjs desktop/electron-startup.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw "Could not restore matching acceptance tests." }
+      - name: Test clean installation, launch, reinstall and uninstall
+        shell: pwsh
+        run: ./scripts/test-windows-installer.ps1 -PackageDirectory installer-artifact
+      - name: Upload acceptance results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-acceptance-result
+          path: installer-acceptance-result.json
+          if-no-files-found: warn
