@@ -87,7 +87,7 @@ test('native Office export generates real bounded DOCX and XLSX packages', async
     URL:{createObjectURL(blob){return blob;},revokeObjectURL(){}}
   });
   const compiled = stripTypeScriptTypes(source.slice(start,end) + '\n' + source.slice(exportStart,exportEnd) +
-    '\nglobalThis.exportNativeOffice = exportNativeOffice;\nglobalThis.createWordBlob = createWordBlob;\nglobalThis.createExcelBlob = createExcelBlob;\nglobalThis.buildWordExportBlocks = buildWordExportBlocks;');
+    '\nglobalThis.exportNativeOffice = exportNativeOffice;\nglobalThis.createWordBlob = createWordBlob;\nglobalThis.createExcelBlob = createExcelBlob;\nglobalThis.buildWordExportBlocks = buildWordExportBlocks;\nglobalThis.nativeDelimitedBlocks = nativeDelimitedBlocks;');
   vm.runInContext(compiled,context);
   async function entries(blob) {
     const buffer=Buffer.from(await blob.arrayBuffer());
@@ -179,8 +179,26 @@ test('native Office export generates real bounded DOCX and XLSX packages', async
   await context.exportNativeOffice('docx');
   assert.match(errors.at(-1),/1 million character limit/);
   assert.equal(downloads.length,2);
+  // Native export must retain explicit columns without converting ordinary
+  // prose, a single tab-separated line or inconsistent rows into a table.
+  const nativeBlocks=context.nativeDelimitedBlocks(['REPORT','Item\tQty','Valve\t4','Note with | pipe','Single\trow']);
+  assert.equal(JSON.stringify(nativeBlocks.map(b=>b.kind)),JSON.stringify(['paragraph','table','paragraph','paragraph']));
+  assert.equal(JSON.stringify(nativeBlocks[1].rows),JSON.stringify([['Item','Qty'],['Valve','4']]));
+  context.officeRange='1';
+  fixture[0]='REPORT\nItem\tQty\tUnit\nValve\t4\tEA\nNotes remain prose';
+  await context.exportNativeOffice('docx');
+  const nativeWord=(await entries(downloads.at(-1).url)).get('word/document.xml');
+  assert.match(nativeWord,/<w:tbl>/);
+  assert.equal((nativeWord.match(/<w:tc>/g)||[]).length,6);
+  assert.ok(nativeWord.indexOf('REPORT')<nativeWord.indexOf('<w:tbl>'));
+  assert.ok(nativeWord.indexOf('Notes remain prose')>nativeWord.indexOf('</w:tbl>'));
+  await context.exportNativeOffice('xlsx');
+  const nativeExcel=(await entries(downloads.at(-1).url)).get('xl/worksheets/sheet1.xml');
+  assert.match(nativeExcel,/<c r="B3"[^>]*><is><t[^>]*>Qty<\/t>/);
+  assert.match(nativeExcel,/<c r="C4"[^>]*><is><t[^>]*>EA<\/t>/);
+  assert.equal(downloads.length,4);
   fixture[0]='test';
   context.api.extractPdfPageText=async()=>{context.officeCancelRef.current=true;return 'test';};
   await context.exportNativeOffice('xlsx');
-  assert.equal(downloads.length,2,'Cancelled export must not download an incomplete file.');
+  assert.equal(downloads.length,4,'Cancelled export must not download an incomplete file.');
 });

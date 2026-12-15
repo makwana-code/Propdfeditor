@@ -597,6 +597,29 @@ function buildWordExportBlocks(lines:Array<{cells:Array<{x:number;text:string;ri
   flush();
   return blocks;
 }
+// Native text extraction does not supply page geometry. Only promote explicit
+// tab-delimited rows with consistent column counts; never infer tables from
+// ordinary spaces or isolated pipe characters in prose.
+function nativeDelimitedBlocks(lines:string[]):WordExportBlock[] {
+  const blocks:WordExportBlock[]=[];
+  let pending:string[][]=[];
+  let originals:string[]=[];
+  let columns=0;
+  const flush=()=>{
+    if(pending.length>=2) blocks.push({kind:'table',rows:pending});
+    else for(const text of originals) blocks.push({kind:'paragraph',text});
+    pending=[];originals=[];columns=0;
+  };
+  for(const line of lines){
+    const cells=line.split('\t').map(value=>value.trim());
+    const valid=cells.length>=2&&cells.length<=63&&cells.filter(Boolean).length>=2;
+    if(!valid){flush();blocks.push({kind:'paragraph',text:line});continue;}
+    if(columns&&columns!==cells.length)flush();
+    columns=cells.length;pending.push(cells);originals.push(line);
+  }
+  flush();
+  return blocks;
+}
 function createWordBlob(pages: WordExportPage[]) {
   const geometry=(page:WordExportPage)=>{
     const twips=(value:number|undefined,fallback:number)=>typeof value==='number'&&Number.isFinite(value)&&value>0?Math.max(1440,Math.min(31680,Math.round(value*20))):fallback;
@@ -1128,7 +1151,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     officeCancelRef.current = false;
     setOfficeExporting(true); setBusy(true); setTextBusy(true); setError('');
     try {
-      const pages: Array<{page:number;lines:string[]}> = [];
+      const pages: WordExportPage[] = [];
       let chars = 0;
       let lineCount = 0;
       for (let n = first; n <= last; n++) {
@@ -1150,18 +1173,18 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
         if (format === 'xlsx' && lines.some(line => line.length > 32767)) {
           throw new Error('A line exceeds the Excel cell limit. Export to Word instead.');
         }
-        pages.push({page:n,lines});
+        pages.push({page:n,lines,blocks:nativeDelimitedBlocks(lines)});
       }
       if (!chars) throw new Error('No selectable text. Run offline OCR on the required scanned pages first.');
       const base = opened.name.replace(/\.pdf$/i, '') || 'converted';
       const blob = format === 'docx' ? createWordBlob(pages) : createExcelBlob(
-        pages.map(item => ({page:item.page,rows:[['Page '+item.page],...item.lines.map(line=>[line])]}))
+        pages.map(item => ({page:item.page,rows:[['Page '+item.page],...(item.blocks||[]).flatMap(block=>block.kind==='table'?block.rows:[[block.text]])]}))
       );
       if (officeCancelRef.current || revision !== ocrRevisionRef.current) {
         setStatus('Office export cancelled.'); return;
       }
       downloadOfficeFile(blob, base + '-pages-' + first + '-' + last + '.' + format);
-      setStatus('Editable text export generated: ' + pages.length + ' pages, ' + chars.toLocaleString() + ' characters. Original layout and tables are not preserved.');
+      setStatus('Editable text export generated: ' + pages.length + ' pages, ' + chars.toLocaleString() + ' characters. Consistent tab-delimited tables are editable; original visual layout and other table structures are not guaranteed.');
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setOfficeExporting(false); setTextBusy(false); setBusy(false); }
   }
