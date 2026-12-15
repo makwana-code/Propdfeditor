@@ -79,6 +79,8 @@ jobs:
             Copy-Item -Destination desktop/native/bin/ -Force
       - name: Verify native PDFium open and page rendering
         run: node desktop/native/smoke-test.cjs
+      - name: Inspect redaction output with independent PDF.js parser
+        run: node --test desktop/redaction-independent.test.cjs
       - name: Benchmark dense 1 GiB PDF with page-referenced image data
         run: node desktop/native/dense-pdf-benchmark.cjs 1
       - name: Test Electron PDF editing IPC, page operations and crash recovery
