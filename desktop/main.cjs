@@ -909,6 +909,9 @@ ipcMain.handle('desktop:close-pdf', async (event, documentId) => {
   const document = getDocument(event, documentId);
   await persistDocumentSession(document);
   openDocuments.delete(documentId);
+  for (const key of pageTextCache.keys()) {
+    if (JSON.parse(key)[0] === documentId) pageTextCache.delete(key);
+  }
   await document.handle.close();
   return true;
 });
@@ -930,19 +933,23 @@ ipcMain.handle('desktop:extract-pdf-page-text', async (event, documentId, pageIn
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
   // Cache only in memory for now: PDF text can contain confidential information.
   // Version identity prevents reuse after edits, undo, redo or external changes.
-  const before = await fs.stat(document.path, { bigint: true });
-  const key = JSON.stringify([document.path, String(before.size), String(before.mtimeNs), String(before.ctimeNs), pageIndex]);
+  const sourcePath = document.path;
+  const before = await fs.stat(sourcePath, { bigint: true });
+  const key = JSON.stringify([documentId, sourcePath, String(before.size), String(before.mtimeNs), String(before.ctimeNs), pageIndex]);
   const cached = pageTextCache.get(key);
   if (cached !== undefined) {
     pageTextCache.delete(key);
     pageTextCache.set(key, cached);
     return cached;
   }
-  const output = await runNativeEngine(['text', document.path, String(pageIndex)]);
+  const output = await runNativeEngine(['text', sourcePath, String(pageIndex)]);
   if (Buffer.byteLength(output, 'utf8') > 2 * 1024 * 1024) {
     throw new Error('Extracted page text exceeds the 2 MB transfer limit.');
   }
-  const after = await fs.stat(document.path, { bigint: true });
+  const after = await fs.stat(sourcePath, { bigint: true });
+  if (openDocuments.get(documentId) !== document || document.path !== sourcePath || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) {
+    throw new Error('PDF changed during text extraction. Please retry.');
+  }
   if (before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs) {
     pageTextCache.set(key, output);
     // At most 16 pages, each limited to 2 MB UTF-8.
