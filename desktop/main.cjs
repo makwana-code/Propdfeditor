@@ -660,7 +660,7 @@ ipcMain.handle('desktop:add-positioned-ocr', async (event, documentId, pageIndex
     const info = JSON.parse(await runNativeEngine(['info', document.path]));
     if (pageIndex >= info.pageCount) throw new Error('Page number is outside this PDF.');
     const report = JSON.parse(await runNativeEngine(['add-positioned-ocr', document.path, temporaryPath, String(pageIndex), ...args]));
-    if (!report.saved || report.wordCount !== words.length) throw new Error('Native OCR word count mismatch.');
+    if (!report.saved || report.wordCount !== words.length || report.geometryAuditPassed !== true || report.page !== pageIndex) throw new Error('Native OCR geometry audit or word count validation failed.');
     const exportedInfo = JSON.parse(await runNativeEngine(['info', temporaryPath]));
     if (exportedInfo.pageCount !== info.pageCount) throw new Error('Export validation failed: page count changed.');
     const exportedText = await runNativeEngine(['text', temporaryPath, String(pageIndex)]);

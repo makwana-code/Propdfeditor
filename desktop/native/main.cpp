@@ -455,8 +455,15 @@ int wmain(int argc, wchar_t** argv) {
     auto setMode = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT,int)>(GetProcAddress(pdf.dll,"FPDFTextObj_SetTextRenderMode"));
     auto bounds = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT,float*,float*,float*,float*)>(GetProcAddress(pdf.dll,"FPDFPageObj_GetBounds"));
     auto deviceToPage = reinterpret_cast<int (__cdecl *)(FPDF_PAGE,int,int,int,int,int,int,int,double*,double*)>(GetProcAddress(pdf.dll,"FPDF_DeviceToPage"));
+    auto getMode = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT)>(GetProcAddress(pdf.dll,"FPDFTextObj_GetTextRenderMode"));
+    auto countObjects = reinterpret_cast<int (__cdecl *)(FPDF_PAGE)>(GetProcAddress(pdf.dll,"FPDFPage_CountObjects"));
+    auto getObject = reinterpret_cast<FPDF_PAGEOBJECT (__cdecl *)(FPDF_PAGE,int)>(GetProcAddress(pdf.dll,"FPDFPage_GetObject"));
+    auto getType = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT)>(GetProcAddress(pdf.dll,"FPDFPageObj_GetType"));
+    auto getText = reinterpret_cast<unsigned long (__cdecl *)(FPDF_PAGEOBJECT,FPDF_TEXTPAGE,unsigned short*,unsigned long)>(GetProcAddress(pdf.dll,"FPDFTextObj_GetText"));
+    struct ExpectedWord { std::wstring text; double left,bottom,right,top; };
+    std::vector<ExpectedWord> expected;
     page = pdf.LoadPage(document,(int)index);
-    if (!page || !setMode || !bounds || !deviceToPage || pdf.PageGetRotation(page)!=0) {
+    if (!page || !setMode || !bounds || !deviceToPage || !getMode || !countObjects || !getObject || !getType || !getText || pdf.PageGetRotation(page)!=0) {
       fail("POSITIONED_OCR_REQUIRES_UNROTATED_PAGE_AND_API"); cleanup(); return 70;
     }
     for (int i=5;i<argc;i+=5) {
@@ -487,7 +494,9 @@ int wmain(int argc, wchar_t** argv) {
       const double sx=(right-left)/(r-l),sy=(top-bottom)/(t-b);
       pdf.PageObjTransform(object,sx,0,0,sy,left-sx*l,bottom-sy*b);
       pdf.PageInsertObject(page,object);
+      expected.push_back({word,left,bottom,right,top});
     }
+    const int sourcePageCount=pdf.GetPageCount(document);
     if(!pdf.PageGenerateContent(page)){fail("OCR_CONTENT_GENERATION_FAILED");cleanup();return 71;}
     const std::string outputPath=toUtf8(argv[3]);
     FILE* output=nullptr;
@@ -496,9 +505,49 @@ int wmain(int argc, wchar_t** argv) {
     FileWriterContext writer{{1,writePdfBlock},output,false};
     const int saved=pdf.SaveAsCopy(document,&writer.interface,0);
     const int flushed=std::fflush(output),closed=std::fclose(output);
-    cleanup();
-    if(!saved||writer.failed||flushed!=0||closed!=0){std::remove(outputPath.c_str());fail("PDF_SAVE_FAILED");return 18;}
-    std::cout << "{\"saved\":true,\"page\":" << index << ",\"wordCount\":" << words << "}" << std::endl;
+    pdf.ClosePage(page); page=nullptr;
+    pdf.CloseDocument(document);
+    if(!saved||writer.failed||flushed!=0||closed!=0){
+      pdf.DestroyLibrary();std::remove(outputPath.c_str());fail("PDF_SAVE_FAILED");return 18;
+    }
+    // Inspect the serialized PDF, not just the objects in the editing session.
+    FPDF_DOCUMENT reopened=pdf.LoadDocument(outputPath.c_str(),nullptr);
+    FPDF_PAGE inspected=reopened && pdf.GetPageCount(reopened)==sourcePageCount ? pdf.LoadPage(reopened,(int)index) : nullptr;
+    FPDF_TEXTPAGE inspectedText=inspected?pdf.TextLoadPage(inspected):nullptr;
+    const int objectCount=inspected?countObjects(inspected):0;
+    std::vector<bool> matched(expected.size(),false);
+    int matchedCount=0;
+    if(inspectedText && objectCount>=words && objectCount<=1000000){
+      for(int objectIndex=0;objectIndex<objectCount && matchedCount<words;objectIndex++){
+        auto candidate=getObject(inspected,objectIndex);
+        if(!candidate||getType(candidate)!=1||getMode(candidate)!=3)continue;
+        const unsigned long length=getText(candidate,inspectedText,nullptr,0);
+        if(length<2||length>202||length%2)continue;
+        std::vector<unsigned short> value(length/2+1,0);
+        if(getText(candidate,inspectedText,value.data(),length)!=length)continue;
+        const std::wstring actual(reinterpret_cast<const wchar_t*>(value.data()));
+        float left=0,bottom=0,right=0,top=0;
+        if(!bounds(candidate,&left,&bottom,&right,&top)||!std::isfinite(left)||!std::isfinite(bottom)||!std::isfinite(right)||!std::isfinite(top))continue;
+        for(size_t i=0;i<expected.size();i++){
+          const auto& word=expected[i];
+          // Allow a small serialization/metric tolerance. This is geometric
+          // verification, not a claim of OCR recognition accuracy.
+          const double xTolerance=std::max(1.5,(word.right-word.left)*0.05);
+          const double yTolerance=std::max(1.5,(word.top-word.bottom)*0.05);
+          if(!matched[i]&&actual==word.text&&
+             std::abs(left-word.left)<=xTolerance&&std::abs(right-word.right)<=xTolerance&&
+             std::abs(bottom-word.bottom)<=yTolerance&&std::abs(top-word.top)<=yTolerance){
+            matched[i]=true;matchedCount++;break;
+          }
+        }
+      }
+    }
+    if(inspectedText)pdf.TextClosePage(inspectedText);
+    if(inspected)pdf.ClosePage(inspected);
+    if(reopened)pdf.CloseDocument(reopened);
+    pdf.DestroyLibrary();
+    if(matchedCount!=words){std::remove(outputPath.c_str());fail("POSITIONED_OCR_GEOMETRY_AUDIT_FAILED");return 72;}
+    std::cout << "{\"saved\":true,\"page\":" << index << ",\"wordCount\":" << words << ",\"geometryAuditPassed\":true}" << std::endl;
     return 0;
   }
 

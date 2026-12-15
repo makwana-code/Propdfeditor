@@ -166,13 +166,23 @@ try {
   execFileSync(exe, ['add-text', pdf, editedPdf, '0', '30', '40', '14', 'Inserted by offline editor'], { encoding: 'utf8' });
   const positioned = path.join(dir,'positioned-ocr.pdf');
   const positionedReport=JSON.parse(execFileSync(exe,['add-positioned-ocr',pdf,positioned,'0','0.1','0.1','0.3','0.18','OCRFIRST','0.5','0.7','0.8','0.79','OCRSECOND'],{encoding:'utf8'}).trim());
-  if(!positionedReport.saved||positionedReport.wordCount!==2)throw new Error('Positioned OCR batch failed.');
+  if(!positionedReport.saved||positionedReport.wordCount!==2||positionedReport.geometryAuditPassed!==true)throw new Error('Positioned OCR batch or geometry audit failed.');
   const positionedText=execFileSync(exe,['text',positioned,'0'],{encoding:'utf8'});
   if(!positionedText.includes('OCRFIRST')||!positionedText.includes('OCRSECOND'))throw new Error('Positioned OCR words missing.');
   const beforeOcr=path.join(dir,'before-positioned.ppm'),afterOcr=path.join(dir,'after-positioned.ppm');
   execFileSync(exe,['render',pdf,'0',beforeOcr],{encoding:'utf8'});
   execFileSync(exe,['render',positioned,'0',afterOcr],{encoding:'utf8'});
   if(!fs.readFileSync(beforeOcr).equals(fs.readFileSync(afterOcr)))throw new Error('Invisible positioned OCR changed visible rendering.');
+  const invalidOcr=path.join(dir,'invalid-positioned.pdf');
+  let invalidRejected=false;
+  try{execFileSync(exe,['add-positioned-ocr',pdf,invalidOcr,'0','0.6','0.1','0.3','0.18','INVALID'],{encoding:'utf8'});}
+  catch(error){invalidRejected=String(error.stderr||'').includes('INVALID_OCR_WORD');}
+  if(!invalidRejected||fs.existsSync(invalidOcr))throw new Error('Invalid positioned OCR rectangle produced an output.');
+  const beforePositioned=fs.readFileSync(positioned);
+  let overwriteRejected=false;
+  try{execFileSync(exe,['add-positioned-ocr',pdf,positioned,'0','0.1','0.1','0.3','0.18','OTHER'],{encoding:'utf8'});}
+  catch(error){overwriteRejected=String(error.stderr||'').includes('OUTPUT_CREATE_FAILED');}
+  if(!overwriteRejected||!fs.readFileSync(positioned).equals(beforePositioned))throw new Error('Positioned OCR did not preserve an existing destination.');
   const rotatedPdf = path.join(dir, 'rotated.pdf');
   execFileSync(exe, ['rotate', pdf, rotatedPdf, '0', '1'], { encoding: 'utf8' });
   const rotation = JSON.parse(execFileSync(exe, ['rotation', rotatedPdf, '0'], { encoding: 'utf8' }).trim());
