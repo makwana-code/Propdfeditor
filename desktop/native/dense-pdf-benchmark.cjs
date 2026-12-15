@@ -27,6 +27,14 @@ const imageLength = dimension * dimension * 3;
 const count = Math.ceil(requested * GiB / imageLength);
 const fontId = 3 + count * 3;
 const xrefId = fontId + 1;
+const pageOffsets = [];
+let stage = 'generate';
+let currentPage = null;
+let sizeBytes = null;
+let generationMs = null;
+let openMetrics = null;
+let openMs = null;
+const samples = [];
 const colors = index => [40 + index % 150, 60 + (index * 3) % 140, 80 + (index * 7) % 130];
 
 function generate() {
@@ -54,6 +62,7 @@ function generate() {
     const pixels = Buffer.allocUnsafe(imageLength);
     for (let index = 0; index < count; index++) {
       const pageId = 3 + index * 3, imageId = pageId + 1, contentId = pageId + 2;
+      pageOffsets[index] = position;
       object(pageId, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 ' + fontId + ' 0 R >> /XObject << /Im1 ' + imageId + ' 0 R >> >> /Contents ' + contentId + ' 0 R >>');
       crypto.randomFillSync(pixels);
       const rgb = colors(index);
@@ -116,17 +125,22 @@ function verifyMemory(metrics) {
 try {
   const start=performance.now();
   generate();
-  const sizeBytes=fs.statSync(pdf).size;
-  const generationMs=Math.round(performance.now()-start);
+  sizeBytes=fs.statSync(pdf).size;
+  generationMs=Math.round(performance.now()-start);
   assert.ok(sizeBytes>=requested*GiB);
+  stage='open';
   const opened=run(['info',pdf]);
   const info=JSON.parse(opened.output);
+  openMs=opened.elapsedMs;
+  openMetrics={pageCount:info.pageCount,peakWorkingSetBytes:info.peakWorkingSetBytes,privateBytes:info.privateBytes};
   assert.equal(info.pageCount,count);verifyMemory(info);
-  const samples=[];
   for(const index of [...new Set([count-1,0,Math.floor(count/2)])]) {
+    currentPage=index+1;
+    stage='sample-text';
     const text=run(['text',pdf,String(index)]);
     assert.ok(text.output.includes('DENSE-PAGE-'+String(index+1).padStart(6,'0')), 'Incorrect page text.');
     const ppm=path.join(dir,'page-'+index+'.ppm');
+    stage='sample-render';
     const rendered=run(['render',pdf,String(index),ppm]);
     const metrics=JSON.parse(rendered.output);
     assert.equal(metrics.width,300);assert.equal(metrics.height,200);verifyMemory(metrics);
@@ -140,22 +154,30 @@ try {
   }
   let edit=null;
   if(editRequested){
+    stage='source-hash';
+    currentPage=null;
     const sourceHash=hashFile(pdf);
     const target=count-1;
     const edited=path.join(dir,'dense-edited.pdf');
     const added='PROPDF-DENSE-EDIT-VALIDATION';
+    currentPage=target+1;
+    stage='edit-export';
     const operation=run(['add-text',pdf,edited,String(target),'24','25','12',added]);
     assert.equal(JSON.parse(operation.output).saved,true,'Native edit was not saved.');
     const editedSize=fs.statSync(edited).size;
     assert.ok(editedSize>0,'Edited PDF was empty.');
+    stage='edit-reopen';
     const reopened=run(['info',edited]);
     const editedInfo=JSON.parse(reopened.output);
     assert.equal(editedInfo.pageCount,count,'Page count changed after editing.');
     verifyMemory(editedInfo);
+    stage='verify-edited-text';
     const targetText=run(['text',edited,String(target)]).output;
     assert.ok(targetText.includes(added)&&targetText.includes('DENSE-PAGE-'+String(target+1).padStart(6,'0')),'Added or original target text missing.');
     const unchanged=[];
     for(const index of [...new Set([0,Math.floor(count/2)])]){
+      stage='verify-unchanged-page';
+      currentPage=index+1;
       const originalText=run(['text',pdf,String(index)]).output;
       const exportedText=run(['text',edited,String(index)]).output;
       assert.equal(exportedText,originalText,'Unedited page text changed.');
@@ -165,13 +187,36 @@ try {
       assert.ok(fs.readFileSync(ppm).equals(fs.readFileSync(path.join(dir,'page-'+index+'.ppm'))),'Unedited page artwork changed.');
       unchanged.push(index+1);
     }
+    stage='verify-edited-render';
+    currentPage=target+1;
     const targetPpm=path.join(dir,'edited-target.ppm');
     const render=JSON.parse(run(['render',edited,String(target),targetPpm]).output);
     verifyMemory(render);
     assert.ok(!fs.readFileSync(targetPpm).equals(fs.readFileSync(path.join(dir,'page-'+target+'.ppm'))),'Added text did not change target rendering.');
+    stage='verify-source-hash';
+    currentPage=null;
     const sourceHashAfter=hashFile(pdf);
     assert.equal(sourceHashAfter,sourceHash,'Editing modified the original large PDF.');
     edit={passed:true,targetPage:target+1,unchangedPages:unchanged,sourceHash,sourceHashAfter,editedSizeBytes:editedSize,editMs:operation.elapsedMs,reopenMs:reopened.elapsedMs,reopenPeakWorkingSetBytes:editedInfo.peakWorkingSetBytes,temporaryPdfBytes:sizeBytes+editedSize};
   }
   console.log(JSON.stringify({test:'dense-referenced-image-pdf',requestedGiB:requested,sizeBytes,pageCount:count,generationMs,openMs:opened.elapsedMs,openPeakWorkingSetBytes:info.peakWorkingSetBytes,openPrivateBytes:info.privateBytes,samples,edit,temporaryPdfBytes:edit?edit.temporaryPdfBytes:sizeBytes,passed:true},null,2));
+} catch (error) {
+  // Preserve measured evidence even if PDFium rejects a high-offset page.
+  // Do not report a failed benchmark as successful or retain large fixtures.
+  const offset=currentPage===null ? null : (pageOffsets[currentPage-1] ?? null);
+  const rawStderr=String(error.stderr ?? '');
+  const safeMessage=String(error.message ?? error).split(dir).join('<fixture>').slice(0,1000);
+  console.log(JSON.stringify({
+    test:'dense-referenced-image-pdf',requestedGiB:requested,sizeBytes,
+    pageCount:count,generationMs,openMs,openMetrics,samples,editRequested,
+    passed:false, failure:{
+      stage,page:currentPage,pageObjectOffsetBytes:offset,
+      exceedsUint32:offset===null ? null : offset>0xffffffff,
+      nativeExitCode:typeof error.status==='number' ? error.status : null,
+      code:error.code ?? null,
+      message:safeMessage,
+      stderr:rawStderr.split(dir).join('<fixture>').slice(0,1000)
+    }
+  },null,2));
+  process.exitCode=1;
 } finally { fs.rmSync(dir,{recursive:true,force:true}); }
