@@ -895,6 +895,46 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     assert.deepEqual(await fs.readFile(after),await fs.readFile(before),language+' searchable export changed scan pixels');
     assert.deepEqual(await fs.readFile(scanned),sourceBefore,language+' source scan changed');
     console.log('Actual '+language+' full editor Unicode searchable export and scan pixel preservation passed.');
+    // The unchanged export above is the baseline; now edit an actual recognized
+    // line, export again and independently verify logical text and changed pixels.
+    const replacementText=language==='hin'?'नई सूचना':'નવી માહિતી';
+    const editedBytes=await evaluate(page.webSocketDebuggerUrl,'('+async function({language,expected,replacementText}){
+      const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;const status=document.querySelector('.studio-statusbar')?.textContent||'';if(/OCR failed:|PDF export failed|requires a local Unicode TTF/i.test(status))throw Error(status);await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};
+      const close=[...document.querySelectorAll('.ocr-original-pane button')].find(b=>b.textContent.trim()==='Close comparison');
+      if(close)close.click();
+      const hit=await wait(()=>[...document.querySelectorAll('.source-text-hit')].find(el=>el.title.startsWith('Original text:')&&el.title.normalize('NFC').includes(expected.normalize('NFC'))&&el.getBoundingClientRect().width>0),'Indic recognized line unavailable');
+      hit.click();
+      const area=await wait(()=>document.querySelector('.pdf-annotation textarea'),'Indic OCR editor unavailable');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(area,replacementText);
+      area.dispatchEvent(new Event('input',{bubbles:true}));
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const done=await wait(()=>area.closest('.pdf-annotation')?.querySelector('.text-edit-done'),'Indic edit Done unavailable');
+      done.click();
+      await wait(()=>!document.querySelector('.pdf-annotation textarea')&&[...document.querySelectorAll('.committed-text')].some(el=>el.textContent===replacementText),'Indic replacement not committed');
+      const convert=[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Convert');
+      if(!convert)throw Error('Convert tab unavailable');convert.click();
+      const download=await wait(()=>{const b=document.querySelector('[data-tool="Download"] button');return b&&!b.disabled?b:null;},'Indic edited download unavailable');
+      const previousUrl=document.querySelector('.download-retry-link')?.href;
+      download.click();
+      const url=await wait(()=>{const a=document.querySelector('.download-retry-link');return a?.download===language+'-image-only-edited.pdf'&&a.href!==previousUrl?a.href:null;},'Fresh Indic edited export unavailable');
+      const bytes=new Uint8Array(await (await fetch(url)).arrayBuffer());
+      if(bytes.length<100||bytes.length>25*1024*1024)throw Error('Unexpected Indic edited export size');
+      let binary='';for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
+      return btoa(binary);
+    }.toString()+')('+JSON.stringify({language,expected,replacementText})+')',180000);
+    const editedOutput=save(language+'-actual-edited-full-editor.pdf');
+    await fs.writeFile(editedOutput,Buffer.from(editedBytes,'base64'));
+    assert.equal(JSON.parse(execFileSync(nativeExe,['info',editedOutput],{encoding:'utf8'})).pageCount,1);
+    const editedText=execFileSync(nativeExe,['text',editedOutput,'0'],{encoding:'utf8'}).normalize('NFC');
+    assert.ok(editedText.includes(replacementText.normalize('NFC')),language+' edited logical Unicode mismatch: '+editedText);
+    const expectedWord=expected.normalize('NFC');
+    assert.ok(editedText.split(expectedWord).length<extracted.split(expectedWord).length,language+' obsolete OCR word remains searchable');
+    const editedPixels=save(language+'-edited-pixels.ppm');
+    execFileSync(nativeExe,['render',editedOutput,'0',editedPixels]);
+    assert.notDeepEqual(await fs.readFile(editedPixels),await fs.readFile(before),language+' edit did not visibly change scan');
+    assert.deepEqual(await fs.readFile(scanned),sourceBefore,language+' edited export changed original source');
+    console.log('Actual '+language+' visible OCR edit, Unicode round-trip and source preservation passed.');
+
   }
   const closed=await evaluate(page.webSocketDebuggerUrl,'(async()=>{const id='+id+';const concurrent=await Promise.all([window.proPdfDesktop.closePdf(id),window.proPdfDesktop.closePdf(id)]);const again=await window.proPdfDesktop.closePdf(id);let rejected=false;try{await window.proPdfDesktop.getPdfInfo(id);}catch(e){rejected=String(e).includes("session is no longer available");}return {concurrent,again,rejected};})()');
   assert.deepEqual(closed,{concurrent:[true,true],again:true,rejected:true});
