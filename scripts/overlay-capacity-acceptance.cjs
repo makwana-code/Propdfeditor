@@ -110,28 +110,25 @@ function generate() {
   } finally { fs.closeSync(fd); }
 }
 
-// Fixture-specific overlay: the synthetic document uses a 300 x 200 point
-// unrotated MediaBox. This is deliberately not a generic production editor.
-function makeOverlay(file, text) {
-  assert.match(text,/^[A-Z0-9-]+$/);
-  const content='q BT /F1 12 Tf 0 0 0 rg 24 25 Td ('+text+') Tj ET Q\n';
-  const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Count 1 /Kids [3 0 R] >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>','<< /Length '+Buffer.byteLength(content,'ascii')+' >>\nstream\n'+content+'endstream'];
-  let data='%PDF-1.4\n', offsets=[0];
-  for(let i=0;i<objects.length;i++){offsets.push(Buffer.byteLength(data,'ascii'));data+=(i+1)+' 0 obj\n'+objects[i]+'\nendobj\n';}
-  const xref=Buffer.byteLength(data,'ascii');
-  data+='xref\n0 6\n0000000000 65535 f \n'+offsets.slice(1).map(x=>String(x).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n';
-  fs.writeFileSync(file,data,{flag:'wx',encoding:'ascii'});
-}
-function overlayEdit(edited,target,added){
+// Exercise the reusable overlay code and independently inspect real page geometry
+// before writing. This is still an experimental additive-only acceptance path.
+const {buildTextOverlay}=require('../desktop/native-text-overlay.cjs');
+const {inspectOverlayTarget}=require('../desktop/native-overlay-inspection.cjs');
+async function overlayEdit(edited,target,added){
   const overlay=path.join(dir,'overlay.pdf');
-  makeOverlay(overlay,added);
+  const geometry=JSON.parse(run(['page-geometry',pdf,String(target)]).output);
+  const inspectStarted=performance.now();
+  const dimensions=await inspectOverlayTarget(qpdf,pdf,target,count,geometry);
+  const inspectionMs=Math.round(performance.now()-inspectStarted);
+  assert.equal(dimensions.pageIndex,target);
+  fs.writeFileSync(overlay,buildTextOverlay({...dimensions,x:24,y:25,fontSize:12,text:added}),{flag:'wx',encoding:'ascii'});
   const config=path.join(dir,'overlay-process.json');
   const args=[pdf,'--stream-data=preserve','--object-streams=preserve','--decode-level=none','--overlay',overlay,'--to='+String(target+1),'--from=1','--',edited];
   fs.writeFileSync(config,JSON.stringify({exe:qpdf,args,timeoutMs:40*60*1000}));
   const measured=JSON.parse(execFileSync('pwsh',['-NoProfile','-NonInteractive','-File',path.join(__dirname,'measure-native-edit.ps1'),'-Config',config],{encoding:'utf8',timeout:41*60*1000,maxBuffer:4*1024**2}));
   assert.ok(measured.samples>0&&measured.peakWorkingSetBytes>0&&measured.peakPrivateBytesSampled>0,'Missing overlay memory measurements');
   assert.equal(measured.exitCode,0,'QPDF overlay failed: '+measured.stderr);
-  return {elapsedMs:measured.elapsedMs,peakWorkingSetBytes:measured.peakWorkingSetBytes,peakPrivateBytesSampled:measured.peakPrivateBytesSampled,memorySamples:measured.samples};
+  return {elapsedMs:measured.elapsedMs,inspectionMs,geometryVerified:true,peakWorkingSetBytes:measured.peakWorkingSetBytes,peakPrivateBytesSampled:measured.peakPrivateBytesSampled,memorySamples:measured.samples};
 }
 function run(args) {
   const start = performance.now();
@@ -166,6 +163,7 @@ function verifyMemory(metrics) {
   assert.ok(metrics.memoryMeasured && metrics.peakWorkingSetBytes>0 && metrics.privateBytes>0, 'Missing process memory metrics.');
   assert.ok(metrics.peakWorkingSetBytes<=2*GiB && metrics.privateBytes<=2*GiB, 'Native memory exceeded 2 GiB benchmark ceiling.');
 }
+async function main(){
 try {
   const start=performance.now();
   generate();
@@ -206,7 +204,7 @@ try {
     const added='PROPDF-DENSE-EDIT-VALIDATION';
     currentPage=target+1;
     stage='edit-export';
-    const operation=overlayEdit(edited,target,added);
+    const operation=await overlayEdit(edited,target,added);
     const editedSize=fs.statSync(edited).size;
     assert.ok(editedSize>0,'Edited PDF was empty.');
     stage='edit-reopen';
@@ -240,7 +238,7 @@ try {
     currentPage=null;
     const sourceHashAfter=hashFile(pdf);
     assert.equal(sourceHashAfter,sourceHash,'Editing modified the original large PDF.');
-    edit={passed:true,saveMode:'experimental-qpdf-overlay',targetPage:target+1,unchangedPages:unchanged,sourceHash,sourceHashAfter,editedSizeBytes:editedSize,editMs:operation.elapsedMs,editPeakWorkingSetBytes:operation.peakWorkingSetBytes,editPeakPrivateBytesSampled:operation.peakPrivateBytesSampled,editMemorySamples:operation.memorySamples,reopenMs:reopened.elapsedMs,reopenPeakWorkingSetBytes:editedInfo.peakWorkingSetBytes,temporaryPdfBytes:sizeBytes+editedSize};
+    edit={passed:true,saveMode:'experimental-qpdf-overlay',targetPage:target+1,unchangedPages:unchanged,sourceHash,sourceHashAfter,editedSizeBytes:editedSize,editMs:operation.elapsedMs,geometryVerified:operation.geometryVerified,geometryInspectionMs:operation.inspectionMs,editPeakWorkingSetBytes:operation.peakWorkingSetBytes,editPeakPrivateBytesSampled:operation.peakPrivateBytesSampled,editMemorySamples:operation.memorySamples,reopenMs:reopened.elapsedMs,reopenPeakWorkingSetBytes:editedInfo.peakWorkingSetBytes,temporaryPdfBytes:sizeBytes+editedSize};
   }
   console.log(JSON.stringify({test:'combined-overlay-capacity',requestedGiB:requested,denseImagePages:denseCount,requestedPages,sizeBytes,pageCount:count,generationMs,openMs:opened.elapsedMs,openPeakWorkingSetBytes:info.peakWorkingSetBytes,openPrivateBytes:info.privateBytes,samples,edit,temporaryPdfBytes:edit?edit.temporaryPdfBytes:sizeBytes,passed:true},null,2));
 } catch (error) {
@@ -263,3 +261,5 @@ try {
   },null,2));
   process.exitCode=1;
 } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});
