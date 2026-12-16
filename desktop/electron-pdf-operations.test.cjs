@@ -807,6 +807,45 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   }.toString()+')()',180000);
   assert.match(fullEditorResult.recognized,/PAGE\s+ONE/i);
   console.log('Full editor scanned-image OCR and editable line/search index passed.');
+  // Edit the recognized line through the actual UI, commit it, and reopen
+  // the downloaded PDF using the independent native parser and renderer.
+  const scanBeforeEdit=await fs.readFile(scanPdf);
+  const editedScanBytes=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;const status=document.querySelector('.studio-statusbar')?.textContent||'';if(/OCR failed:|PDF export failed/i.test(status))throw Error(status);await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};
+    const close=[...document.querySelectorAll('.ocr-original-pane button')].find(b=>b.textContent.trim()==='Close comparison');
+    if(close)close.click();
+    const hit=await wait(()=>[...document.querySelectorAll('.source-text-hit')].find(el=>/Original text:\s*PAGE\s+ONE\b/i.test(el.title)&&el.getBoundingClientRect().width>0),'Recognized editable line not available');
+    hit.click();
+    const area=await wait(()=>document.querySelector('.pdf-annotation textarea'),'OCR text editor did not open');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(area,'EDIT TEST');
+    area.dispatchEvent(new Event('input',{bubbles:true}));
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const done=await wait(()=>area.closest('.pdf-annotation')?.querySelector('.text-edit-done'),'OCR edit Done button unavailable');
+    done.click();
+    await wait(()=>!document.querySelector('.pdf-annotation textarea')&&[...document.querySelectorAll('.committed-text')].some(el=>el.textContent==='EDIT TEST'),'OCR replacement not committed in editor');
+    const convert=[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Convert');
+    if(!convert)throw Error('Convert tab unavailable');convert.click();
+    const download=await wait(()=>{const b=document.querySelector('[data-tool="Download"] button');return b&&!b.disabled?b:null;},'Edited scan download unavailable');
+    download.click();
+    const url=await wait(()=>{const a=document.querySelector('.download-retry-link');return a?.download==='scanned-image-only-edited.pdf'?a.href:null;},'Edited scan export did not publish output');
+    const bytes=new Uint8Array(await (await fetch(url)).arrayBuffer());
+    if(bytes.length<100||bytes.length>25*1024*1024)throw Error('Unexpected edited scan PDF size');
+    let binary='';for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
+    return btoa(binary);
+  }.toString()+')()',180000);
+  const editedScan=save('actual-edited-scan.pdf');
+  await fs.writeFile(editedScan,Buffer.from(editedScanBytes,'base64'));
+  assert.equal(JSON.parse(execFileSync(nativeExe,['info',editedScan],{encoding:'utf8'})).pageCount,1);
+  const editedScanText=execFileSync(nativeExe,['text',editedScan,'0'],{encoding:'utf8'});
+  assert.match(editedScanText,/EDIT\s+TEST/);
+  assert.doesNotMatch(editedScanText,/\bPAGE\s+ONE\b/i,'Obsolete OCR text must not remain searchable');
+  const originalRendered=save('edit-scan-original.ppm'),editedRendered=save('edit-scan-result.ppm');
+  execFileSync(nativeExe,['render',scanPdf,'0',originalRendered]);
+  execFileSync(nativeExe,['render',editedScan,'0',editedRendered]);
+  assert.notDeepEqual(await fs.readFile(editedRendered),await fs.readFile(originalRendered),'Edited scan must visibly change');
+  assert.deepEqual(await fs.readFile(scanPdf),scanBeforeEdit,'Original image-only PDF must remain unchanged');
+  console.log('Full editor actual scanned text replacement, searchable export and original preservation passed.');
+
   // Actual multilingual searchable export: use the runner's locally installed
   // Unicode fonts (never upload or redistribute font files), then independently
   // reopen the downloaded PDF and compare both recognized text and page pixels.
