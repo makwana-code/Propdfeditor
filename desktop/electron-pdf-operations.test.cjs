@@ -224,7 +224,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   await fs.writeFile(jpegPath, Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAAB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EB//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EB//2Q==', 'base64'));
   const largePdf = path.join(temp, '150k-pages.pdf');
   makeLargePagePdf(largePdf, 150000);
-  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'ocr-ipc.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf'].map(save);
+  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'print-copy.pdf', 'ocr-ipc.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf'].map(save);
   let child = launchElectron(userData, fixture, savePaths);
   t.after(async () => {
     await killTree(child);
@@ -305,6 +305,11 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   const copiedText = execFileSync(nativeExe, ['text', save('copy.pdf'), '0'], { encoding: 'utf8' }).trim();
   assert.match(copiedText, /E2E REPLACED TEXT/);
   assert.match(copiedText, /PAGE ONE/);
+  // Exercise native printable-copy IPC, using the E2E-only shell handoff stub.
+  const printed = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; return await window.proPdfDesktop.savePdfCopy(id, true); })()');
+  assert.equal(printed.name, 'print-copy.pdf');
+  assert.equal(printed.printOpened, true);
+  assert.deepEqual(await fs.readFile(save('print-copy.pdf')), await fs.readFile(save('copy.pdf')), 'Printable copy must include the same active edited PDF version.');
   // Searchable OCR primitive: text must survive reopening without changing pixels.
   const ocrPdf = path.join(temp, 'invisible-ocr.pdf');
   const ocrBefore = path.join(temp, 'ocr-before.ppm');

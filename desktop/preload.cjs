@@ -4,7 +4,7 @@ contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
   openPrintPreview: bytes => ipcRenderer.invoke('desktop:open-print-preview', bytes),
   getSystemInfo: () => ipcRenderer.invoke('desktop:get-system-info'),
   openPdf: () => ipcRenderer.invoke('desktop:open-pdf'),
-  savePdfCopy: (documentId) => ipcRenderer.invoke('desktop:save-pdf-copy', documentId),
+  savePdfCopy: (documentId, printPreview = false) => ipcRenderer.invoke('desktop:save-pdf-copy', documentId, printPreview),
   addText: (documentId, pageIndex, x, y, fontSize, text) =>
     ipcRenderer.invoke('desktop:add-text', documentId, pageIndex, x, y, fontSize, text),
   addOcrText: (documentId, pageIndex, x, y, fontSize, text) => ipcRenderer.invoke('desktop:add-ocr-text', documentId, pageIndex, x, y, fontSize, text),

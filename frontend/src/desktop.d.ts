@@ -15,7 +15,7 @@ declare global {
         appDataPath: string;
         tempPath: string;
       }>;
-      savePdfCopy(documentId: string): Promise<null | { name: string; sizeBytes: number }>;
+      savePdfCopy(documentId: string, printPreview?: boolean): Promise<null | { name: string; sizeBytes: number; printOpened: boolean }>;
       addText(documentId: string, pageIndex: number, x: number, y: number, fontSize: number, text: string): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
       secureRedactRect(documentId: string, pageIndex: number, x: number, y: number, width: number, height: number): Promise<null | { name: string; sizeBytes: number; pageCount: number; redactedPageIndex: number; dpi: number; pageRasterized: boolean }>;
       insertImage(documentId: string, pageIndex: number, x: number, y: number, width: number, height: number): Promise<null | { name: string; sizeBytes: number; pageCount: number; imageEmbedded: true }>;

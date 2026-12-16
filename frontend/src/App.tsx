@@ -792,13 +792,14 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
-  async function saveCopy() {
+  async function saveCopy(printPreview = false) {
     if (!opened) return;
     setBusy(true); setError('');
     try {
-      const saved = await api.savePdfCopy(opened.documentId);
-      if (!saved) return;
-      setStatus(`Saved copy · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB`);
+      const saved = await api.savePdfCopy(opened.documentId, printPreview);
+      if (!saved) { if (printPreview) setStatus('Print cancelled.'); return; }
+      if (printPreview) setStatus(saved.printOpened ? 'Printable PDF opened in your Windows PDF viewer. Use Ctrl+P to print.' : 'Printable PDF saved as ' + saved.name + '. Open it in your PDF viewer to print.');
+      else setStatus(`Saved copy · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1309,6 +1310,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <span style={{color:'#64748b',fontSize:12}}>Local native page workspace</span><button style={buttonStyle} onClick={onBack} disabled={busy||textBusy}>Full editor</button><span style={{flex:1}}/>
       <button style={buttonStyle} onClick={()=>void openPdf()} disabled={busy||textBusy}>Open PDF</button>
       <button style={buttonStyle} onClick={()=>void saveCopy()} disabled={!opened||busy||textBusy}>Save a Copy</button>
+      <button style={buttonStyle} onClick={()=>void saveCopy(true)} disabled={!opened||busy||textBusy}>Print PDF</button>
       <button style={buttonStyle} onClick={()=>void undoPdfEdit()} disabled={!opened||busy||!canUndo||textBusy}>Undo</button>
       <button style={buttonStyle} onClick={()=>void redoPdfEdit()} disabled={!opened||busy||!canRedo||textBusy}>Redo</button>
       <input aria-label="Text to insert" placeholder="Text to add (English)" value={insertText} onChange={e=>setInsertText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:130,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
@@ -4342,7 +4344,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
   }
   function printStudio() {
     if(!document||busy)return;
-    if(isDesktopOffline&&window.proPdfDesktop){void exportPdf(false,null,async blob=>{const opened=await window.proPdfDesktop!.openPrintPreview(new Uint8Array(await blob.arrayBuffer()));if(!opened)throw Error('Could not open local print preview.');setStatus('Printable PDF opened in your Windows PDF viewer. Use Ctrl+P to print.');});return;}
+    if(isDesktopOffline&&window.proPdfDesktop){void exportPdf(false,null,async blob=>{const opened=await window.proPdfDesktop!.openPrintPreview(new Uint8Array(await blob.arrayBuffer()));if(!opened){setStatus('Print cancelled.');return;}setStatus('Printable PDF opened in your Windows PDF viewer. Use Ctrl+P to print.');});return;}
     const popup=window.open('','_blank');if(!popup){setStatus('Allow popups to open the printable PDF.');return;}
     popup.document.title='Preparing printable PDF';popup.document.body.textContent='Preparing the edited PDF for printing…';
     void exportPdf(false,null,blob=>{const url=URL.createObjectURL(blob);popup.location.href=url;window.setTimeout(()=>URL.revokeObjectURL(url),600000);setStatus('Printable PDF opened. Use the browser PDF viewer Print button or Ctrl+P.');});

@@ -36,6 +36,7 @@ if (!app.isPackaged && process.env.PROPDF_E2E === '1') {
   } catch {
     throw new Error('PROPDF_E2E_SAVE_PATHS must be a JSON array of file paths.');
   }
+  shell.openPath = async filePath => { await fs.access(filePath); console.log('[PROPDF_E2E] local PDF viewer handoff: ' + filePath); return ''; };
   dialog.showOpenDialog = async () => {
     const filePath = testOpenPaths.length ? testOpenPaths.shift() : testOpenPath;
     if (!filePath) throw new Error('PROPDF_E2E_OPEN_DIALOG_QUEUE_EXHAUSTED');
@@ -256,11 +257,12 @@ ipcMain.handle('desktop:open-pdf', async (event) => {
   }
 });
 
-ipcMain.handle('desktop:save-pdf-copy', async (event, documentId) => {
+ipcMain.handle('desktop:save-pdf-copy', async (event, documentId, printPreview = false) => {
   const document = getDocument(event, documentId);
+  if (typeof printPreview !== 'boolean') throw new Error('Invalid print preview option.');
   const selection = await dialog.showSaveDialog(mainWindow, {
-    title: 'Save a Copy of PDF',
-    defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + ' - Copy.pdf'),
+    title: printPreview ? 'Save Printable PDF Copy' : 'Save a Copy of PDF',
+    defaultPath: path.join(path.dirname(document.path), path.basename(document.path, path.extname(document.path)) + (printPreview ? ' - Print.pdf' : ' - Copy.pdf')),
     filters: [{ name: 'PDF documents', extensions: ['pdf'] }]
   });
   if (selection.canceled || !selection.filePath) return null;
@@ -295,7 +297,11 @@ ipcMain.handle('desktop:save-pdf-copy', async (event, documentId) => {
       throw new Error('The source PDF changed during copying or the copy is incomplete. The destination was not published.');
     }
     await fs.rename(temporaryPath, destination);
-    return { name: path.basename(destination), sizeBytes: copied.size };
+    let printOpened = false;
+    if (printPreview) {
+      try { printOpened = !(await shell.openPath(destination)); } catch { /* The saved copy is still available. */ }
+    }
+    return { name: path.basename(destination), sizeBytes: copied.size, printOpened };
   } catch (error) {
     await fs.unlink(temporaryPath).catch(() => {});
     throw new Error(`Could not save the PDF copy: ${String(error.message || error).slice(0, 400)}`);
