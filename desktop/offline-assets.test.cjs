@@ -306,3 +306,13 @@ test('OCR gzip decoding uses browser primitives without Node Buffer and bounds d
     assert.ok(model.byteLength>1000000,'Truncated language model: '+code);
   }
 });
+
+test('full editor OCR clamps geometry and enforces the actual raster budget',async()=>{
+  const source=await fs.readFile(path.join(ROOT,'frontend','src','App.tsx'),'utf8');
+  const full=source.slice(source.indexOf('  async function runOcr() {'),source.indexOf('  async function runSearch()',source.indexOf('  async function runOcr() {')));
+  assert.match(full,/Math\.ceil\(viewport\.width\)\*Math\.ceil\(viewport\.height\)>8000000/);
+  assert.match(full,/normalizeOcrWordBox\(item,canvas\.width,canvas\.height\)/);
+  assert.match(full,/w:box\.x1-box\.x0,h:box\.y1-box\.y0/);
+  assert.match(full,/finally\s*\{[\s\S]*?canvas\.width = 0; canvas\.height = 0;[\s\S]*?processed\.width = 0; processed\.height = 0;/);
+  assert.doesNotMatch(full,/Math\.max\(0\.01, safeScale\)/);
+});

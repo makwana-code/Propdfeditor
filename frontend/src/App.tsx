@@ -3301,17 +3301,20 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         const pdfPage = await pdf.getPage(pageNumber);
         const baseViewport = pdfPage.getViewport({ scale: 1 });
         const safeScale = Math.min(ocrScale, 4200 / Math.max(baseViewport.width, baseViewport.height), Math.sqrt(7800000/(baseViewport.width*baseViewport.height)));
-        const viewport = pdfPage.getViewport({ scale: Math.max(0.01, safeScale) });
+        if(!Number.isFinite(safeScale)||safeScale<=0)throw new Error('Invalid OCR page dimensions on page '+pageNumber+'.');
+        const viewport = pdfPage.getViewport({ scale: safeScale });
+        if(!Number.isFinite(viewport.width)||!Number.isFinite(viewport.height)||viewport.width<=0||viewport.height<=0||Math.ceil(viewport.width)*Math.ceil(viewport.height)>8000000)throw new Error('OCR raster exceeds the 8-megapixel safety limit on page '+pageNumber+'.');
         const canvas = window.document.createElement('canvas');
         canvas.width = Math.ceil(viewport.width);
         canvas.height = Math.ceil(viewport.height);
+        const processed = window.document.createElement('canvas');
+        try {
         const context = canvas.getContext('2d');
         if (!context) throw new Error('Could not create an OCR canvas for page ' + pageNumber + '.');
         await pdfPage.render({ canvasContext: context, viewport }).promise;
         // Enhanced local OCR preprocessing: upscale rendering, normalize
         // illumination, convert to grayscale and increase text contrast before
         // Tesseract recognition. Coordinates remain identical to the source page.
-        const processed = window.document.createElement('canvas');
         processed.width = canvas.width;
         processed.height = canvas.height;
         const processedContext = processed.getContext('2d');
@@ -3351,26 +3354,22 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           const levels=samples.map(p=>(p[0]+p[1]+p[2])/3);
           return brightness>=205 && Math.max(...levels)-Math.min(...levels)<=58;
         };
-        const words: OcrWord[] = recognizedWords.length ? recognizedWords.map((word: any) => ({
-          text: word.text.trim(), x: Math.max(0, Math.min(1, word.bbox.x0 / viewport.width)),
-          y: Math.max(0, Math.min(1, word.bbox.y0 / viewport.height)),
-          w: Math.max(.004, Math.min(1, (word.bbox.x1 - word.bbox.x0) / viewport.width)),
-          h: Math.max(.008, Math.min(1, (word.bbox.y1 - word.bbox.y0) / viewport.height)),
-          cleanBackground: hasCleanPaperBehind(word.bbox)
-        })) : recognizedLines.map((line: any) => ({
-          text: line.text.trim(), x: Math.max(0, Math.min(1, line.bbox.x0 / viewport.width)),
-          y: Math.max(0, Math.min(1, line.bbox.y0 / viewport.height)),
-          w: Math.max(.004, Math.min(1, (line.bbox.x1 - line.bbox.x0) / viewport.width)),
-          h: Math.max(.008, Math.min(1, (line.bbox.y1 - line.bbox.y0) / viewport.height)),
-          cleanBackground: hasCleanPaperBehind(line.bbox)
-        }));
+        const words: OcrWord[] = [];
+        for(const item of (recognizedWords.length ? recognizedWords : recognizedLines)){
+          // Clamp both endpoints, not just the origin and width independently.
+          // Use the actual raster coordinate space and reject empty intersections.
+          const box=normalizeOcrWordBox(item,canvas.width,canvas.height);
+          if(!box)continue;
+          words.push({text:box.text,x:box.x0,y:box.y0,w:box.x1-box.x0,h:box.y1-box.y0,cleanBackground:hasCleanPaperBehind(item.bbox)});
+        }
         if (words.length) positionedWords[pageNumber] = words;
         completedPages=pageNumber;
         setOcrProgress(Math.round(pageNumber / pdf.numPages * 100));
-        canvas.width = 0;
-        canvas.height = 0;
-        processed.width = 0;
-        processed.height = 0;
+        } finally {
+          // Release backing stores even if preprocessing or recognition fails.
+          canvas.width = 0; canvas.height = 0;
+          processed.width = 0; processed.height = 0;
+        }
       }
       setOcrPages(extracted);
       setOcrWords(positionedWords);
