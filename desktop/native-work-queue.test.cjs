@@ -1,0 +1,25 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {createNativeWorkQueue} = require('./native-work-queue.cjs');
+test('native renderer serializes engine work, including after failure', async () => {
+  const source=fs.readFileSync(path.join(__dirname,'main.cjs'),'utf8');
+  assert.match(source,/createNativeWorkQueue\(1, 32\)/);
+  const enqueue=createNativeWorkQueue(1,32);
+  let active=0,peak=0;
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  const order=[];
+  const first=enqueue(async()=>{active++;peak=Math.max(peak,active);order.push('start1');await gate;active--;order.push('end1');throw new Error('expected');});
+  const failure=assert.rejects(first,/expected/);
+  const second=enqueue(async()=>{active++;peak=Math.max(peak,active);order.push('start2');active--;return 'ok';});
+  await Promise.resolve();
+  assert.deepEqual(order,['start1']);
+  release();
+  await failure;
+  assert.equal(await second,'ok');
+  assert.equal(peak,1);
+  assert.deepEqual(order,['start1','end1','start2']);
+});

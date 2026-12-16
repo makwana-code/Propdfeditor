@@ -55,7 +55,7 @@ jobs:
         working-directory: desktop
         run: npm run build:web
       - name: Verify offline OCR worker, WebAssembly and language assets
-        run: node --test desktop/offline-assets.test.cjs
+        run: node --test desktop/offline-assets.test.cjs desktop/native-work-queue.test.cjs
       - name: Test Electron renderer startup and React mount
         run: node --test desktop/electron-startup.test.cjs
       - name: Test persistent PDF session journal and recovery

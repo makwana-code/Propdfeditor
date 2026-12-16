@@ -11,7 +11,9 @@ const { pathToFileURL } = require('node:url');
 const execFileAsync = promisify(execFile);
 const { createNativeWorkQueue } = require('./native-work-queue.cjs');
 const { encryptPdfFile, validateOptions } = require('./local-encryption.cjs');
-const enqueueNativeWork = createNativeWorkQueue(2, 32);
+// One native process at a time: two individually capped 12 GiB editors
+// could otherwise exceed a 16 GiB machine's aggregate memory budget.
+const enqueueNativeWork = createNativeWorkQueue(1, 32);
 
 // A standard, secure app:// origin allows bundled workers, WASM and OCR language
 // assets to load locally without enabling remote access or disabling web security.
@@ -133,7 +135,7 @@ async function runNativeEngine(args) {
     const readOnly = nativeReadCommands.has(args[0]);
     const env = {...process.env};
     delete env.PROPDF_NATIVE_MEMORY_LIMIT_BYTES;
-    if (process.platform === 'win32' && !readOnly) {
+    if (process.platform === 'win32') {
       const budget = Math.floor(Math.min(12 * 1024 ** 3, os.totalmem() * 0.75));
       env.PROPDF_NATIVE_MEMORY_LIMIT_BYTES = String(budget);
     }
