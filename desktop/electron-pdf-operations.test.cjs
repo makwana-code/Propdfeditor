@@ -199,6 +199,36 @@ async function dispatchMouseSequence(url, events) {
   }
 }
 
+// Deliver a real local file through Chromium's drag data rather than mocking the
+// renderer bridge or constructing a JavaScript File without a disk path.
+async function dispatchLocalFileDrop(url, point, file, verifyIndicator) {
+  const socket = new WebSocket(url);
+  await new Promise((resolve,reject)=>{
+    const timeout=setTimeout(()=>reject(new Error('Timed out connecting for file drag.')),10000);
+    socket.addEventListener('open',()=>{clearTimeout(timeout);resolve();},{once:true});
+    socket.addEventListener('error',()=>{clearTimeout(timeout);reject(new Error('File drag connection failed.'));},{once:true});
+  });
+  let nextId=1;
+  const data={items:[],files:[file],dragOperationsMask:1};
+  const send=type=>new Promise((resolve,reject)=>{
+    const id=nextId++;
+    const timeout=setTimeout(()=>{socket.removeEventListener('message',onMessage);reject(new Error('Timed out dispatching '+type));},10000);
+    const onMessage=event=>{
+      let response;try{response=JSON.parse(event.data);}catch{return;}
+      if(response.id!==id)return;
+      clearTimeout(timeout);socket.removeEventListener('message',onMessage);
+      if(response.error)reject(new Error(type+': '+response.error.message));else resolve();
+    };
+    socket.addEventListener('message',onMessage);
+    socket.send(JSON.stringify({id,method:'Input.dispatchDragEvent',params:{type,x:point.x,y:point.y,data}}));
+  });
+  try{
+    await send('dragEnter');await send('dragOver');
+    await verifyIndicator();
+    await send('drop');
+  }finally{socket.close();}
+}
+
 async function killTree(child) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32' && child.pid) {
@@ -224,7 +254,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   await fs.writeFile(jpegPath, Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAAB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EB//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EB//2Q==', 'base64'));
   const largePdf = path.join(temp, '150k-pages.pdf');
   makeLargePagePdf(largePdf, 150000);
-  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'print-copy.pdf', 'native-protected.pdf', 'ocr-ipc.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf', 'insert-above.pdf', 'insert-below.pdf'].map(save);
+  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'print-copy.pdf', 'native-protected.pdf', 'ocr-ipc.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf', 'insert-above.pdf', 'insert-below.pdf', 'drop-above.pdf', 'drop-below.pdf'].map(save);
   let child = launchElectron(userData, fixture, savePaths);
   t.after(async () => {
     await killTree(child);
@@ -410,6 +440,30 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   const historyViaToolbar=async(label,expected)=>evaluate(page.webSocketDebuggerUrl,'(async()=>{const b=[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==='+JSON.stringify(label)+');if(!b||b.disabled)throw new Error("History action unavailable.");b.click();for(let i=0;i<600;i++){const page=document.querySelector("input[aria-label=\\\"Page number\\\"]");const preview=document.querySelector("[data-native-page-surface] img");if(page?.max==='+JSON.stringify(String(expected))+'&&!page.disabled&&preview?.complete&&preview.naturalWidth>0)return true;await new Promise(r=>setTimeout(r,100));}throw new Error("History page count not restored.");})()',70000);
   assert.equal(await historyViaToolbar('Undo',3),true);
   assert.equal(await historyViaToolbar('Redo',5),true);
+  // Test both real local-file drop zones on the active rendered page.
+  const readPageOrder=(file,count)=>Array.from({length:count},(_,index)=>readInserted(file,index));
+  const blankSource=save('redacted.pdf');
+  const blankText=execFileSync(nativeExe,['text',blankSource,'0'],{encoding:'utf8'}).trim();
+  const originalOrder=readPageOrder('insert-below.pdf',5);
+  const dropFromCanvas=async(side,expectedCount,outputName)=>{
+    const point=await evaluate(page.webSocketDebuggerUrl,'(async()=>{for(let i=0;i<300;i++){const s=document.querySelector("[data-native-page-surface]");const input=document.querySelector("input[aria-label=\\"Page number\\"]");if(s&&input&&!input.disabled){const r=s.getBoundingClientRect();const x=r.left+r.width/2,y=r.top+r.height*'+(side==='above'?'0.22':'0.78')+';if(r.width>0&&r.height>0&&s.contains(document.elementFromPoint(x,y)))return {x,y,page:Number(input.value)};}await new Promise(r=>setTimeout(r,100));}throw new Error("Local file drop target not visible.");})()',35000);
+    await dispatchLocalFileDrop(page.webSocketDebuggerUrl,point,blankSource,async()=>{
+      const marker='Insert PDF '+side+' page '+point.page;
+      assert.equal(await evaluate(page.webSocketDebuggerUrl,'(async()=>{for(let i=0;i<100;i++){if(document.body.innerText.includes('+JSON.stringify(marker)+'))return true;await new Promise(r=>setTimeout(r,50));}return false;})()'),true,'Drop zone indicator did not show '+side);
+    });
+    const finished=await evaluate(page.webSocketDebuggerUrl,'(async()=>{for(let i=0;i<600;i++){const input=document.querySelector("input[aria-label=\\"Page number\\"]");const image=document.querySelector("[data-native-page-surface] img");if(input?.max==='+JSON.stringify(String(expectedCount))+'&&!input.disabled&&image?.complete&&image.naturalWidth>0)return true;await new Promise(r=>setTimeout(r,100));}throw new Error("File drop export did not finish: "+document.body.innerText.slice(-800));})()',70000);
+    assert.equal(finished,true);
+    assert.ok((await fs.stat(save(outputName))).size>100);
+    return point.page-1+(side==='below'?1:0);
+  };
+  const aboveIndex=await dropFromCanvas('above',6,'drop-above.pdf');
+  const afterAbove=[...originalOrder];afterAbove.splice(aboveIndex,0,blankText);
+  assert.deepEqual(readPageOrder('drop-above.pdf',6),afterAbove);
+  const belowIndex=await dropFromCanvas('below',7,'drop-below.pdf');
+  const afterBelow=[...afterAbove];afterBelow.splice(belowIndex,0,blankText);
+  assert.deepEqual(readPageOrder('drop-below.pdf',7),afterBelow);
+  assert.equal(await historyViaToolbar('Undo',6),true);
+  assert.equal(await historyViaToolbar('Redo',7),true);
   // Exercise the actual Electron workspace against a 150,000-page PDF:
   // open it through the file dialog, jump to the final page and verify that
   // the final page is rendered without constructing a full-page thumbnail grid.
