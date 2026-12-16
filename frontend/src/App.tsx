@@ -4025,6 +4025,19 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       const pdf = await PDFDocument.load(sourceBytes);
       pdf.registerFontkit(fontkit);
       const embeddedFonts = new Map<string, Awaited<ReturnType<typeof pdf.embedFont>>>();
+      type OcrExportFont = {font:Awaited<ReturnType<typeof pdf.embedFont>>;coverage:Set<number>};
+      let localOcrFonts:OcrExportFont[]|null=null;
+      const getLocalOcrFonts=async()=>{
+        if(localOcrFonts)return localOcrFonts;
+        const loaded:OcrExportFont[]=[];
+        for(const item of ocrExportFonts){
+          const font=await pdf.embedFont(item.bytes,{subset:false});
+          loaded.push({font,coverage:new Set(font.getCharacterSet())});
+        }
+        localOcrFonts=loaded;
+        return loaded;
+      };
+      const coversOcrText=(coverage:Set<number>,text:string)=>Array.from(text).every(char=>char==='\n'||char==='\r'||coverage.has(char.codePointAt(0)!));
       // Use PDF.js's exact page viewport as the coordinate authority for export.
       // Editor annotations are stored as normalized coordinates in the visible
       // (CropBox + page rotation) viewport, whereas pdf-lib draws in PDF user space.
@@ -4195,6 +4208,11 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
             ? await pdf.embedFont(uploadedFont, { subset: true })
             : await pdf.embedFont(fontStyleFor(annotation));
           embeddedFonts.set(fontKey, embedded);
+        }
+        if((annotation.ocrRebuilt||annotation.sourceHitId?.startsWith('ocr-'))&&annotation.text&&!coversOcrText(new Set(embedded.getCharacterSet()),annotation.text)){
+          const candidate=(await getLocalOcrFonts()).find(item=>coversOcrText(item.coverage,annotation.text));
+          if(!candidate)throw new Error('Edited OCR text on page '+annotation.page+' requires a local Unicode TTF/OTF font covering the complete replacement. Select suitable fonts in the OCR panel and retry.');
+          embedded=candidate.font;
         }
         const topLeft = pdfPointFromNormalized(viewport, annotation.x, annotation.y);
         const boxTopRight = pdfPointFromNormalized(viewport, annotation.x + annotation.w, annotation.y);
@@ -4394,12 +4412,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       // discard Hindi/Gujarati text or replace unsupported characters.
       const ocrFont = await pdf.embedFont(StandardFonts.Helvetica);
       const ocrCandidates=[{font:ocrFont,coverage:new Set(ocrFont.getCharacterSet())}];
-      if(Object.keys(ocrWords).length){
-        for(const localFont of ocrExportFonts){
-          const embedded=await pdf.embedFont(localFont.bytes,{subset:false});
-          ocrCandidates.push({font:embedded,coverage:new Set(embedded.getCharacterSet())});
-        }
-      }
+      if(Object.keys(ocrWords).length)ocrCandidates.push(...await getLocalOcrFonts());
       for (const [pageNumber, words] of Object.entries(ocrWords)) {
         const number=Number(pageNumber);
         if(!Number.isSafeInteger(number)||number<1||number>pdf.getPageCount())continue;
@@ -4412,7 +4425,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           if(ocrWordCoveredByEdit(word,annotations,number))continue;
           const text=word.text.trim();
           if(!text)continue;
-          const candidate=ocrCandidates.find(item=>Array.from(text).every(char=>item.coverage.has(char.codePointAt(0)!)));
+          const candidate=ocrCandidates.find(item=>coversOcrText(item.coverage,text));
           if(!candidate)throw new Error('OCR export requires a local Unicode TTF/OTF font covering the text on page '+number+'. Select suitable Hindi/Gujarati fonts in the OCR panel and retry.');
           const left=pdfPointFromNormalized(viewport,word.x,word.y+word.h*0.92);
           const right=pdfPointFromNormalized(viewport,word.x+word.w,word.y+word.h*0.92);

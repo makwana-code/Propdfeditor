@@ -316,3 +316,12 @@ test('full editor OCR clamps geometry and enforces the actual raster budget',asy
   assert.match(full,/finally\s*\{[\s\S]*?canvas\.width = 0; canvas\.height = 0;[\s\S]*?processed\.width = 0; processed\.height = 0;/);
   assert.doesNotMatch(full,/Math\.max\(0\.01, safeScale\)/);
 });
+
+test('OCR export shares local Unicode fonts between edited visible text and searchable text',async()=>{
+  const source=await fs.readFile(path.join(ROOT,'frontend','src','App.tsx'),'utf8');
+  assert.match(source,/const getLocalOcrFonts=async\(\)=>/);
+  assert.match(source,/coversOcrText\(new Set\(embedded\.getCharacterSet\(\)\),annotation\.text\)/);
+  assert.match(source,/\(await getLocalOcrFonts\(\)\)\.find\(item=>coversOcrText\(item\.coverage,annotation\.text\)\)/);
+  assert.match(source,/if\(!candidate\)throw new Error\('Edited OCR text on page/);
+  assert.match(source,/ocrCandidates\.push\(\.\.\.await getLocalOcrFonts\(\)\)/);
+});
