@@ -189,6 +189,36 @@ async function evaluate(url, expression, timeoutMs = 20000) {
   }
 }
 
+// Set a real browser file input through the DevTools protocol. The file stays
+// on disk, avoiding a large base64 PDF in the renderer evaluation command.
+async function setBrowserFile(url,selector,file) {
+  const socket=new WebSocket(url);
+  await new Promise((resolve,reject)=>{
+    const timeout=setTimeout(()=>reject(new Error('File-input DevTools connection timeout')),10000);
+    socket.addEventListener('open',()=>{clearTimeout(timeout);resolve();},{once:true});
+    socket.addEventListener('error',()=>{clearTimeout(timeout);reject(new Error('File-input DevTools connection failed'));},{once:true});
+  });
+  let id=0;
+  const call=(method,params={})=>new Promise((resolve,reject)=>{
+    const request=++id;
+    const timer=setTimeout(()=>{socket.removeEventListener('message',receive);reject(new Error(method+' timed out'));},15000);
+    function receive(event){
+      let message;try{message=JSON.parse(event.data);}catch{return;}
+      if(message.id!==request)return;
+      clearTimeout(timer);socket.removeEventListener('message',receive);
+      if(message.error)reject(new Error(message.error.message));else resolve(message.result);
+    }
+    socket.addEventListener('message',receive);
+    socket.send(JSON.stringify({id:request,method,params}));
+  });
+  try{
+    const result=await call('Runtime.evaluate',{expression:'document.querySelector('+JSON.stringify(selector)+')'});
+    const objectId=result.result?.objectId;
+    if(!objectId)throw new Error('Full editor PDF input missing');
+    await call('DOM.setFileInputFiles',{objectId,files:[file]});
+  }finally{socket.close();}
+}
+
 async function dispatchMouseSequence(url, events) {
   const socket = new WebSocket(url);
   await new Promise((resolve, reject) => {
@@ -703,4 +733,40 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     assert.ok(text.normalize('NFC').includes(expected.normalize('NFC')),language+' OCR failed expected word: '+text);
     console.log('Actual image-only '+language+' OCR recognition passed.');
   }
+  // Verify the Full Editor independently: it uses the same offline OCR worker,
+  // but its editable line index and PDF.js search path differ from native mode.
+  await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const back=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Full editor');
+    if(!back||back.disabled)throw new Error('Full editor entry unavailable');
+    back.click();
+    for(let i=0;i<200;i++){
+      if(document.querySelector('input[type="file"][accept="application/pdf,.pdf"]:not([multiple])'))return true;
+      await new Promise(r=>setTimeout(r,100));
+    }
+    throw new Error('Full editor PDF file input not mounted');
+  }.toString()+')()',30000);
+  await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',scanPdf);
+  const fullEditorResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const delay=()=>new Promise(r=>setTimeout(r,100));
+    const wait=async(check,label)=>{for(let i=0;i<1200;i++){
+      const result=check();if(result)return result;
+      const status=document.querySelector('.studio-statusbar')?.textContent||'';
+      if(/OCR failed:/i.test(status))throw new Error(status);
+      await delay();
+    }throw new Error(label+': '+document.body.innerText.slice(-900));};
+    const tab=await wait(()=>{const b=[...document.querySelectorAll('.side-tab')].find(b=>b.textContent.trim()==='OCR');return b&&!b.disabled?b:null;},'Full editor PDF open failed');
+    tab.click();
+    const select=await wait(()=>document.querySelector('.ocr-panel select'),'Full editor OCR panel missing');
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,'eng');
+    select.dispatchEvent(new Event('change',{bubbles:true}));
+    const run=await wait(()=>{const b=document.querySelector('.ocr-run-button');return b&&!b.disabled?b:null;},'Full editor OCR action unavailable');
+    run.click();
+    const completed=await wait(()=>{const status=document.querySelector('.studio-statusbar')?.textContent||'';return /OCR complete: 1 pages recognized\. [1-9]\d* words grouped into editable line regions/.test(status)?status:null;},'Full editor OCR failed to create editable line regions');
+    const search=[...document.querySelectorAll('.side-tab')].find(b=>b.textContent.trim()==='Search');
+    if(!search||search.disabled)throw new Error('Full editor search panel missing');search.click();
+    return await wait(()=>{const panel=document.querySelector('.search-panel');return /PAGE\s+ONE/i.test(panel?.textContent||'')?{completed,recognized:panel.textContent}:null;},'Full editor OCR index missing scanned text');
+  }.toString()+')()',180000);
+  assert.match(fullEditorResult.recognized,/PAGE\s+ONE/i);
+  console.log('Full editor scanned-image OCR and editable line/search index passed.');
+
 });
