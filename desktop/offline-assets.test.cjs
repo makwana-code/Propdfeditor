@@ -237,3 +237,44 @@ test('native work queue bounds subprocess concurrency and recovers from failures
   await assert.rejects(enqueue(()=>{throw new Error('sync failure');}),/sync failure/);
   assert.equal(await enqueue(()=>42),42);
 });
+
+test('native OCR transport loads paired assets and terminates on initialization failure', async () => {
+  const source = await fs.readFile(path.join(ROOT,'frontend','src','nativeOcrWorker.ts'),'utf8');
+  const { stripTypeScriptTypes } = require('node:module');
+  const vm = require('node:vm');
+  const calls=[], transfers=[], progress=[];
+  let instances=0, terminated=0, rejectAt='';
+  class FakeWorker {
+    constructor(url) { instances++; assert.match(url,/app:\/\/renderer\/tesseract\/worker\.min\.js$/); }
+    postMessage(packet, transfer) {
+      calls.push(packet); transfers.push(transfer.length);
+      queueMicrotask(() => {
+        this.onmessage({data:{jobId:packet.jobId,status:'progress',data:{status:'working',progress:0.5}}});
+        this.onmessage({data:{jobId:packet.jobId,status:packet.action===rejectAt?'reject':'resolve',data:packet.action==='recognize'?{text:'PAGE ONE',blocks:[]}:null}});
+      });
+    }
+    terminate(){terminated++;}
+  }
+  const context=vm.createContext({Worker:FakeWorker,URL,Uint8Array,AbortSignal,setTimeout,clearTimeout,window:{location:{href:'app://renderer/index.html'}},
+    fetch:async url=>{assert.match(url,/^(app:\/\/renderer\/tesseract\/|data:image\/png;base64,)/);return {ok:true,arrayBuffer:async()=>new Uint8Array([1,2,3]).buffer};}});
+  const code=stripTypeScriptTypes(source.replace('export async function','async function'));
+  vm.runInContext(code+'\nglobalThis.createNativeOcrWorker=createNativeOcrWorker;',context);
+  const create=context.createNativeOcrWorker;
+  const worker=await create('eng+hin',value=>progress.push(value));
+  await worker.setParameters({user_defined_dpi:'300'});
+  const result=await worker.recognize('data:image/png;base64,AAAA',{}, {text:true,blocks:true});
+  assert.equal(result.data.text,'PAGE ONE');
+  assert.deepEqual(calls.map(x=>x.action),['load','loadLanguage','initialize','setParameters','recognize']);
+  assert.match(calls[0].payload.options.corePath,/tesseract-core-lstm\.wasm\.js$/);
+  assert.equal(calls[1].payload.options.cacheMethod,'none');
+  assert.equal(calls[1].payload.langs.map(x=>x.code).join('+'),'eng+hin');
+  assert.equal(calls[2].payload.langs,'eng+hin');
+  assert.deepEqual(transfers,[1,2,0,0,1]);
+  assert.ok(progress.includes('working 50%'));
+  await worker.terminate();
+  rejectAt='initialize';
+  await assert.rejects(create('eng'),/OCR initialize/);
+  await assert.rejects(create('not-a-language'),/Unsupported offline OCR language/);
+  assert.equal(instances,2);
+  assert.equal(terminated,2);
+});

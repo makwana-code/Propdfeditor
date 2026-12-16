@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { pageNumberToIndex, resizeImageRect, screenPointToPdfPoint, screenRectToPdfRect, normalizeOcrWordBox } from './desktopGeometry';
 import * as pdfjs from 'pdfjs-dist';
+import { createNativeOcrWorker } from './nativeOcrWorker';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, rgb, degrees, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
@@ -1187,9 +1188,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     let worker:any=null,completed=0,recognizedPages=0;
     const stopped=()=>ocrBatchCancelRef.current||revision!==ocrRevisionRef.current;
     try{
-      const {createWorker}=await import('tesseract.js');
-      const localAsset=(relativePath:string)=>new URL('./tesseract/'+relativePath,window.location.href).toString();
-      worker=await createWorker(ocrLanguage,1,{workerPath:localAsset('worker.min.js'),corePath:localAsset('core'),langPath:localAsset('lang'),workerBlobURL:false});
+      worker=await createNativeOcrWorker(ocrLanguage, stage => { if(!stopped())setStatus('Offline OCR · '+stage); });
       await worker.setParameters({preserve_interword_spaces:'1',user_defined_dpi:'300'});
       for(let index=first-1;index<last;index++){
         if(stopped())break;
@@ -1219,14 +1218,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     setTextBusy(true); setError('');
     let worker: any = null;
     try {
-      const { createWorker } = await import('tesseract.js');
-      const localAsset = (relativePath: string) => new URL('./tesseract/' + relativePath, window.location.href).toString();
-      worker = await createWorker(ocrLanguage, 1, {
-        workerPath: localAsset('worker.min.js'),
-        corePath: localAsset('core'),
-        langPath: localAsset('lang'),
-        workerBlobURL: false
-      });
+      worker = await createNativeOcrWorker(ocrLanguage, stage => { if(ocrRevision===ocrRevisionRef.current)setStatus('Offline OCR · '+stage); });
       await worker.setParameters({ preserve_interword_spaces: '1', user_defined_dpi: '300' });
       const result: any = await worker.recognize(preview, {}, {text:true,blocks:true});
       if (ocrRevision !== ocrRevisionRef.current) return;

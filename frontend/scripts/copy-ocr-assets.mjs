@@ -1,4 +1,4 @@
-import { cp, mkdir, copyFile, access } from 'node:fs/promises';
+import { cp, mkdir, copyFile, access, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -28,7 +28,21 @@ await build({
   outfile: path.join(publicRoot, 'worker.min.js'),
   // Browser worker dependencies may reference Node's global alias. Resolve it
   // to the worker's own global scope without enabling Node integration.
-  define: { 'process.env.NODE_ENV': '"production"', global: 'globalThis' }
+  define: { 'process.env.NODE_ENV': '"production"', global: 'globalThis' },
+  plugins: [{
+    name: 'propdf-local-wasm-and-rejection',
+    setup(builder) {
+      builder.onLoad({ filter: /[\\/]worker-script[\\/]index\.js$/ }, async args => {
+        const source = await readFile(args.path, 'utf8');
+        // Await initialization and accept optional locally preloaded WASM bytes.
+        const a = 'lstmOnly, corePath, logging } } }';
+        const b = '    Core({';
+        if (source.split(a).length !== 2 || source.split(b).length !== 2) throw new Error('Tesseract worker source changed; review adapter.');
+        return { loader: 'js', resolveDir: path.dirname(args.path), contents: source.replace(a, 'lstmOnly, corePath, logging, wasmBinary } } }')
+          .replace(b, '    await Core({\n      ...(wasmBinary ? { wasmBinary } : {}),') };
+      });
+    }
+  }]
 });
 
 await cp(coreSource, path.join(publicRoot, 'core'), { recursive: true, force: true });
