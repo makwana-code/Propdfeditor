@@ -1329,7 +1329,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     }
     return () => { active = false; };
   }, [opened?.documentId, page, pageCount, api, documentRevision]);
-  useEffect(() => { setImageDrag(null); setImageDragStart(null); setImageResizeStart(null); freehandPointsRef.current=[]; setFreehandPoints([]); }, [currentPreviewIdentity]);
+  useEffect(() => { setNativeDropSide(null); setImageDrag(null); setImageDragStart(null); setImageResizeStart(null); freehandPointsRef.current=[]; setFreehandPoints([]); }, [currentPreviewIdentity]);
   useEffect(() => () => { if (opened) void api.closePdf(opened.documentId); }, [opened?.documentId]);
 
   return <main style={{height:'100vh',display:'flex',flexDirection:'column',background:'#eef2f7',color:'#17243b',fontFamily:'Segoe UI,Arial,sans-serif'}}>

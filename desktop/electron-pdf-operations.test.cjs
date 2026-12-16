@@ -224,7 +224,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   await fs.writeFile(jpegPath, Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAAB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EB//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EB//2Q==', 'base64'));
   const largePdf = path.join(temp, '150k-pages.pdf');
   makeLargePagePdf(largePdf, 150000);
-  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'print-copy.pdf', 'native-protected.pdf', 'ocr-ipc.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf'].map(save);
+  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'print-copy.pdf', 'native-protected.pdf', 'ocr-ipc.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf', 'insert-above.pdf', 'insert-below.pdf'].map(save);
   let child = launchElectron(userData, fixture, savePaths);
   t.after(async () => {
     await killTree(child);
@@ -253,7 +253,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
 
   // Deliberately terminate Electron without the graceful before-quit path.
   await killTree(child);
-  child = launchElectron(userData, fixture, savePaths.slice(2), [fixture, fixture, jpegPath, largePdf]);
+  child = launchElectron(userData, fixture, savePaths.slice(2), [fixture, fixture, jpegPath, save('redacted.pdf'), fixture, fixture, largePdf]);
   page = await waitForPage(child);
 
   const recovered = await evaluate(page.webSocketDebuggerUrl, '(async () => { const opened = await window.proPdfDesktop.openPdf(); const info = await window.proPdfDesktop.getPdfInfo(opened.documentId); const text = await window.proPdfDesktop.extractPdfPageText(opened.documentId, 0); return { opened, info, text }; })()');
@@ -383,6 +383,29 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.equal(visuals.textAfterRedaction.trim(), '');
   assert.equal(visuals.finalInfo.pageCount, 1);
 
+  // Reopen the redacted one-page export through the workspace so React and native state are synchronized.
+  await evaluate(page.webSocketDebuggerUrl,'(async()=>{const b=[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Open PDF");if(!b||b.disabled)throw new Error("Open PDF unavailable.");b.click();for(let i=0;i<600;i++){const error=document.querySelector("[role=alert]");if(error)throw new Error(error.textContent);const page=document.querySelector("input[aria-label=\\\"Page number\\\"]");const preview=document.querySelector("[data-native-page-surface] img");if(page?.max==="1"&&!page.disabled&&preview?.complete&&preview.naturalWidth>0)return true;await new Promise(r=>setTimeout(r,100));}throw new Error("Could not reopen redacted fixture.");})()',70000);
+  // Exercise both visible native insertion buttons and verify page content, undo and redo.
+  await evaluate(page.webSocketDebuggerUrl, '(async()=>{const tab=[...document.querySelectorAll(".native-menubar button")].find(b=>b.textContent.trim()==="Pages");if(!tab)throw new Error("Native Pages tab missing.");tab.click();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));return true;})()');
+  const insertFromToolbar = async (label, expectedPages, outputName) => {
+    await evaluate(page.webSocketDebuggerUrl, '(async()=>{const b=[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==='+JSON.stringify(label)+');if(!b||b.disabled||!b.getClientRects().length)throw new Error("Native insertion button unavailable.");b.click();return true;})()');
+    const result=await evaluate(page.webSocketDebuggerUrl,'(async()=>{for(let i=0;i<600;i++){const error=document.querySelector("[role=alert]");if(error)throw new Error(error.textContent);const status=document.body.innerText;const preview=document.querySelector("[data-native-page-surface] img");if(status.includes('+JSON.stringify(outputName)+')&&status.includes('+JSON.stringify(expectedPages+" pages")+')&&preview&&preview.complete&&preview.naturalWidth>0)return true;await new Promise(r=>setTimeout(r,100));}throw new Error("Insertion did not finish: "+document.body.innerText.slice(-800));})()',70000);
+    assert.equal(result,true);
+  };
+  await insertFromToolbar('Insert PDF Above',3,'insert-above.pdf');
+  const readInserted=(file,page)=>execFileSync(nativeExe,['text',save(file),String(page)],{encoding:'utf8'}).trim();
+  assert.match(readInserted('insert-above.pdf',0),/PAGE ONE/);
+  assert.match(readInserted('insert-above.pdf',1),/PAGE TWO/);
+  assert.equal(readInserted('insert-above.pdf',2),'');
+  await insertFromToolbar('Insert PDF Below',5,'insert-below.pdf');
+  assert.match(readInserted('insert-below.pdf',0),/PAGE ONE/);
+  assert.match(readInserted('insert-below.pdf',1),/PAGE ONE/);
+  assert.match(readInserted('insert-below.pdf',2),/PAGE TWO/);
+  assert.match(readInserted('insert-below.pdf',3),/PAGE TWO/);
+  assert.equal(readInserted('insert-below.pdf',4),'');
+  const historyViaToolbar=async(label,expected)=>evaluate(page.webSocketDebuggerUrl,'(async()=>{const b=[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==='+JSON.stringify(label)+');if(!b||b.disabled)throw new Error("History action unavailable.");b.click();for(let i=0;i<600;i++){const page=document.querySelector("input[aria-label=\\\"Page number\\\"]");const preview=document.querySelector("[data-native-page-surface] img");if(page?.max==='+JSON.stringify(String(expected))+'&&!page.disabled&&preview?.complete&&preview.naturalWidth>0)return true;await new Promise(r=>setTimeout(r,100));}throw new Error("History page count not restored.");})()',70000);
+  assert.equal(await historyViaToolbar('Undo',3),true);
+  assert.equal(await historyViaToolbar('Redo',5),true);
   // Exercise the actual Electron workspace against a 150,000-page PDF:
   // open it through the file dialog, jump to the final page and verify that
   // the final page is rendered without constructing a full-page thumbnail grid.
