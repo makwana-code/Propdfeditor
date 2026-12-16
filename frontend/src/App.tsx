@@ -725,6 +725,9 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [pageCount, setPageCount] = useState(0);
   const [page, setPage] = useState(0);
   const [zoom, setZoom] = useState(100);
+  const [continuousNative,setContinuousNative]=useState(false);
+  const [adjacentNative,setAdjacentNative]=useState<{identity:string;pages:Array<{index:number;url:string;width:number;height:number}>}>({identity:'',pages:[]});
+  const activeSurfaceRef=useRef<HTMLDivElement|null>(null);
   const [zoomDraft,setZoomDraft]=useState('100');
   const nativeScrollRef=useRef<HTMLElement|null>(null);
   useEffect(()=>{setZoomDraft(String(zoom));},[zoom]);
@@ -1379,6 +1382,38 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     }
     return () => { active = false; };
   }, [opened?.documentId, page, pageCount, api, documentRevision]);
+  // Render at most two neighbouring previews in continuous view. A revision
+  // identity prevents stale page images from surviving edits or reorders.
+  useEffect(()=>{
+    if(!continuousNative||!opened||!previewReady||busy||textBusy)return;
+    let active=true;
+    const identity=currentPreviewIdentity;
+    const neighbours=[page-1,page+1].filter(i=>i>=0&&i<pageCount);
+    setAdjacentNative({identity,pages:[]});
+    void (async()=>{
+      for(const index of neighbours){
+        if(!active)return;
+        try{
+          const cached=pageCacheRef.current.get(index);
+          const rendered=cached?{url:cached.dataUrl,width:cached.metadata.width,height:cached.metadata.height}:await api.renderPdfPage(opened.documentId,index).then(result=>({url:ppmToDataUrl(result.data),width:result.metadata.width,height:result.metadata.height}));
+          if(!active)return;
+          setAdjacentNative(old=>old.identity===identity?{identity,pages:[...old.pages,{index,...rendered}]}:old);
+        }catch{/* Selected page remains editable even if a neighbour fails. */}
+      }
+    })();
+    return()=>{active=false;};
+  },[continuousNative,opened?.documentId,currentPreviewIdentity,previewReady,busy,textBusy,pageCount,api]);
+  useEffect(()=>{
+    if(continuousNative&&previewReady)activeSurfaceRef.current?.scrollIntoView({block:'center',inline:'nearest'});
+  },[continuousNative,currentPreviewIdentity,previewReady]);
+  function adjacentPage(index:number){
+    const item=adjacentNative.identity===currentPreviewIdentity?adjacentNative.pages.find(p=>p.index===index):undefined;
+    if(!continuousNative||index<0||index>=pageCount||!item)return null;
+    return <button key={index} type="button" aria-label={`Select native page ${index+1} for editing`} disabled={busy||textBusy} onClick={()=>{if(!busy&&!textBusy)setPage(index);}} style={{flex:'0 0 auto',width:`min(${zoom}cqw, ${zoom*item.width/item.height}cqh)`,padding:0,border:'1px solid #cbd5e1',background:'#fff',cursor:'pointer'}}>
+      <span style={{display:'block',padding:6,fontSize:12}}>Page {index+1} · select to edit</span>
+      <img alt={`Adjacent PDF page ${index+1}`} src={item.url} draggable={false} style={{display:'block',width:'100%',height:'auto'}}/>
+    </button>;
+  }
   useEffect(() => { setNativeDropSide(null); setImageDrag(null); setImageDragStart(null); setImageResizeStart(null); freehandPointsRef.current=[]; setFreehandPoints([]); }, [currentPreviewIdentity]);
   useEffect(() => () => { if (opened) void api.closePdf(opened.documentId); }, [opened?.documentId]);
 
@@ -1469,6 +1504,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     </nav>
     <nav style={{display:'flex',alignItems:'center',justifyContent:'center',gap:10,padding:10,background:'#f8fafc',borderBottom:'1px solid #dbe3ed'}}>
       <button style={buttonStyle} disabled={!opened||page===0||busy||textBusy} onClick={()=>setPage(p=>Math.max(0,p-1))}>← Previous</button>
+      <button type="button" style={buttonStyle} aria-pressed={continuousNative} disabled={!opened||busy||textBusy} onClick={()=>{setAdjacentNative({identity:'',pages:[]});setContinuousNative(v=>!v);}}>{continuousNative?'Single Page':'Continuous Scroll'}</button>
       <label style={{fontSize:13}}>Page <input aria-label="Page number" type="number" min="1" max={pageCount||1} value={pageCount?page+1:1} disabled={!opened||busy||textBusy} onChange={e=>{const nextPage=pageNumberToIndex(e.target.value,pageCount);if(nextPage!==null)setPage(nextPage);}} style={{width:76,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}/> / {pageCount.toLocaleString()}</label>
       <button style={buttonStyle} disabled={!opened||page>=pageCount-1||busy||textBusy} onClick={()=>setPage(p=>Math.min(pageCount-1,p+1))}>Next →</button>
       <span style={{width:14}}/><button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(z=>Math.max(25,z-10))}>−</button>
@@ -1476,14 +1512,15 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(z=>Math.min(200,z+10))}>＋</button>
       <button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(100)}>100%</button>
     </nav>
-    <section ref={nativeScrollRef} data-native-page-scroll style={{flex:1,minHeight:0,display:'flex',alignItems:'safe center',justifyContent:'safe center',overflow:'auto',padding:24,containerType:'size'}}>
+    <section ref={nativeScrollRef} data-native-page-scroll style={{flex:1,minHeight:0,display:'flex',flexDirection:continuousNative?'column':'row',gap:continuousNative?16:0,alignItems:'safe center',justifyContent:continuousNative?'flex-start':'safe center',overflow:'auto',padding:24,containerType:'size'}}>
       {!opened && <div style={{textAlign:'center',maxWidth:520,padding:36,background:'#fff',border:'1px solid #dbe3ed',borderRadius:14}}>
         <div style={{fontSize:42,marginBottom:12}}>▤</div><h2 style={{margin:'0 0 8px'}}>Open a PDF from your computer</h2>
         <p style={{color:'#64748b',lineHeight:1.6}}>The desktop engine reads the local file and renders one page at a time. Your original PDF is not modified.</p>
         <button style={{...buttonStyle,background:'#2563eb',color:'#fff',borderColor:'#2563eb'}} onClick={()=>void openPdf()} disabled={busy||textBusy}>Choose PDF</button>
       </div>}
       {opened && !previewReady && busy && <p style={{color:'#64748b'}}>Rendering page…</p>}
-      {previewReady && pageDimensions && <div data-native-page-surface style={{position:'relative',width:`min(${zoom}cqw, ${zoom*pageDimensions.width/pageDimensions.height}cqh)`,maxWidth:'none',flex:'0 0 auto',touchAction:'none',userSelect:'none'}}
+      {previewReady&&adjacentPage(page-1)}
+      {previewReady && pageDimensions && <div ref={activeSurfaceRef} data-native-page-surface style={{position:'relative',width:`min(${zoom}cqw, ${zoom*pageDimensions.width/pageDimensions.height}cqh)`,maxWidth:'none',flex:'0 0 auto',touchAction:'none',userSelect:'none'}}
           onDragOver={event=>{if(!opened||busy||textBusy||!Array.from(event.dataTransfer.types).includes('Files'))return;event.preventDefault();event.dataTransfer.dropEffect='copy';const rect=event.currentTarget.getBoundingClientRect();setNativeDropSide(event.clientY<rect.top+rect.height/2?'above':'below');}}
           onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setNativeDropSide(null);}}
           onDrop={event=>{event.preventDefault();event.stopPropagation();const rect=event.currentTarget.getBoundingClientRect();const side=event.clientY<rect.top+rect.height/2?'above':'below';setNativeDropSide(null);if(event.dataTransfer.files.length!==1){setError('Drop one PDF at a time.');return;}void insertNativePdf(side,event.dataTransfer.files[0]);}}
@@ -1496,6 +1533,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
           {freehandPoints.length>1&&pageDimensions&&<svg aria-label="Freehand drawing preview" viewBox={'0 0 '+pageDimensions.width+' '+pageDimensions.height} preserveAspectRatio="none" style={{position:'absolute',inset:0,width:'100%',height:'100%',pointerEvents:'none'}}><polyline points={freehandPoints.map(point=>point.x+','+point.y).join(' ')} fill="none" stroke="#dc2626" strokeWidth={Math.max(1,Number(lineWidth)||2)} strokeLinecap="round" strokeLinejoin="round"/></svg>}
           {imageDrag&&pageDimensions&&<div style={{position:'absolute',left:`${imageDrag.x/pageDimensions.width*100}%`,top:`${imageDrag.y/pageDimensions.height*100}%`,width:`${imageDrag.width/pageDimensions.width*100}%`,height:`${imageDrag.height/pageDimensions.height*100}%`,border:'2px dashed #2563eb',background:'rgba(37,99,235,.12)',boxSizing:'border-box',pointerEvents:'none'}}>{(['nw','ne','sw','se'] as const).map(corner=><button key={corner} type="button" aria-label={`Resize image placement ${corner}`} title={`Resize ${corner}`} onPointerDown={event=>{event.preventDefault();event.stopPropagation();if(!imageDrag||busy||textBusy)return;setImageResizeStart({corner,pointerX:event.clientX,pointerY:event.clientY,rect:{...imageDrag}});const surface=event.currentTarget.parentElement?.parentElement;if(surface&&'setPointerCapture' in surface)(surface as HTMLElement).setPointerCapture(event.pointerId);}} style={{position:'absolute',left:corner.endsWith('w')?0:'100%',top:corner.startsWith('n')?0:'100%',transform:'translate(-50%,-50%)',width:14,height:14,border:'2px solid #fff',borderRadius:3,background:'#2563eb',boxShadow:'0 1px 4px rgba(0,0,0,.35)',padding:0,cursor:corner==='nw'||corner==='se'?'nwse-resize':'nesw-resize',pointerEvents:'auto',touchAction:'none'}}/> )}</div>}
         </div>}
+      {previewReady&&adjacentPage(page+1)}
       {findResult && <div role="status" style={{position:'fixed',right:16,bottom:16,padding:10,background:'#fff',border:'1px solid #cbd5e1',borderRadius:8,fontSize:12}}>{findResult}</div>}
       {extractedText !== '' && <aside style={{position:'fixed',right:16,bottom:48,width:'min(520px,45vw)',maxHeight:'38vh',overflow:'auto',padding:12,background:'#fff',border:'1px solid #cbd5e1',borderRadius:8,boxShadow:'0 4px 18px rgba(15,23,42,.12)'}}><div style={{display:'flex',justifyContent:'space-between',fontWeight:700,marginBottom:8}}>Extracted page text <button style={buttonStyle} onClick={()=>setExtractedText('')}>Close</button></div><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontFamily:'Segoe UI,Arial,sans-serif',fontSize:13,margin:0}}>{extractedText}</pre></aside>}
       {error && <div role="alert" style={{position:'fixed',bottom:54,left:'50%',transform:'translateX(-50%)',maxWidth:'80vw',padding:12,background:'#fff1f2',border:'1px solid #fecdd3',color:'#9f1239',borderRadius:8}}>{error}</div>}
