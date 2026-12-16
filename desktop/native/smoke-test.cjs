@@ -411,6 +411,23 @@ try {
   if (!mergedFirst.includes('PAGE ONE') || !mergedSecond.includes('PAGE TWO') || !mergedThird.includes('PDFium offline smoke test')) {
     throw new Error('Merged PDF page content/order does not match the selected source sequence.');
   }
+  // Insert a distinct one-page PDF at every boundary of the two-page source.
+  const originalBytes = fs.readFileSync(twoPagePdf);
+  for (const index of [0,1,2]) {
+    const output=path.join(dir,'inserted-'+index+'.pdf');
+    execFileSync(exe,['insert-pdf',twoPagePdf,output,pdf,String(index)],{encoding:'utf8'});
+    const info=JSON.parse(execFileSync(exe,['info',output],{encoding:'utf8'}).trim());
+    if(info.pageCount!==3)throw new Error('Inserted PDF page count mismatch.');
+    const expected=['PAGE ONE','PAGE TWO'];expected.splice(index,0,'PDFium offline smoke test');
+    for(let page=0;page<3;page++){
+      const actual=execFileSync(exe,['text',output,String(page)],{encoding:'utf8'});
+      if(!actual.includes(expected[page]))throw new Error('Inserted PDF page order mismatch.');
+    }
+  }
+  if(!fs.readFileSync(twoPagePdf).equals(originalBytes))throw new Error('Insertion changed the original PDF.');
+  let invalidInsertRejected=false;
+  try{execFileSync(exe,['insert-pdf',twoPagePdf,path.join(dir,'invalid-insert.pdf'),pdf,'3'],{encoding:'utf8'});}catch{invalidInsertRejected=true;}
+  if(!invalidInsertRejected)throw new Error('Out-of-range insertion accepted.');
   const splitPdf = path.join(dir, 'split-page-two.pdf');
   execFileSync(exe, ['split-pages', twoPagePdf, splitPdf, '2', '2'], { encoding: 'utf8' });
   const splitInfo = JSON.parse(execFileSync(exe, ['info', splitPdf], { encoding: 'utf8' }).trim());

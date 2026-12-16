@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
   openPrintPreview: bytes => ipcRenderer.invoke('desktop:open-print-preview', bytes),
@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
   rotatePage: (documentId, pageIndex, quarterTurns) =>
     ipcRenderer.invoke('desktop:rotate-page', documentId, pageIndex, quarterTurns),
   mergePdfs: () => ipcRenderer.invoke('desktop:merge-pdfs'),
+  insertPdf: (documentId,index) => ipcRenderer.invoke('desktop:insert-pdf',documentId,index),
+  insertDroppedPdf: (documentId,index,file) => {const localPath=webUtils.getPathForFile(file);if(!localPath)throw new Error('Drop a local PDF from Windows Explorer.');return ipcRenderer.invoke('desktop:insert-pdf',documentId,index,localPath);},
   splitPages: (documentId, firstPage, lastPage) => ipcRenderer.invoke('desktop:split-pages', documentId, firstPage, lastPage),
   deletePage: (documentId, pageIndex) =>
     ipcRenderer.invoke('desktop:delete-page', documentId, pageIndex),

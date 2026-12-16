@@ -222,6 +222,39 @@ int wmain(int argc, wchar_t** argv) {
   FPDF_DOCUMENT document = pdf.LoadDocument(filePath.c_str(), nullptr);
   if (!document) { fail("PDF_OPEN_FAILED"); pdf.DestroyLibrary(); return 3; }
 
+  if (command == L"insert-pdf" && argc == 6) {
+    const std::string outputPath = toUtf8(argv[3]);
+    const std::string insertPath = toUtf8(argv[4]);
+    wchar_t* indexEnd = nullptr;
+    const long index = wcstol(argv[5], &indexEnd, 10);
+    const int baseCount = pdf.GetPageCount(document);
+    if (!indexEnd || indexEnd == argv[5] || *indexEnd != L'\0' || index < 0 || index > baseCount || baseCount < 1 ||
+        outputPath == filePath || outputPath == insertPath) {
+      pdf.CloseDocument(document); pdf.DestroyLibrary(); fail("INVALID_INSERT_POSITION_OR_OUTPUT"); return 32;
+    }
+    FPDF_DOCUMENT source = pdf.LoadDocument(insertPath.c_str(), nullptr);
+    if (!source) { pdf.CloseDocument(document); pdf.DestroyLibrary(); fail("INSERT_SOURCE_OPEN_FAILED"); return 33; }
+    const int count = pdf.GetPageCount(source);
+    if (count < 1 || baseCount > 150000 || count > 150000-baseCount ||
+        !pdf.ImportPages(document, source, nullptr, static_cast<int>(index)) ||
+        pdf.GetPageCount(document) != baseCount + count) {
+      pdf.CloseDocument(source); pdf.CloseDocument(document); pdf.DestroyLibrary(); fail("PDF_INSERT_FAILED"); return 34;
+    }
+    FILE* output = nullptr;
+    fopen_s(&output, outputPath.c_str(), "wb");
+    if (!output) { pdf.CloseDocument(source); pdf.CloseDocument(document); pdf.DestroyLibrary(); fail("OUTPUT_CREATE_FAILED"); return 8; }
+    FileWriterContext writer{{1, writePdfBlock}, output, false};
+    const int saved = pdf.SaveAsCopy(document, &writer.interface, 0);
+    const int flushed = std::fflush(output);
+    const int closed = std::fclose(output);
+    pdf.CloseDocument(document); pdf.CloseDocument(source); pdf.DestroyLibrary();
+    if (!saved || writer.failed || flushed != 0 || closed != 0) {
+      std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+    }
+    std::cout << "{\"saved\":true,\"pageCount\":" << baseCount + count << "}" << std::endl;
+    return 0;
+  }
+
   if (command == L"reorder-pages" && argc >= 5) {
     const int sourceCount = pdf.GetPageCount(document);
     const std::string orderText = toUtf8(argv[4]);

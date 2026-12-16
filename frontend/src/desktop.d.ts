@@ -29,6 +29,8 @@ declare global {
       whiteoutRect(documentId: string, pageIndex: number, x: number, y: number, width: number, height: number): Promise<null | { name: string; sizeBytes: number; pageCount: number; visualOnly: true }>;
       rotatePage(documentId: string, pageIndex: number, quarterTurns: number): Promise<null | { name: string; sizeBytes: number; pageCount: number; rotation: number }>;
       mergePdfs(): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
+      insertPdf(documentId:string,index:number):Promise<null|{name:string;sizeBytes:number;pageCount:number;insertedPages:number}>;
+      insertDroppedPdf(documentId:string,index:number,file:File):Promise<null|{name:string;sizeBytes:number;pageCount:number;insertedPages:number}>;
       splitPages(documentId: string, firstPage: number, lastPage: number): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
       deletePage(documentId: string, pageIndex: number): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
       reorderPages(documentId: string, pageOrder: number[]): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;

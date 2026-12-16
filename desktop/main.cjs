@@ -866,6 +866,46 @@ ipcMain.handle('desktop:reorder-pages', async (event, documentId, pageOrder) => 
   }
 });
 
+ipcMain.handle('desktop:insert-pdf', async (event, documentId, index, droppedPath) => {
+  const document = getDocument(event, documentId);
+  if (!Number.isSafeInteger(index) || index < 0) throw new Error('Invalid insertion position.');
+  if (droppedPath !== undefined && (typeof droppedPath !== 'string' || !path.isAbsolute(droppedPath))) throw new Error('Choose a local PDF.');
+  let source = droppedPath;
+  if (!source) {
+    const pick = await dialog.showOpenDialog(mainWindow,{title:'Select PDF to insert',properties:['openFile'],filters:[{name:'PDF documents',extensions:['pdf']}]});
+    if (pick.canceled || !pick.filePaths.length) return null;
+    source=pick.filePaths[0];
+  }
+  if (path.extname(source).toLowerCase()!=='.pdf') throw new Error('Select a PDF file.');
+  const [baseBefore, sourceBefore] = await Promise.all([document.handle.stat(),fs.stat(source)]);
+  if (!sourceBefore.isFile() || sourceBefore.size<1 || baseBefore.size!==document.sizeBytes || baseBefore.mtimeMs!==document.modifiedMs) throw new Error('The source PDF is invalid or changed. Reopen it before editing.');
+  if (baseBefore.size+sourceBefore.size>30*1024**3) throw new Error('Combined source size exceeds 30 GiB.');
+  const baseInfo = JSON.parse(await runNativeEngine(['info',document.path]));
+  const sourceInfo = JSON.parse(await runNativeEngine(['info',source]));
+  const expected = baseInfo.pageCount+sourceInfo.pageCount;
+  if (!Number.isSafeInteger(expected)||expected>150000||sourceInfo.pageCount<1||index>baseInfo.pageCount) throw new Error('Insertion exceeds the supported page range (150,000 pages).');
+  const pick = await dialog.showSaveDialog(mainWindow,{title:'Save PDF with inserted pages',defaultPath:path.join(path.dirname(document.path),path.basename(document.path,path.extname(document.path))+' - Inserted.pdf'),filters:[{name:'PDF documents',extensions:['pdf']}]});
+  if (pick.canceled||!pick.filePath) return null;
+  const destination=pick.filePath.toLowerCase().endsWith('.pdf')?pick.filePath:pick.filePath+'.pdf';
+  assertSafeExportDestination(document,destination);
+  const temporary=path.join(path.dirname(destination),'.propdf-insert-'+randomUUID()+'.pdf');
+  try {
+    const disk=await fs.statfs(path.dirname(destination));
+    if(Number(disk.bavail)*Number(disk.bsize)<baseBefore.size+sourceBefore.size+64*1024*1024) throw new Error('Insufficient disk space for the inserted PDF.');
+    await runNativeEngine(['insert-pdf',document.path,temporary,source,String(index)]);
+    const info=JSON.parse(await runNativeEngine(['info',temporary]));
+    if(info.pageCount!==expected) throw new Error('Inserted PDF page count mismatch.');
+    const [baseAfter,sourceAfter,output]=await Promise.all([document.handle.stat(),fs.stat(source),fs.stat(temporary)]);
+    if(baseAfter.size!==baseBefore.size||baseAfter.mtimeMs!==baseBefore.mtimeMs||sourceAfter.size!==sourceBefore.size||sourceAfter.mtimeMs!==sourceBefore.mtimeMs||sourceAfter.ino!==sourceBefore.ino||!output.isFile()||output.size<1) throw new Error('Source changed or output is invalid; insertion not published.');
+    const handle=await fs.open(temporary,'r+');
+    try{await handle.sync();}finally{await handle.close();}
+    // Publish without overwriting existing source files, aliases, or other destinations.
+    await fs.link(temporary,destination);
+    await adoptExportedPdf(document,destination);
+    return {name:path.basename(destination),sizeBytes:output.size,pageCount:info.pageCount,insertedPages:sourceInfo.pageCount};
+  } finally {await fs.unlink(temporary).catch(()=>{});}
+});
+
 ipcMain.handle('desktop:merge-pdfs', async (event) => {
   assertTrustedSender(event);
   const selection = await dialog.showOpenDialog(mainWindow, {
