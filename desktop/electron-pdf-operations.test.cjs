@@ -768,5 +768,8 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   }.toString()+')()',180000);
   assert.match(fullEditorResult.recognized,/PAGE\s+ONE/i);
   console.log('Full editor scanned-image OCR and editable line/search index passed.');
+  const closed=await evaluate(page.webSocketDebuggerUrl,'(async()=>{const id='+id+';const concurrent=await Promise.all([window.proPdfDesktop.closePdf(id),window.proPdfDesktop.closePdf(id)]);const again=await window.proPdfDesktop.closePdf(id);let rejected=false;try{await window.proPdfDesktop.getPdfInfo(id);}catch(e){rejected=String(e).includes("session is no longer available");}return {concurrent,again,rejected};})()');
+  assert.deepEqual(closed,{concurrent:[true,true],again:true,rejected:true});
+  console.log('Duplicate and concurrent PDF session close passed; closed sessions cannot be read.');
 
 });

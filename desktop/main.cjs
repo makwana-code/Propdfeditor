@@ -54,6 +54,7 @@ if (!app.isPackaged && process.env.PROPDF_E2E === '1') {
   };
 }
 const openDocuments = new Map();
+const closingDocuments = new Map();
 let mainWindow;
 
 function assertTrustedSender(event) {
@@ -1154,14 +1155,28 @@ ipcMain.handle('desktop:redo', async (event, documentId) => {
 });
 
 ipcMain.handle('desktop:close-pdf', async (event, documentId) => {
-  const document = getDocument(event, documentId);
-  await persistDocumentSession(document);
+  assertTrustedSender(event);
+  if (typeof documentId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(documentId)) throw new Error('Invalid local PDF session ID.');
+  // A document switch and React effect cleanup can close the same session.
+  // Claim it synchronously and share the pending close with duplicate calls.
+  if (closingDocuments.has(documentId)) return closingDocuments.get(documentId);
+  const document = openDocuments.get(documentId);
+  if (!document) return true;
   openDocuments.delete(documentId);
-  for (const key of pageTextCache.keys()) {
-    if (JSON.parse(key)[0] === documentId) pageTextCache.delete(key);
-  }
-  await document.handle.close();
-  return true;
+  const closing = (async () => {
+    try {
+      await persistDocumentSession(document);
+    } finally {
+      for (const key of pageTextCache.keys()) {
+        if (JSON.parse(key)[0] === documentId) pageTextCache.delete(key);
+      }
+      await document.handle.close();
+    }
+    return true;
+  })();
+  closingDocuments.set(documentId, closing);
+  try { return await closing; }
+  finally { closingDocuments.delete(documentId); }
 });
 
 
@@ -1307,10 +1322,13 @@ app.on('before-quit', (event) => {
   if (isQuitting) return;
   event.preventDefault();
   isQuitting = true;
-  Promise.all([...openDocuments.values()].map(async document => {
-    await persistDocumentSession(document).catch(() => {});
-    await document.handle.close().catch(() => {});
-  })).finally(() => {
+  Promise.allSettled([
+    ...closingDocuments.values(),
+    ...[...openDocuments.values()].map(async document => {
+      await persistDocumentSession(document).catch(() => {});
+      await document.handle.close().catch(() => {});
+    })
+  ]).finally(() => {
     openDocuments.clear();
     app.quit();
   });

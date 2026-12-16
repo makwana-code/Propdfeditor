@@ -1468,7 +1468,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     </button>;
   }
   useEffect(() => { setNativeDropSide(null); setImageDrag(null); setImageDragStart(null); setImageResizeStart(null); freehandPointsRef.current=[]; setFreehandPoints([]); }, [currentPreviewIdentity]);
-  useEffect(() => () => { if (opened) void api.closePdf(opened.documentId); }, [opened?.documentId]);
+  useEffect(() => () => { if (opened) void api.closePdf(opened.documentId).catch(() => false); }, [opened?.documentId]);
 
   return <main style={{height:'100vh',display:'flex',flexDirection:'column',background:'#eef2f7',color:'#17243b',fontFamily:'Segoe UI,Arial,sans-serif'}}>
     <header className="studio-header native-studio-header" style={{height:'auto',minHeight:48,flex:'0 0 auto',display:'flex',flexWrap:'wrap',alignContent:'flex-start',alignItems:'center',justifyContent:'flex-start',gap:8,padding:'5px 12px',background:'#0b2144',borderBottom:'1px solid #dbe3ed'}}>
