@@ -268,6 +268,16 @@ static int runBoundedQpdf(int argc,wchar_t** argv) {
   CloseHandle(pi.hThread);
   DWORD code=80;
   if(WaitForSingleObject(pi.hProcess,INFINITE)==WAIT_OBJECT_0)GetExitCodeProcess(pi.hProcess,&code);
+  // Optional aggregate peak committed memory for the actual bounded QPDF job.
+  // Keep diagnostic data separate from QPDF's machine-readable stdout.
+  wchar_t profile[2]={};
+  if(GetEnvironmentVariableW(L"PROPDF_PROFILE_NATIVE_EDIT",profile,2)==1&&profile[0]==L'1'){
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION measured{};
+    if(QueryInformationJobObject(job,JobObjectExtendedLimitInformation,&measured,sizeof(measured),nullptr)){
+      std::cerr<<"PROPDF_QPDF_PROFILE {\"peakJobMemoryBytes\":"<<measured.PeakJobMemoryUsed
+        <<",\"budgetBytes\":"<<budget<<"}"<<std::endl;
+    }
+  }
   CloseHandle(pi.hProcess);CloseHandle(job);
   return static_cast<int>(code);
 }

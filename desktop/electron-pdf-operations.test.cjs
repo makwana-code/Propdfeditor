@@ -763,6 +763,47 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.match(overlayRoundTrip.redone,/BOUNDED IPC TOKEN/);
   assert.deepEqual(await fs.readFile(fixture),overlaySourceBefore);
   console.log('Bounded overlay IPC add-text, source preservation and undo/redo passed.');
+  // Measure actual peak job commit for repeated fresh exports. This is a
+  // small-fixture service regression, not a whole-app or 30 GiB memory claim.
+  const {exportTextOverlay,runBoundedQpdf}=require('./native-overlay-export.cjs');
+  const readOverlayNative=async args=>execFileSync(nativeExe,args,{encoding:'utf8'});
+  const repeatedGeometry=JSON.parse(await readOverlayNative(['page-geometry',fixture,'0']));
+  const overlayBudget=12*1024**3;
+  const previousProfile=process.env.PROPDF_PROFILE_NATIVE_EDIT;
+  const repeatEvidence=[];
+  try{
+    process.env.PROPDF_PROFILE_NATIVE_EDIT='1';
+    for(let cycle=1;cycle<=3;cycle++){
+      const output=save('repeat-overlay-'+cycle+'.pdf');
+      const token='REPEAT OVERLAY '+cycle;
+      let measurement=null;
+      const run=async(executable,args,options)=>{
+        const result=await runBoundedQpdf(executable,args,options);
+        if(args.includes('--overlay')){
+          const match=result.stderr.match(/PROPDF_QPDF_PROFILE (\{[^\r\n]+\})/);
+          assert.ok(match,'Missing actual bounded QPDF job memory measurement');
+          measurement=JSON.parse(match[1]);
+        }
+        return result;
+      };
+      const result=await exportTextOverlay({nativeExe,source:fixture,destination:output,pageIndex:0,geometry:repeatedGeometry,pageCount:2,text:token,x:24,y:25,fontSize:12,font:'Helvetica',color:'#123456',budget:overlayBudget,readNative:readOverlayNative,run});
+      assert.equal(result.pageCount,2);
+      assert.ok(measurement&&Number.isSafeInteger(measurement.peakJobMemoryBytes)&&measurement.peakJobMemoryBytes>0,'Peak job memory missing or invalid');
+      assert.equal(measurement.budgetBytes,overlayBudget);
+      assert.ok(measurement.peakJobMemoryBytes<=overlayBudget,'Bounded job exceeded commit budget');
+      assert.ok((await readOverlayNative(['text',output,'0'])).includes(token),'Repeated export text missing');
+      assert.match(await readOverlayNative(['text',output,'1']),/PAGE TWO/);
+      assert.deepEqual(await fs.readFile(fixture),overlaySourceBefore);
+      assert.ok(!(await fs.readdir(path.dirname(output))).some(name=>name.startsWith('.propdf-overlay-')),'Temporary overlay artifacts leaked');
+      repeatEvidence.push({cycle,...measurement});
+      await fs.unlink(output);
+    }
+  }finally{
+    if(previousProfile===undefined)delete process.env.PROPDF_PROFILE_NATIVE_EDIT;
+    else process.env.PROPDF_PROFILE_NATIVE_EDIT=previousProfile;
+  }
+  console.log('Repeated bounded export peak job commit evidence: '+JSON.stringify(repeatEvidence));
+
   // Verify the Full Editor independently: it uses the same offline OCR worker,
   // but its editable line index and PDF.js search path differ from native mode.
   await evaluate(page.webSocketDebuggerUrl,'('+async function(){
