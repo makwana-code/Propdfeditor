@@ -107,6 +107,23 @@ jobs:
           $stagedHash = (Get-FileHash desktop/native/bin/pdfium.dll -Algorithm SHA256).Hash
           if ($sourceHash -ne $stagedHash) { throw "Staged PDFium differs from validated runtime." }
           @{validationRun=49521763941;artifactId=16870808158;sourceCommit='4698188b99a6ade22047e7696b27ff8d7c133189';dllSha256=$stagedHash;releaseStatus='candidate-pending-full-edit-acceptance'} | ConvertTo-Json | Set-Content desktop/native/bin/runtime-provenance.json
+      - name: Stage pinned offline QPDF encryption runtime
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'qpdf-12.4.3-mingw64.zip'
+          Invoke-WebRequest -Uri 'https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3-mingw64.zip' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a57bcfb65b55586401a53a70a723c5ab831cbfcd88333ed230e401ba10b885fb') { throw 'QPDF archive digest mismatch' }
+          $unpack = Join-Path $env:RUNNER_TEMP 'propdf-qpdf'
+          Expand-Archive -LiteralPath $archive -DestinationPath $unpack -Force
+          $executables = @(Get-ChildItem $unpack -Recurse -File -Filter 'qpdf.exe' | Where-Object { $_.Directory.Name -eq 'bin' })
+          if ($executables.Count -ne 1) { throw 'QPDF distribution layout is unexpected' }
+          $destination = 'desktop/native/bin/qpdf'
+          New-Item -ItemType Directory -Force $destination | Out-Null
+          Copy-Item (Join-Path $executables[0].Directory.Parent.FullName '*') $destination -Recurse -Force
+          & (Join-Path (Resolve-Path $destination) 'bin/qpdf.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'QPDF runtime could not start' }
+      - name: Verify local AES-256 password protection
+        run: node --test desktop/local-encryption.test.cjs
       - name: Verify native PDFium open and page rendering
         run: node desktop/native/smoke-test.cjs
       - name: Inspect redaction output with independent PDF.js parser
@@ -132,6 +149,9 @@ jobs:
           $actual = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
           $provenance = Get-Content -Raw desktop/native/bin/runtime-provenance.json | ConvertFrom-Json
           if ($actual -ne $provenance.dllSha256 -or !(Test-Path (Join-Path (Split-Path $native) 'licenses/brotli.txt'))) { throw "Bundled runtime or license mismatch." }
+          $env:PROPDF_QPDF_EXE = Join-Path (Split-Path $native) 'qpdf/bin/qpdf.exe'
+          node --test desktop/local-encryption.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged local encryption test failed.' }
           # Run the same native smoke tests using the actual bundled binary.
           $env:PROPDF_NATIVE_EXE = $native
           node desktop/native/smoke-test.cjs

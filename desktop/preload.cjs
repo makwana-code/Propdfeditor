@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
   openPrintPreview: bytes => ipcRenderer.invoke('desktop:open-print-preview', bytes),
+  protectPdf: (bytes, options) => ipcRenderer.invoke('desktop:protect-pdf', bytes, options),
   getSystemInfo: () => ipcRenderer.invoke('desktop:get-system-info'),
   openPdf: () => ipcRenderer.invoke('desktop:open-pdf'),
   savePdfCopy: (documentId, printPreview = false) => ipcRenderer.invoke('desktop:save-pdf-copy', documentId, printPreview),

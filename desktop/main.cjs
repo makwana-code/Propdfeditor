@@ -10,6 +10,7 @@ const { promisify } = require('node:util');
 const { pathToFileURL } = require('node:url');
 const execFileAsync = promisify(execFile);
 const { createNativeWorkQueue } = require('./native-work-queue.cjs');
+const { encryptPdfFile, validateOptions } = require('./local-encryption.cjs');
 const enqueueNativeWork = createNativeWorkQueue(2, 32);
 
 // A standard, secure app:// origin allows bundled workers, WASM and OCR language
@@ -184,6 +185,22 @@ ipcMain.handle('desktop:open-print-preview', async (event, bytes) => {
   const error = await shell.openPath(target);
   if (error) throw new Error('Printable copy saved, but Windows could not open the PDF viewer.');
   return true;
+});
+
+ipcMain.handle('desktop:protect-pdf', async (event, bytes, options) => {
+  assertTrustedSender(event);
+  validateOptions(options);
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength < 100 || bytes.byteLength > 100*1024*1024) throw new Error('Local encryption supports PDFs up to 100 MiB.');
+  if(Buffer.from(bytes.subarray(0,5)).toString('ascii')!=='%PDF-') throw new Error('Invalid PDF.');
+  const selection=await dialog.showSaveDialog(mainWindow,{title:'Save password-protected PDF',defaultPath:'protected.pdf',filters:[{name:'PDF document',extensions:['pdf']}]});
+  if(selection.canceled||!selection.filePath)return false;
+  const folder=await fs.mkdtemp(path.join(app.getPath('temp'),'propdf-protect-'));
+  const input=path.join(folder,'input.pdf');
+  try {
+    await fs.writeFile(input,bytes,{flag:'wx',mode:0o600});
+    const executable=path.join(path.dirname(nativeEnginePath()),'qpdf','bin','qpdf.exe');
+    return await encryptPdfFile(executable,input,selection.filePath,options);
+  } finally {await fs.rm(folder,{recursive:true,force:true}).catch(()=>{});}
 });
 
 ipcMain.handle('desktop:get-system-info', async () => ({

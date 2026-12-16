@@ -24,6 +24,7 @@
     },
     "files": [
       "main.cjs",
+      "local-encryption.cjs",
       "session-journal.cjs",
       "native-work-queue.cjs",
       "preload.cjs",
