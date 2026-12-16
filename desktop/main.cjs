@@ -754,6 +754,63 @@ ipcMain.handle('desktop:add-positioned-ocr', async (event, documentId, pageIndex
   }
 });
 
+// Bounded batch OCR export. Each stage is a complete validated PDF, and only
+// the final stage is published. This is not the large-file optimized path.
+ipcMain.handle('desktop:export-positioned-ocr-range',async(event,documentId,pages)=>{
+  const document=getDocument(event,documentId);
+  if(!Array.isArray(pages)||pages.length<1||pages.length>10)throw new Error('Batch searchable export supports 1–10 recognized pages at a time.');
+  const originalPath=document.path,originalHandle=document.handle;
+  const sourceBefore=await originalHandle.stat();
+  if(sourceBefore.size!==document.sizeBytes||sourceBefore.mtimeMs!==document.modifiedMs||sourceBefore.size>100*1024*1024)throw new Error('Batch searchable export requires an unchanged PDF up to 100 MiB.');
+  const info=JSON.parse(await runNativeEngine(['info',originalPath]));
+  const seen=new Set();
+  const validated=pages.map(entry=>{
+    const index=entry?.pageIndex,words=entry?.words;
+    if(!Number.isSafeInteger(index)||index<0||index>=info.pageCount||seen.has(index)||!Array.isArray(words)||words.length<1||words.length>150)throw new Error('Invalid or duplicate OCR page; each page must have 1–150 recognized words.');
+    seen.add(index);
+    const args=[];
+    for(const w of words){
+      if(!w||typeof w.text!=='string'||!/^[\x21-\x7e]{1,100}$/.test(w.text))throw new Error('Batch searchable export currently supports printable English words only.');
+      const box=[w.x0,w.y0,w.x1,w.y1];
+      if(box.some(v=>typeof v!=='number'||!Number.isFinite(v)||v<0||v>1)||box[2]<=box[0]||box[3]<=box[1])throw new Error('Invalid OCR word position.');
+      args.push(...box.map(v=>v.toFixed(6)),w.text);
+    }
+    if(args.reduce((sum,arg)=>sum+arg.length*2+4,0)>22000)throw new Error('OCR page exceeds safe Windows command length.');
+    return {index,words,args};
+  });
+  const selection=await dialog.showSaveDialog(mainWindow,{title:'Export Searchable OCR Range',defaultPath:path.join(path.dirname(originalPath),path.basename(originalPath,path.extname(originalPath))+' - Searchable Range.pdf'),filters:[{name:'PDF documents',extensions:['pdf']}]});
+  if(selection.canceled||!selection.filePath)return null;
+  const destination=selection.filePath.toLowerCase().endsWith('.pdf')?selection.filePath:selection.filePath+'.pdf';
+  assertSafeExportDestination(document,destination);
+  const folder=await fs.mkdtemp(path.join(path.dirname(destination),'.propdf-ocr-range-'));
+  try{
+    let current=originalPath;
+    for(let i=0;i<validated.length;i++){
+      const {index,words,args}=validated[i],next=path.join(folder,'stage-'+i+'.pdf');
+      const report=JSON.parse(await runNativeEngine(['add-positioned-ocr',current,next,String(index),...args]));
+      if(!report.saved||report.wordCount!==words.length||report.geometryAuditPassed!==true||report.page!==index)throw new Error('Positioned OCR audit failed on page '+(index+1));
+      const result=JSON.parse(await runNativeEngine(['info',next]));
+      if(result.pageCount!==info.pageCount)throw new Error('Page count changed during OCR export.');
+      if(current!==originalPath)await fs.unlink(current);
+      current=next;
+    }
+    for(const {index,words} of validated){
+      const text=await runNativeEngine(['text',current,String(index)]);
+      if(words.some(w=>!text.includes(w.text)))throw new Error('OCR text missing on final page '+(index+1));
+    }
+    const after=await originalHandle.stat(),currentSource=await fs.stat(originalPath);
+    if(document.path!==originalPath||document.handle!==originalHandle||after.size!==sourceBefore.size||after.mtimeMs!==sourceBefore.mtimeMs||currentSource.ino!==sourceBefore.ino||currentSource.size!==sourceBefore.size||currentSource.mtimeMs!==sourceBefore.mtimeMs)throw new Error('Source changed during OCR export.');
+    const stat=await fs.stat(current);
+    if(!stat.isFile()||stat.size<1)throw new Error('Empty OCR export.');
+    const output=await fs.open(current,'r+');
+    try{await output.sync();}finally{await output.close();}
+    // Refuse overwriting existing files, including aliases, at publication.
+    await fs.link(current,destination);
+    await adoptExportedPdf(document,destination);
+    return {name:path.basename(destination),sizeBytes:stat.size,pageCount:info.pageCount,recognizedPages:validated.length};
+  }finally{await fs.rm(folder,{recursive:true,force:true}).catch(()=>{});}
+});
+
 ipcMain.handle('desktop:inspect-text-style', async (event,documentId,pageIndex,original) => {
   const document=getDocument(event,documentId);
   if(!Number.isSafeInteger(pageIndex)||pageIndex<0||typeof original!=='string'||!original.trim()||original.length>1000||/[^\x20-\x7E]/.test(original))throw new Error('Enter one exact printable English text object.');

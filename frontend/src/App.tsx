@@ -1158,6 +1158,22 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
+  async function exportNativeOcrRange() {
+    if(!opened||busy||textBusy)return;
+    const match=/^(\d+)(?:\s*-\s*(\d+))?$/.exec(ocrRange.trim());
+    const first=match?Number(match[1]):0,last=match?Number(match[2]||match[1]):0;
+    if(!Number.isSafeInteger(first)||!Number.isSafeInteger(last)||first<1||last<first||last>pageCount||last-first>=10){setError('Enter up to 10 recognized pages for searchable PDF export.');return;}
+    const pages=Array.from({length:last-first+1},(_,i)=>({pageIndex:first-1+i,words:ocrBoxesByPage[first-1+i]||[]}));
+    if(pages.some(entry=>!entry.words.length)){setError('Run OCR on every selected page before exporting the range.');return;}
+    setBusy(true);setTextBusy(true);setError('');
+    try{
+      const saved=await api.exportPositionedOcrRange(opened.documentId,pages);
+      if(!saved)return;
+      markDocumentChanged(saved);
+      setStatus('Searchable OCR range exported · '+saved.recognizedPages+' recognized pages · '+saved.name);
+    }catch(e){setError(e instanceof Error?e.message:String(e));}
+    finally{setTextBusy(false);setBusy(false);}
+  }
   async function runNativeOcrRange() {
     if(!opened||busy||textBusy)return;
     const match=/^(\d+)(?:\s*-\s*(\d+))?$/.exec(ocrRange.trim());
@@ -1516,6 +1532,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} onClick={()=>void runNativeWorkspaceOcr()} disabled={!opened||!previewReady||busy||textBusy}>Run Offline OCR on Current Page</button>
       <input aria-label="Offline OCR page range" title="Recognize up to 50 pages per batch" value={ocrRange} onChange={e=>setOcrRange(e.target.value)} disabled={!opened||busy||textBusy} style={{width:80,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void runNativeOcrRange()} disabled={!opened||busy||textBusy}>Run OCR Range</button>
+      <button style={buttonStyle} onClick={()=>void exportNativeOcrRange()} disabled={!opened||busy||textBusy} title="English, up to 10 recognized unrotated pages, PDFs up to 100 MiB">Export OCR Range (Beta)</button>
       {ocrBatchActive&&<button style={buttonStyle} onClick={()=>{ocrBatchCancelRef.current=true;setStatus('OCR cancellation requested; current page will finish first.');}}>Cancel OCR Range</button>}
       <button style={buttonStyle} onClick={()=>void exportRecognizedOcr()} disabled={!opened||busy||textBusy||!ocrTextByPage[page]?.trim()} title="Experimental English-only searchable text layer; word positions are not preserved.">Export Searchable OCR Page (Beta)</button>
       <button style={buttonStyle} onClick={()=>void exportPositionedOcr()} disabled={!opened||busy||textBusy||!ocrBoxesByPage[page]?.length} title="English only, unrotated page, up to 150 words">Export Positioned OCR (Beta)</button>
