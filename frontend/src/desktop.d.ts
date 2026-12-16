@@ -3,6 +3,7 @@ export {};
 declare global {
   interface Window {
     proPdfDesktop?: {
+      openPrintPreview(bytes:Uint8Array):Promise<boolean>;
       getSystemInfo(): Promise<{
         appVersion: string;
         platform: string;

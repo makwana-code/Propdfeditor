@@ -165,6 +165,26 @@ function createWindow() {
   });
 }
 
+// The desktop renderer cannot open browser popups. Export a user-selected
+// local printable copy and open it in the Windows default PDF viewer.
+ipcMain.handle('desktop:open-print-preview', async (event, bytes) => {
+  assertTrustedSender(event);
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength < 100 || bytes.byteLength > 100 * 1024 * 1024) {
+    throw new Error('Print preview supports PDFs up to 100 MiB. Save larger PDFs and print them from your PDF viewer.');
+  }
+  const data = Buffer.from(bytes);
+  if (data.subarray(0, 5).toString('ascii') !== '%PDF-') throw new Error('Invalid PDF print preview.');
+  const selection = await dialog.showSaveDialog(mainWindow, {title:'Save printable PDF copy',defaultPath:'print-preview.pdf',filters:[{name:'PDF document',extensions:['pdf']}]});
+  if (selection.canceled || !selection.filePath) return false;
+  const target = selection.filePath;
+  if (path.extname(target).toLowerCase() !== '.pdf') throw new Error('Choose a PDF filename.');
+  // Do not overwrite an existing source file or a previously saved copy.
+  await fs.writeFile(target, data, {flag:'wx'});
+  const error = await shell.openPath(target);
+  if (error) throw new Error('Printable copy saved, but Windows could not open the PDF viewer.');
+  return true;
+});
+
 ipcMain.handle('desktop:get-system-info', async () => ({
   appVersion: app.getVersion(),
   platform: process.platform,

@@ -143,5 +143,10 @@ test('Electron renderer starts and mounts the ProPDF React application', async t
   assert.equal(runtime.platform, process.platform);
   assert.ok(runtime.version);
   assert.ok(runtime.workerOk && runtime.workerBytes > 10000, 'Local OCR worker could not be loaded from the running application.');
+  const brand = await evaluateInPage(page.webSocketDebuggerUrl, '(async()=>{const img=document.querySelector(".studio-home-brand-image");if(img)await img.decode();return {logoWidth:img?.naturalWidth??0,logoHeight:img?.naturalHeight??0,settings:!!Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==="Settings"),printApi:typeof window.proPdfDesktop.openPrintPreview,cloud:!!Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==="Sign in")};})()');
+  assert.ok(brand.logoWidth>0 && brand.logoHeight>0, 'Selected logo must load locally.');
+  assert.ok(brand.settings, 'Professional settings navigation must mount.');
+  assert.equal(brand.printApi,'function');
+  assert.equal(brand.cloud,false,'Offline application must not show cloud sign-in.');
   if (packagedExecutable) console.log('Packaged executable launched; React, preload IPC and bundled OCR worker loaded.');
 });
