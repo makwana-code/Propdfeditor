@@ -35,3 +35,21 @@ test('local AES-256 PDF encryption, reader/owner passwords, permissions and safe
   assert.deepEqual(await fs.readFile(output),encrypted);
   assert.equal((await fs.readdir(dir)).filter(name=>name.startsWith('.propdf-encrypt-')).length,0);
 });
+
+test('QPDF target audit checks exact page, geometry and original integrity',async t=>{
+  const {inspectOverlayTarget}=require('./native-overlay-inspection.cjs');
+  const {buildTextOverlay}=require('./native-text-overlay.cjs');
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'propdf-overlay-audit-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const input=path.join(dir,'source.pdf'),encrypted=path.join(dir,'encrypted.pdf');
+  const original=Buffer.from(buildTextOverlay({width:300,height:200,x:30,y:100,fontSize:12,text:'AUDIT SOURCE'}),'ascii');
+  await fs.writeFile(input,original);
+  const geo={mediaBox:[0,0,300,200],cropBox:null,widthPoints:300,heightPoints:200,rotation:0};
+  assert.deepEqual(await inspectOverlayTarget(qpdf,input,0,1,geo),{pageIndex:0,width:300,height:200});
+  await assert.rejects(inspectOverlayTarget(qpdf,input,1,1,geo));
+  await assert.rejects(inspectOverlayTarget(qpdf,input,0,2,geo));
+  await assert.rejects(inspectOverlayTarget(qpdf,input,0,1,{...geo,rotation:1}));
+  await encryptPdfFile(qpdf,input,encrypted,{userPassword:'reader-audit',ownerPassword:'owner-audit',print:false,copy:false,edit:false});
+  await assert.rejects(inspectOverlayTarget(qpdf,encrypted,0,1,geo));
+  assert.deepEqual(await fs.readFile(input),original);
+});
