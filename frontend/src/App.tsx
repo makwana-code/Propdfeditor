@@ -725,6 +725,15 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [pageCount, setPageCount] = useState(0);
   const [page, setPage] = useState(0);
   const [zoom, setZoom] = useState(100);
+  const [zoomDraft,setZoomDraft]=useState('100');
+  const nativeScrollRef=useRef<HTMLElement|null>(null);
+  useEffect(()=>{setZoomDraft(String(zoom));},[zoom]);
+  function commitNativeZoom(){
+    const value=Number(zoomDraft.trim().replace(/%$/,''));
+    if(!zoomDraft.trim()||!Number.isFinite(value)){setZoomDraft(String(zoom));return;}
+    const clamped=Math.max(25,Math.min(200,Math.round(value)));
+    setZoom(clamped);setZoomDraft(String(clamped));
+  }
   const [preview, setPreview] = useState('');
   const [previewIdentity, setPreviewIdentity] = useState('');
   const [pageDimensions, setPageDimensions] = useState<{ width: number; height: number; widthPoints: number; heightPoints: number } | null>(null);
@@ -1183,6 +1192,18 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [opened?.documentId, pageCount, busy, textBusy]);
 
+  useEffect(()=>{
+    const surface=nativeScrollRef.current;
+    if(!surface)return;
+    const onWheel=(event:WheelEvent)=>{
+      if(!event.ctrlKey||!opened||busy||textBusy||event.deltaY===0)return;
+      event.preventDefault();
+      setZoom(value=>Math.max(25,Math.min(200,value+(event.deltaY<0?10:-10))));
+    };
+    surface.addEventListener('wheel',onWheel,{passive:false});
+    return()=>surface.removeEventListener('wheel',onWheel);
+  },[opened?.documentId,busy,textBusy]);
+
   const documentSearchCancelRef = useRef(false);
   const [documentSearching, setDocumentSearching] = useState(false);
   useEffect(() => () => { documentSearchCancelRef.current = true; }, []);
@@ -1436,11 +1457,11 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <label style={{fontSize:13}}>Page <input aria-label="Page number" type="number" min="1" max={pageCount||1} value={pageCount?page+1:1} disabled={!opened||busy||textBusy} onChange={e=>{const nextPage=pageNumberToIndex(e.target.value,pageCount);if(nextPage!==null)setPage(nextPage);}} style={{width:76,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}/> / {pageCount.toLocaleString()}</label>
       <button style={buttonStyle} disabled={!opened||page>=pageCount-1||busy||textBusy} onClick={()=>setPage(p=>Math.min(pageCount-1,p+1))}>Next →</button>
       <span style={{width:14}}/><button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(z=>Math.max(25,z-10))}>−</button>
-      <span style={{fontSize:13,minWidth:48,textAlign:'center'}}>{zoom}%</span>
+      <label style={{display:'inline-flex',alignItems:'center',gap:2,fontSize:13}} title="Type a zoom percentage from 25 to 200"><input aria-label="Native zoom percentage" inputMode="numeric" value={zoomDraft} disabled={!opened||busy||textBusy} onChange={event=>setZoomDraft(event.target.value)} onBlur={commitNativeZoom} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();event.currentTarget.blur();}else if(event.key==='Escape'){event.preventDefault();setZoomDraft(String(zoom));}}} style={{width:48,textAlign:'center',padding:'6px 3px',border:'1px solid #cbd5e1',borderRadius:6}}/>%</label>
       <button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(z=>Math.min(200,z+10))}>＋</button>
       <button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(100)}>100%</button>
     </nav>
-    <section data-native-page-scroll style={{flex:1,minHeight:0,display:'flex',alignItems:'safe center',justifyContent:'safe center',overflow:'auto',padding:24,containerType:'size'}}>
+    <section ref={nativeScrollRef} data-native-page-scroll style={{flex:1,minHeight:0,display:'flex',alignItems:'safe center',justifyContent:'safe center',overflow:'auto',padding:24,containerType:'size'}}>
       {!opened && <div style={{textAlign:'center',maxWidth:520,padding:36,background:'#fff',border:'1px solid #dbe3ed',borderRadius:14}}>
         <div style={{fontSize:42,marginBottom:12}}>▤</div><h2 style={{margin:'0 0 8px'}}>Open a PDF from your computer</h2>
         <p style={{color:'#64748b',lineHeight:1.6}}>The desktop engine reads the local file and renders one page at a time. Your original PDF is not modified.</p>
@@ -1465,7 +1486,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       {error && <div role="alert" style={{position:'fixed',bottom:54,left:'50%',transform:'translateX(-50%)',maxWidth:'80vw',padding:12,background:'#fff1f2',border:'1px solid #fecdd3',color:'#9f1239',borderRadius:8}}>{error}</div>}
     </section>
     {nativeProtect&&<div className="studio-modal" role="dialog" aria-modal="true" aria-label="Protect native PDF"><section><h2>Protect PDF</h2><p>Local AES-256 encryption for the current saved native PDF version, up to 100 MiB. PDF reader permissions are not absolute. No password or file is sent online.</p><label>Open password<input type="password" autoComplete="new-password" maxLength={64} value={nativeUserPassword} onChange={e=>setNativeUserPassword(e.target.value)}/></label><label>Separate owner password<input type="password" autoComplete="new-password" maxLength={64} value={nativeOwnerPassword} onChange={e=>setNativeOwnerPassword(e.target.value)}/></label><label className="studio-checkbox"><input type="checkbox" checked={nativePrint} onChange={e=>setNativePrint(e.target.checked)}/>Allow printing</label><label className="studio-checkbox"><input type="checkbox" checked={nativeCopy} onChange={e=>setNativeCopy(e.target.checked)}/>Allow copying</label><label className="studio-checkbox"><input type="checkbox" checked={nativeEdit} onChange={e=>setNativeEdit(e.target.checked)}/>Allow editing</label><div className="studio-modal-actions"><button onClick={closeNativeProtection}>Cancel</button><button className="studio-primary" disabled={!nativeUserPassword||!nativeOwnerPassword||nativeUserPassword===nativeOwnerPassword||busy} onClick={()=>void protectNativeDocument()}>Encrypt &amp; Save</button></div></section></div>}
-    <footer style={{minHeight:34,display:'flex',alignItems:'center',padding:'0 14px',background:'#fff',borderTop:'1px solid #dbe3ed',fontSize:12,color:'#64748b'}}>{status}<span style={{flex:1}}/><span>←/→ or PgUp/PgDn: pages · +/-: zoom</span></footer>
+    <footer style={{minHeight:34,display:'flex',alignItems:'center',padding:'0 14px',background:'#fff',borderTop:'1px solid #dbe3ed',fontSize:12,color:'#64748b'}}>{status}<span style={{flex:1}}/><span>←/→ or PgUp/PgDn: pages · +/- or Ctrl+wheel on page: zoom</span></footer>
   </main>;
 }
 
