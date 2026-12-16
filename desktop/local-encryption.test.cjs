@@ -8,7 +8,8 @@ const qpdf=process.env.PROPDF_QPDF_EXE||path.join(__dirname,'native','bin','qpdf
 test('local AES-256 PDF encryption, reader/owner passwords, permissions and safe publication',async t=>{
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'propdf-aes-'));
   t.after(()=>fs.rm(dir,{recursive:true,force:true}));
-  const {PDFDocument,StandardFonts}=require('../frontend/node_modules/pdf-lib');
+  const frontendRequire=require('node:module').createRequire(path.join(__dirname,'..','frontend','package.json'));
+  const {PDFDocument,StandardFonts}=frontendRequire('pdf-lib');
   const pdf=await PDFDocument.create();const page=pdf.addPage();const font=await pdf.embedFont(StandardFonts.Helvetica);
   page.drawText('PROPDF ENCRYPTION TEST',{font,x:30,y:50,size:14});
   const input=path.join(dir,'source.pdf'),output=path.join(dir,'encrypted.pdf');
