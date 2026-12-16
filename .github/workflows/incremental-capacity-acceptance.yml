@@ -1,0 +1,115 @@
+name: ProPDF Studio Incremental Capacity Acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Build containing the experimental incremental engine
+        required: true
+        default: '49742846367'
+        type: string
+  push:
+    branches:
+      - feature/offline-30gb-150k-pages
+    paths:
+      - '.github/workflows/incremental-capacity-acceptance.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: incremental-capacity-acceptance
+  cancel-in-progress: false
+jobs:
+  incremental-capacity:
+    runs-on: windows-latest
+    timeout-minutes: 110
+    env:
+      BUILD_RUN: ${{ inputs.build_run_id || '49742846367' }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PROPDF_EXPERIMENTAL_INCREMENTAL: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify exact candidate build and wait for successful packaging
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:BUILD_RUN -notmatch '^\d+$') { throw 'Invalid build run ID.' }
+          $deadline = (Get-Date).AddMinutes(35)
+          do {
+            $run = gh api "repos/${{ github.repository }}/actions/runs/$env:BUILD_RUN" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $run.name -ne 'ProPDF Studio Offline Windows Build' -or $run.head_branch -ne 'feature/offline-30gb-150k-pages') { throw 'Unexpected package build.' }
+            if ($run.status -eq 'completed') { break }
+            if ((Get-Date) -ge $deadline) { throw 'Candidate build has not finished; no acceptance claim.' }
+            Start-Sleep -Seconds 30
+          } while ($true)
+          if ($run.conclusion -ne 'success') { throw 'Candidate build failed; no acceptance claim.' }
+          if ($env:BUILD_RUN -eq '49742846367' -and $run.head_sha -ne '8d4f13bee9abb5f1a6b23588c509219c01ca483e') { throw 'Unexpected experimental build revision.' }
+          git fetch --no-tags origin $run.head_sha
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch candidate source.' }
+          git checkout $run.head_sha -- scripts/combined-capacity-acceptance.cjs scripts/measure-native-edit.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Could not restore matching benchmark.' }
+          node --check scripts/combined-capacity-acceptance.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid benchmark syntax.' }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "CANDIDATE_SHA=$($run.head_sha)"
+      - name: Download verified candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: propdf-studio-offline-windows-xref64-candidate
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: candidate
+      - name: Verify manifest and install exact candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = @(Get-ChildItem -LiteralPath candidate -File -Filter '*Setup*.exe')
+          if ($setup.Count -ne 1) { throw 'Expected one installer.' }
+          $manifest = @(Get-Content -LiteralPath candidate/SHA256SUMS.txt | Where-Object { $_.EndsWith('  ' + $setup[0].Name) })
+          if ($manifest.Count -ne 1 -or $manifest[0] -notmatch '^([0-9a-fA-F]{64})  ') { throw 'Missing checksum entry.' }
+          $expected = $Matches[1]
+          if ((Get-FileHash -LiteralPath $setup[0].FullName -Algorithm SHA256).Hash -ne $expected) { throw 'Installer checksum mismatch.' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'propdf-incremental-installed'
+          $p = Start-Process -FilePath $setup[0].FullName -ArgumentList "/S /D=$installDir" -PassThru
+          if (!$p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; throw 'Install timeout.' }
+          if ($p.ExitCode -ne 0) { throw 'Install failed.' }
+          $bin = Join-Path $installDir 'resources/app.asar.unpacked/native/bin'
+          $native = Join-Path $bin 'propdf-native.exe'
+          $dll = Join-Path $bin 'pdfium.dll'
+          $provenance = Get-Content -LiteralPath candidate/runtime-provenance.json -Raw | ConvertFrom-Json
+          if (!(Test-Path -LiteralPath $native) -or $provenance.validationRun -ne 49521763941 -or (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ne $provenance.dllSha256) { throw 'Native runtime identity mismatch.' }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PROPDF_NATIVE_EXE=$native"
+      - name: Measure incremental 30 GiB editing and enforce memory acceptance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $result = Join-Path $env:RUNNER_TEMP 'incremental-capacity-result.json'
+          $scratch = $null
+          foreach ($dir in (@($env:RUNNER_TEMP,$env:GITHUB_WORKSPACE) | Select-Object -Unique)) {
+            $drive = (Get-Item -LiteralPath $dir).PSDrive
+            if ($null -ne $drive.Free -and $drive.Free -ge ([long]91 * 1GB)) { $scratch = $dir; break }
+          }
+          if (!$scratch) {
+            @{passed=$false;buildRun=$env:BUILD_RUN;candidateSha=$env:CANDIDATE_SHA;failure=@{stage='disk-preflight';requiredBytes=([long]91*1GB)}} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $result
+            throw 'Insufficient disk space.'
+          }
+          $env:PROPDF_BENCHMARK_DIR = $scratch
+          node scripts/combined-capacity-acceptance.cjs | Tee-Object -FilePath $result
+          $exit = $LASTEXITCODE
+          $report = Get-Content -LiteralPath $result -Raw | ConvertFrom-Json
+          $budget = [long]12 * 1GB
+          $correct = $exit -eq 0 -and $report.passed -eq $true -and $report.pageCount -eq 150000 -and $report.sizeBytes -ge ([long]30*1GB) -and $report.edit.passed -eq $true -and $report.edit.saveMode -eq 'experimental-incremental' -and $report.edit.sourceHash -eq $report.edit.sourceHashAfter -and @($report.samples).Count -eq 5 -and @($report.edit.unchangedPages).Count -eq 4 -and $report.edit.editMemorySamples -gt 0
+          $memory = $correct -and $report.edit.editPeakWorkingSetBytes -gt 0 -and $report.edit.editPeakPrivateBytesSampled -gt 0 -and $report.edit.editPeakWorkingSetBytes -le $budget -and $report.edit.editPeakPrivateBytesSampled -le $budget
+          @{candidateSha=$env:CANDIDATE_SHA;buildRun=$env:BUILD_RUN;nativeProcessMemoryBudgetBytes=$budget;correctnessPassed=[bool]$correct;memoryBudgetPassed=[bool]$memory;physicalWindowsCertified=$false;report=$report} | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $result
+          if (!$correct -or !$memory) { throw 'Incremental correctness or 12 GiB native memory acceptance failed; do not enable experimental save.' }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Incremental synthetic additive-text workload passed on hosted Windows; not physical hardware, all operations, or full GUI certification.'
+      - name: Upload incremental acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: incremental-capacity-measurements
+          path: ${{ runner.temp }}/incremental-capacity-result.json
+          if-no-files-found: warn
