@@ -748,6 +748,9 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const freehandPointsRef = useRef<Array<{x:number;y:number}>>([]);
   const [extractedText, setExtractedText] = useState('');
   const [ocrLanguage, setOcrLanguage] = useState('eng');
+  const [ocrRange,setOcrRange]=useState('1');
+  const [ocrBatchActive,setOcrBatchActive]=useState(false);
+  const ocrBatchCancelRef=useRef(false);
   const [ocrTextByPage, setOcrTextByPage] = useState<Record<number, string>>({});
   type OcrWordBox = {text:string;x0:number;y0:number;x1:number;y1:number};
   const [ocrBoxesByPage, setOcrBoxesByPage] = useState<Record<number,OcrWordBox[]>>({});
@@ -781,7 +784,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [status, setStatus] = useState('Open a PDF stored on this computer.');
   const requestRef = useRef(0);
   const ocrRevisionRef = useRef(0);
-  useEffect(() => () => { ocrRevisionRef.current++; }, []);
+  useEffect(() => () => { ocrRevisionRef.current++; ocrBatchCancelRef.current=true; }, []);
   const lastAnnouncedPageRef = useRef<{ documentId: string | null; page: number }>({ documentId: null, page: -1 });
   // Keep at most two rendered pages (current + one neighbour) in memory.
   // This is a bounded LRU cache; it never grows with the document page count.
@@ -1155,6 +1158,45 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
+  async function runNativeOcrRange() {
+    if(!opened||busy||textBusy)return;
+    const match=/^(\d+)(?:\s*-\s*(\d+))?$/.exec(ocrRange.trim());
+    const first=match?Number(match[1]):0,last=match?Number(match[2]||match[1]):0;
+    if(!Number.isSafeInteger(first)||!Number.isSafeInteger(last)||first<1||last<first||last>pageCount||last-first>=50){
+      setError('Enter a valid OCR page range of up to 50 pages, e.g. 1-10.');return;
+    }
+    const revision=ocrRevisionRef.current;
+    ocrBatchCancelRef.current=false;
+    setOcrBatchActive(true);setTextBusy(true);setError('');setFindResult('');
+    let worker:any=null,completed=0,recognizedPages=0;
+    const stopped=()=>ocrBatchCancelRef.current||revision!==ocrRevisionRef.current;
+    try{
+      const {createWorker}=await import('tesseract.js');
+      const localAsset=(relativePath:string)=>new URL('./tesseract/'+relativePath,window.location.href).toString();
+      worker=await createWorker(ocrLanguage,1,{workerPath:localAsset('worker.min.js'),corePath:localAsset('core'),langPath:localAsset('lang'),workerBlobURL:false});
+      await worker.setParameters({preserve_interword_spaces:'1',user_defined_dpi:'300'});
+      for(let index=first-1;index<last;index++){
+        if(stopped())break;
+        setStatus('Offline OCR · processing page '+(index+1)+' of '+last+' ('+completed+'/'+(last-first+1)+' completed)');
+        const result=await api.renderPdfPage(opened.documentId,index);
+        if(stopped())break;
+        const dataUrl=ppmToDataUrl(result.data);
+        const recognizedResult:any=await worker.recognize(dataUrl,{},{text:true,blocks:true});
+        if(stopped())break;
+        const recognized=String(recognizedResult.data?.text||'').trim();
+        const words=(recognizedResult.data?.blocks||[]).flatMap((block:any)=>(block.paragraphs||[]).flatMap((paragraph:any)=>(paragraph.lines||[]).flatMap((line:any)=>line.words||[])));
+        const boxes:OcrWordBox[]=words.map((word:any)=>normalizeOcrWordBox(word,result.metadata.width,result.metadata.height)).filter((word:OcrWordBox|null):word is OcrWordBox=>word!==null);
+        // Bound retained OCR results; no page images are retained by this loop.
+        if(recognized.length>100000||boxes.length>10000)throw new Error('OCR page result exceeds the safety limit. Process this page separately.');
+        setOcrTextByPage(old=>({...old,[index]:recognized}));
+        setOcrBoxesByPage(old=>({...old,[index]:boxes}));
+        if(index===page)setExtractedText(recognized);
+        completed++;if(recognized)recognizedPages++;
+      }
+      if(revision===ocrRevisionRef.current)setStatus('Offline OCR '+(ocrBatchCancelRef.current?'cancelled':'range complete')+' · '+completed+'/'+(last-first+1)+' pages processed · '+recognizedPages+' with recognized text. Results available for search and copy.');
+    }catch(e){if(revision===ocrRevisionRef.current)setError('Offline OCR range failed after '+completed+' pages: '+(e instanceof Error?e.message:String(e)));}
+    finally{if(worker)await worker.terminate().catch(()=>undefined);setOcrBatchActive(false);setTextBusy(false);}
+  }
   async function runNativeWorkspaceOcr() {
     if (!opened || !previewReady || !pageDimensions || busy || textBusy) return;
     const ocrRevision = ocrRevisionRef.current;
@@ -1472,6 +1514,9 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} onClick={()=>void extractCurrentPageText()} disabled={!opened||busy||textBusy}>Extract Page Text</button>
       <select aria-label="Offline OCR language" value={ocrLanguage} onChange={event=>setOcrLanguage(event.target.value)} disabled={!opened||busy||textBusy} style={{padding:8,border:'1px solid #cbd5e1',borderRadius:7}}><option value="eng">OCR English</option><option value="hin">OCR Hindi</option><option value="guj">OCR Gujarati</option><option value="eng+hin">OCR English + Hindi</option><option value="eng+guj">OCR English + Gujarati</option><option value="eng+hin+guj">OCR English + Hindi + Gujarati</option></select>
       <button style={buttonStyle} onClick={()=>void runNativeWorkspaceOcr()} disabled={!opened||!previewReady||busy||textBusy}>Run Offline OCR on Current Page</button>
+      <input aria-label="Offline OCR page range" title="Recognize up to 50 pages per batch" value={ocrRange} onChange={e=>setOcrRange(e.target.value)} disabled={!opened||busy||textBusy} style={{width:80,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <button style={buttonStyle} onClick={()=>void runNativeOcrRange()} disabled={!opened||busy||textBusy}>Run OCR Range</button>
+      {ocrBatchActive&&<button style={buttonStyle} onClick={()=>{ocrBatchCancelRef.current=true;setStatus('OCR cancellation requested; current page will finish first.');}}>Cancel OCR Range</button>}
       <button style={buttonStyle} onClick={()=>void exportRecognizedOcr()} disabled={!opened||busy||textBusy||!ocrTextByPage[page]?.trim()} title="Experimental English-only searchable text layer; word positions are not preserved.">Export Searchable OCR Page (Beta)</button>
       <button style={buttonStyle} onClick={()=>void exportPositionedOcr()} disabled={!opened||busy||textBusy||!ocrBoxesByPage[page]?.length} title="English only, unrotated page, up to 150 words">Export Positioned OCR (Beta)</button>
       </div>
