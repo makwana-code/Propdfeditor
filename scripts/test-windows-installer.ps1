@@ -67,47 +67,9 @@ function Install-Package {
     $qpdf = Join-Path (Split-Path -Parent $native) 'qpdf/bin/qpdf.exe'
     if (!(Test-Path -LiteralPath $qpdf -PathType Leaf)) { throw 'Installed encryption runtime missing.' }
     $version = (& $qpdf --version | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or $version -notmatch '(?m)^qpdf version 12\.4\.3\s*
-function Test-InstalledStartup {
-  $env:PROPDF_PACKAGED_EXE = $appExe
-  node --test $startupTest
-  if ($LASTEXITCODE -ne 0) { throw "Installed application startup failed." }
-}
-function Uninstall-Package {
-  $uninstallers = @(Get-ChildItem -LiteralPath $installDir -File -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue)
-  if ($uninstallers.Count -ne 1) { throw "Expected exactly one installed uninstaller." }
-  $process = Start-Process -FilePath $uninstallers[0].FullName -ArgumentList '/S' -PassThru
-  if (!$process.WaitForExit(180000)) { Stop-Process -Id $process.Id -Force; throw "Uninstaller timed out." }
-  if ($process.ExitCode -ne 0) { throw "Uninstaller returned exit code $($process.ExitCode)." }
-  $deadline = (Get-Date).AddSeconds(30)
-  while ((Test-Path -LiteralPath $appExe) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-  if ((Test-Path -LiteralPath $appExe) -or (Test-Path -LiteralPath $native)) { throw "Application binaries remained after uninstall." }
-}
-try {
-  Install-Package
-  $results.freshInstall=$true
-  Test-InstalledStartup
-  $results.rendererStartup=$true
-  $env:PROPDF_NATIVE_EXE=$native
-  node $smokeTest
-  if ($LASTEXITCODE -ne 0) { throw "Installed native engine regression failed." }
-  $results.nativeSmoke=$true
-  Install-Package
-  $results.reinstall=$true
-  Test-InstalledStartup
-  $results.relaunch=$true
-  Uninstall-Package
-  $results.uninstall=$true
-} finally {
-  # Do not delete the install path to mask an uninstaller failure.
-  # On failure, leave the isolated hosted-runner directory for diagnostics.
-  $results | ConvertTo-Json | Set-Content -LiteralPath 'installer-acceptance-result.json' -Encoding utf8
-  Get-Content -LiteralPath 'installer-acceptance-result.json'
-  Remove-Item Env:PROPDF_PACKAGED_EXE -ErrorAction SilentlyContinue
-  Remove-Item Env:PROPDF_NATIVE_EXE -ErrorAction SilentlyContinue
-}
-) { throw 'Installed QPDF runtime version or launch mismatch.' }
-    $results.qpdfVersion = ($version -split "`r?`n")[0]
+    $firstLine = ($version -split '\r?\n')[0]
+    if ($LASTEXITCODE -ne 0 -or $firstLine -ne 'qpdf version 12.4.3') { throw 'Installed QPDF runtime version or launch mismatch.' }
+    $results.qpdfVersion = $firstLine
     $results.qpdfVerified = $true
   }
 }
