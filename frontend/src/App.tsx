@@ -3282,21 +3282,11 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         const task = pdfjs.getDocument({ data: new Uint8Array(document.bytes.slice(0)) });
         return await task.promise;
       })();
-      const { createWorker } = await import('tesseract.js');
-      // All OCR runtime files and the selected language models are shipped
-      // with the desktop package; OCR must not fall back to a public CDN.
-      const localAsset = (relativePath: string) => new URL('./tesseract/' + relativePath, window.location.href).toString();
-      worker = await createWorker(ocrLanguage, 1, {
-        workerPath: localAsset('worker.min.js'),
-        corePath: localAsset('core'),
-        langPath: localAsset('lang'),
-        workerBlobURL: false,
-        logger: (message: any) => {
-          if (message.status === 'recognizing text' && Number.isFinite(message.progress)) {
-            const overall = Math.round(((ocrProgress / 100) + message.progress / Math.max(1, pdf.numPages)) * 100);
-            setStatus('OCR running · page ' + Math.min(pdf.numPages, Math.floor(ocrProgress / 100 * pdf.numPages) + 1) + ' of ' + pdf.numPages + ' · ' + Math.min(99, overall) + '%');
-          }
-        }
+      // Share the bounded app-local OCR transport with the native workspace.
+      // This avoids worker-side asset fetch and propagates initialization failures.
+      let completedPages=0;
+      worker=await createNativeOcrWorker(ocrLanguage, stage=>{
+        setStatus('Offline OCR · page '+Math.min(pdf.numPages,completedPages+1)+' of '+pdf.numPages+' · '+stage);
       });
       await worker.setParameters({
         preserve_interword_spaces: '1',
@@ -3310,7 +3300,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         setStatus('High-resolution OCR: page ' + pageNumber + ' of ' + pdf.numPages + '…');
         const pdfPage = await pdf.getPage(pageNumber);
         const baseViewport = pdfPage.getViewport({ scale: 1 });
-        const safeScale = Math.min(ocrScale, 4200 / Math.max(baseViewport.width, baseViewport.height));
+        const safeScale = Math.min(ocrScale, 4200 / Math.max(baseViewport.width, baseViewport.height), Math.sqrt(7800000/(baseViewport.width*baseViewport.height)));
         const viewport = pdfPage.getViewport({ scale: Math.max(0.01, safeScale) });
         const canvas = window.document.createElement('canvas');
         canvas.width = Math.ceil(viewport.width);
@@ -3334,7 +3324,8 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           pixels.data[i] = pixels.data[i+1] = pixels.data[i+2] = contrast;
         }
         processedContext.putImageData(pixels, 0, 0);
-        const result: any = await worker.recognize(processed, {}, {text:true,blocks:true});
+        await worker.setParameters({user_defined_dpi:String(Math.max(1,Math.round(72*safeScale)))});
+        const result: any = await worker.recognize(processed.toDataURL('image/png'), {}, {text:true,blocks:true});
         const text = result.data.text.trim();
         if (text) extracted[pageNumber] = text;
         // Keep individual word boxes, not only whole-line boxes. Their x/y/width
@@ -3374,6 +3365,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           cleanBackground: hasCleanPaperBehind(line.bbox)
         }));
         if (words.length) positionedWords[pageNumber] = words;
+        completedPages=pageNumber;
         setOcrProgress(Math.round(pageNumber / pdf.numPages * 100));
         canvas.width = 0;
         canvas.height = 0;
@@ -3405,7 +3397,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
     } catch (error) {
       setStatus(error instanceof Error ? 'OCR failed: ' + error.message : 'OCR failed.');
     } finally {
-      if (worker) await worker.terminate();
+      if (worker) await worker.terminate().catch(()=>undefined);
       setBusy(false);
     }
   }

@@ -32,10 +32,11 @@ test('offline renderer contains every local Tesseract worker, core and language 
   }
 
   const appSource = await fs.readFile(path.join(ROOT, 'frontend', 'src', 'App.tsx'), 'utf8');
-  assert.match(appSource, /workerPath:\s*localAsset\('worker\.min\.js'\)/, 'OCR worker must resolve from the app-local bundle.');
-  assert.match(appSource, /corePath:\s*localAsset\('core'\)/, 'OCR core must resolve from the app-local bundle.');
-  assert.match(appSource, /langPath:\s*localAsset\('lang'\)/, 'OCR language models must resolve from the app-local bundle.');
-  assert.match(appSource, /workerBlobURL:\s*false/, 'Packaged offline OCR must not create a blob worker that bypasses the local worker URL.');
+  const ocrTransport = await fs.readFile(path.join(ROOT,'frontend','src','nativeOcrWorker.ts'),'utf8');
+  assert.match(ocrTransport,/new Worker\(localAsset\('worker\.min\.js'\)\)/,'OCR worker must resolve from the app-local bundle.');
+  assert.match(ocrTransport,/const core = 'core\/tesseract-core-lstm\.wasm'/,'OCR core must resolve from the app-local bundle.');
+  assert.match(ocrTransport,/readAsset\('lang\/' \+ code \+ '\.traineddata\.gz'/,'OCR language models must resolve from the app-local bundle.');
+  assert.equal((appSource.match(/await createNativeOcrWorker\(ocrLanguage/g)||[]).length,3,'Both workspaces and batch OCR must use the local transport.');
 
   assert.match(appSource, /async function runNativeWorkspaceOcr\s*\(/, 'Large-PDF workspace must expose a local OCR action.');
   assert.match(appSource, /worker\.recognize\(ppmToDataUrl\(raster\.data\),\s*\{\},\s*\{text:true,blocks:true\}\)/, 'Large-PDF OCR must recognize the locally rendered current page.');
@@ -47,7 +48,7 @@ test('offline renderer contains every local Tesseract worker, core and language 
   assert.match(appSource, /if \(!opened \|\| busy \|\| textBusy \|\| event\.ctrlKey/, 'Keyboard navigation must not change pages during an active operation.');
   assert.match(appSource, /onClick=\{\(\)=>void openPdf\(\)\} disabled=\{busy\|\|textBusy\}/, 'Open must wait for OCR or extraction.');
   assert.match(appSource, /onClick=\{\(\)=>void closeCurrent\(\)\} disabled=\{!opened\|\|busy\|\|textBusy\}/, 'Close must wait for OCR or extraction.');
-  assert.match(appSource, /worker\.recognize\(processed,\s*\{\},\s*\{text:true,blocks:true\}\)/, 'Full editor must opt in to Tesseract v6 block geometry.');
+  assert.match(appSource, /worker\.recognize\(processed\.toDataURL\('image\/png'\),\s*\{\},\s*\{text:true,blocks:true\}\)/, 'Full editor must opt in to Tesseract v6 block geometry.');
   assert.match(appSource, /blockLines\.flatMap\(\(line:any\)=>line\.words\|\|\[\]\)/, 'Full editor must use nested OCR word geometry.');
   assert.match(appSource, /setOcrWords\(positionedWords\)/, 'A full OCR rerun must replace old word geometry.');
   assert.match(appSource,/ocrCandidates\.find\(item=>Array\.from\(text\)\.every/, 'OCR export must check font coverage.');
