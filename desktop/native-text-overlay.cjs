@@ -22,4 +22,24 @@ function buildTextOverlay({width,height,x,y,fontSize,text,font='Helvetica',color
   data+='xref\n0 6\n0000000000 65535 f \n'+offsets.map(x=>String(x).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n';
   return data;
 }
-module.exports={buildTextOverlay};
+// Fail closed unless an independently inspected target page dictionary and
+// the native page geometry agree. Inherited/indirect boxes are intentionally
+// unsupported at this stage. Caller must obtain the actual target page object.
+function verifyOverlayGeometry(geometry,pageDictionary) {
+  const fail=()=>{throw new Error('Unsupported or unverified target page geometry');};
+  if(!geometry||!pageDictionary||pageDictionary['/Type']!=='/Page'||geometry.rotation!==0)fail();
+  const media=pageDictionary['/MediaBox'];
+  const validBox=b=>Array.isArray(b)&&b.length===4&&b.every(n=>typeof n==='number'&&Number.isFinite(n))&&b[0]===0&&b[1]===0&&b[2]>=1&&b[3]>=1&&b[2]<=14400&&b[3]<=14400;
+  const equal=(a,b)=>validBox(a)&&validBox(b)&&a.every((v,i)=>Math.abs(v-b[i])<=0.01);
+  if(!validBox(media)||!equal(media,geometry.mediaBox))fail();
+  // If an inherited crop is different, the effective native CropBox must
+  // disagree or the dimensions must disagree. Reject indirect boxes too.
+  if(Object.hasOwn(pageDictionary,'/CropBox')&&!equal(media,pageDictionary['/CropBox']))fail();
+  if(geometry.cropBox!==null&&!equal(media,geometry.cropBox))fail();
+  if(Object.hasOwn(pageDictionary,'/Rotate')&&pageDictionary['/Rotate']!==0)fail();
+  // UserUnit is a page dictionary entry; absent means default 1.
+  if(Object.hasOwn(pageDictionary,'/UserUnit')&&pageDictionary['/UserUnit']!==1)fail();
+  if(typeof geometry.widthPoints!=='number'||typeof geometry.heightPoints!=='number'||!Number.isFinite(geometry.widthPoints)||!Number.isFinite(geometry.heightPoints)||Math.abs(geometry.widthPoints-media[2])>0.01||Math.abs(geometry.heightPoints-media[3])>0.01)fail();
+  return {width:media[2],height:media[3]};
+}
+module.exports={buildTextOverlay,verifyOverlayGeometry};
