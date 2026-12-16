@@ -442,6 +442,35 @@ int wmain(int argc, wchar_t** argv) {
   // Read-only copy formatting for an exact unique complete text object.
   // Restrict to the supported standard fonts, opaque fill-only, and an
   // unscaled/unrotated text matrix. Reject other styles rather than approximate.
+  if (command == L"page-geometry" && argc == 4) {
+    auto mediaBox = reinterpret_cast<int (__cdecl *)(FPDF_PAGE,float*,float*,float*,float*)>(GetProcAddress(pdf.dll,"FPDFPage_GetMediaBox"));
+    auto cropBox = reinterpret_cast<int (__cdecl *)(FPDF_PAGE,float*,float*,float*,float*)>(GetProcAddress(pdf.dll,"FPDFPage_GetCropBox"));
+    wchar_t* end=nullptr;
+    const long index=wcstol(argv[3],&end,10);
+    if(!end||end==argv[3]||*end||index<0||index>=pdf.GetPageCount(document)||!mediaBox||!cropBox){
+      pdf.CloseDocument(document);pdf.DestroyLibrary();fail("PAGE_GEOMETRY_UNAVAILABLE");return 66;
+    }
+    FPDF_PAGE page=pdf.LoadPage(document,static_cast<int>(index));
+    if(!page){pdf.CloseDocument(document);pdf.DestroyLibrary();fail("PAGE_LOAD_FAILED");return 62;}
+    float media[4]{},crop[4]{};
+    const bool hasMedia=mediaBox(page,&media[0],&media[1],&media[2],&media[3])!=0;
+    const bool hasCrop=cropBox(page,&crop[0],&crop[1],&crop[2],&crop[3])!=0;
+    const float width=pdf.GetPageWidthF(page),height=pdf.GetPageHeightF(page);
+    const int rotation=pdf.PageGetRotation(page);
+    pdf.ClosePage(page);pdf.CloseDocument(document);pdf.DestroyLibrary();
+    auto validBox=[](const float* v){return std::isfinite(v[0])&&std::isfinite(v[1])&&std::isfinite(v[2])&&std::isfinite(v[3])&&v[2]>v[0]&&v[3]>v[1];};
+    if(!hasMedia||!validBox(media)||(hasCrop&&!validBox(crop))||!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0||rotation<0||rotation>3){
+      fail("PAGE_GEOMETRY_INVALID");return 66;
+    }
+    // UserUnit is intentionally unknown here; the geometry probe is not
+    // sufficient to authorize an overlay without a separate dictionary audit.
+    std::cout<<"{\"mediaBox\":["<<media[0]<<","<<media[1]<<","<<media[2]<<","<<media[3]<<"],\"cropBox\":";
+    if(hasCrop)std::cout<<"["<<crop[0]<<","<<crop[1]<<","<<crop[2]<<","<<crop[3]<<"]";
+    else std::cout<<"null";
+    std::cout<<",\"widthPoints\":"<<width<<",\"heightPoints\":"<<height<<",\"rotation\":"<<rotation<<",\"userUnitVerified\":false}"<<std::endl;
+    return 0;
+  }
+
   if (command == L"inspect-text-style" && argc == 5) {
     auto countObjects = reinterpret_cast<int (__cdecl *)(FPDF_PAGE)>(GetProcAddress(pdf.dll, "FPDFPage_CountObjects"));
     auto getObject = reinterpret_cast<FPDF_PAGEOBJECT (__cdecl *)(FPDF_PAGE, int)>(GetProcAddress(pdf.dll, "FPDFPage_GetObject"));

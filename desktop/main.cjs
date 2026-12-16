@@ -126,7 +126,7 @@ function nativeEnginePath() {
 
 // Read-only operations remain bounded to two minutes. Full-file exports
 // may legitimately take several minutes for dense multi-GiB documents.
-const nativeReadCommands = new Set(['info','text','render','rotation','inspect-text-style']);
+const nativeReadCommands = new Set(['info','text','render','rotation','inspect-text-style','page-geometry']);
 async function runNativeEngine(args) {
   const executable = nativeEnginePath();
   try {

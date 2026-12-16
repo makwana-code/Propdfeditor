@@ -9,11 +9,11 @@ const pdf = path.join(dir, 'smoke.pdf');
 const ppm = path.join(dir, 'page.ppm');
 const editedPdf = path.join(dir, 'edited.pdf');
 
-function makePdf(filePath = pdf, stream = 'BT /F1 18 Tf 30 100 Td (PDFium offline smoke test) Tj ET\n', font = 'Helvetica') {
+function makePdf(filePath = pdf, stream = 'BT /F1 18 Tf 30 100 Td (PDFium offline smoke test) Tj ET\n', font = 'Helvetica', pageBoxes = '/MediaBox [0 0 300 200]') {
   const objects = [
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
     '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
-    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R ' + pageBoxes + ' /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
     '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /' + font + ' >>\nendobj\n',
     '5 0 obj\n<< /Length ' + Buffer.byteLength(stream, 'ascii') + ' >>\nstream\n' + stream + 'endstream\nendobj\n'
   ];
@@ -173,6 +173,16 @@ try {
   if (!extracted.includes('PDFium offline smoke test')) throw new Error('Native text extraction did not return the fixture text.');
   execFileSync(exe, ['add-text', pdf, editedPdf, '0', '30', '40', '14', 'Inserted by offline editor'], { encoding: 'utf8' });
   // Verify a standard bold-italic font and non-black color survive native export.
+  // Page geometry must be explicit; this diagnostic does not certify UserUnit.
+  const geometry=JSON.parse(execFileSync(exe,['page-geometry',pdf,'0'],{encoding:'utf8'}));
+  if(JSON.stringify(geometry.mediaBox)!=='[0,0,300,200]'||geometry.widthPoints!==300||geometry.heightPoints!==200||geometry.rotation!==0||geometry.userUnitVerified!==false)throw new Error('Unexpected page geometry '+JSON.stringify(geometry));
+  const cropped=path.join(dir,'geometry-cropped.pdf');
+  makePdf(cropped,undefined,'Helvetica','/MediaBox [10 20 310 220] /CropBox [20 30 280 190] /Rotate 90');
+  const croppedGeometry=JSON.parse(execFileSync(exe,['page-geometry',cropped,'0'],{encoding:'utf8'}));
+  if(JSON.stringify(croppedGeometry.mediaBox)!=='[10,20,310,220]'||JSON.stringify(croppedGeometry.cropBox)!=='[20,30,280,190]'||croppedGeometry.rotation!==1||croppedGeometry.userUnitVerified!==false)throw new Error('Cropped/rotated geometry not identified '+JSON.stringify(croppedGeometry));
+  let badGeometryRejected=false;
+  try{execFileSync(exe,['page-geometry',pdf,'99'],{encoding:'utf8'});}catch(error){badGeometryRejected=error.status===66;}
+  if(!badGeometryRejected)throw new Error('Out-of-range geometry query accepted.');
   const styledAdd=path.join(dir,'styled-add.pdf');
   const styledAddPpm=path.join(dir,'styled-add.ppm');
   execFileSync(exe,['add-text-styled',pdf,styledAdd,'0','30','40','18','Styled native text','Times-BoldItalic','E00000'],{encoding:'utf8'});
