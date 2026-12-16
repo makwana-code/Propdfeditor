@@ -6,12 +6,14 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
 
 const GiB = 1024 ** 3;
 const requested = Number(process.argv[2] || 1);
 const editRequested = process.argv.includes('--edit');
+const profile = process.argv.includes('--profile');
+assert.ok(!profile || editRequested, '--profile requires --edit.');
 assert.ok([1,5,10,30].includes(requested), 'Choose 1, 5, 10 or 30 GiB.');
 const exe = path.resolve(process.env.PROPDF_NATIVE_EXE || path.join(__dirname, 'bin/propdf-native.exe'));
 assert.ok(fs.existsSync(exe), 'Native executable missing: ' + exe);
@@ -103,8 +105,18 @@ function run(args) {
   const start = performance.now();
   // Full-file SaveAsCopy rewrites the source; allow long writes without
   // weakening any correctness or bounded read/render memory checks.
-  const timeout = args[0]==='add-text' ? 20*60*1000 : 120000;
-  const output = execFileSync(exe,args,{encoding:'utf8',timeout,maxBuffer:4*1024**2}).trim();
+  const isEdit=args[0]==='add-text'||args[0]==='add-text-incremental';
+  const timeout=isEdit?20*60*1000:120000;
+  let output;
+  if(profile&&isEdit){
+    const result=spawnSync(exe,args,{encoding:'utf8',timeout,maxBuffer:4*1024**2,env:{...process.env,PROPDF_PROFILE_NATIVE_EDIT:'1'}});
+    for(const line of (result.stderr||'').split(/\r?\n/))if(line.startsWith('PROPDF_EDIT_PROFILE '))process.stderr.write(line+'\n');
+    if(result.error||result.status!==0)throw result.error||new Error('Profiled native edit failed: '+result.status);
+    const trace=(result.stderr||'').split(/\r?\n/).filter(line=>line.startsWith('PROPDF_EDIT_PROFILE ')).map(line=>JSON.parse(line.slice('PROPDF_EDIT_PROFILE '.length)));
+    assert.deepEqual(trace.map(x=>x.stage),['document-opened','page-loaded','text-inserted','content-generated','before-save','after-save']);
+    assert.ok(trace.every(x=>Number.isFinite(x.privateBytes)&&x.privateBytes>0));
+    output=result.stdout.trim();
+  }else output=execFileSync(exe,args,{encoding:'utf8',timeout,maxBuffer:4*1024**2}).trim();
   return {output, elapsedMs:Math.round(performance.now()-start)};
 }
 // Hash in bounded chunks instead of allocating a whole large PDF.
@@ -165,7 +177,7 @@ try {
     const added='PROPDF-DENSE-EDIT-VALIDATION';
     currentPage=target+1;
     stage='edit-export';
-    const operation=run(['add-text',pdf,edited,String(target),'24','25','12',added]);
+    const operation=run([process.argv.includes('--incremental')?'add-text-incremental':'add-text',pdf,edited,String(target),'24','25','12',added]);
     assert.equal(JSON.parse(operation.output).saved,true,'Native edit was not saved.');
     const editedSize=fs.statSync(edited).size;
     assert.ok(editedSize>0,'Edited PDF was empty.');

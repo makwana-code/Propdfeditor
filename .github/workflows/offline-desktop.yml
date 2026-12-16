@@ -131,6 +131,11 @@ jobs:
       - name: Benchmark dense 1 GiB PDF with page-referenced image data
         run: node desktop/native/dense-pdf-benchmark.cjs 1
       - name: Test Electron PDF editing IPC, page operations and crash recovery
+      - name: Profile incremental save memory on dense 1 GiB fixture
+        shell: pwsh
+        run: |
+          node desktop/native/dense-pdf-benchmark.cjs 1 --edit --incremental --profile
+          if ($LASTEXITCODE -ne 0) { throw 'Incremental memory profiling regression failed.' }
         run: node --test desktop/electron-pdf-operations.test.cjs
       - name: Build Windows installer and portable package
         working-directory: desktop

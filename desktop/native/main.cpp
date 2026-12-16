@@ -200,6 +200,22 @@ static bool configureNativeMemoryBudget() {
   return applied;
 }
 
+// Optional stage-level diagnostics. Keep stdout machine-readable and never
+// emit file names, text, credentials or page content in the trace.
+static void traceEditMemory(const char* stage) {
+  wchar_t enabled[2] = {};
+  if (GetEnvironmentVariableW(L"PROPDF_PROFILE_NATIVE_EDIT", enabled, 2) != 1 || enabled[0] != L'1') return;
+  PROCESS_MEMORY_COUNTERS_EX counters{};
+  counters.cb = sizeof(counters);
+  if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters))) {
+    std::cerr << "PROPDF_EDIT_PROFILE {\"stage\":\"" << stage
+      << "\",\"workingSetBytes\":" << counters.WorkingSetSize
+      << ",\"peakWorkingSetBytes\":" << counters.PeakWorkingSetSize
+      << ",\"privateBytes\":" << counters.PrivateUsage
+      << ",\"peakPagefileBytes\":" << counters.PeakPagefileUsage << "}" << std::endl;
+  }
+}
+
 int wmain(int argc, wchar_t** argv) {
   if (!configureNativeMemoryBudget()) { fail("NATIVE_MEMORY_BUDGET_SETUP_FAILED"); return 79; }
   if (argc < 3) { fail("Usage: propdf-native.exe info <file.pdf> | text <file.pdf> <zero-based-page> | render <file.pdf> <zero-based-page> <output.ppm> | rotate <input.pdf> <output.pdf> <zero-based-page> <quarter-turns-0-to-3> | rotation <file.pdf> <zero-based-page> | reorder-pages <input.pdf> <output.pdf> <comma-separated-1-based-order> | delete-page <input.pdf> <output.pdf> <zero-based-page> | add-text <input.pdf> <output.pdf> <zero-based-page> <x> <y> <font-size> <text>"); return 2; }
@@ -711,8 +727,10 @@ int wmain(int argc, wchar_t** argv) {
       }
       rgb = wcstoul(argv[10], nullptr, 16);
     }
+    traceEditMemory("document-opened");
     FPDF_PAGE page = pdf.LoadPage(document, (int)pageIndex);
     if (!page) { fail("PAGE_LOAD_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 5; }
+    traceEditMemory("page-loaded");
     FPDF_PAGEOBJECT textObject = pdf.PageObjNewTextObj(document, font.c_str(), (float)fontSize);
     if (!textObject) { fail("TEXT_OBJECT_CREATE_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 15; }
     const int textSet = pdf.TextSetText(textObject, reinterpret_cast<const unsigned short*>(argv[8]));
@@ -728,9 +746,11 @@ int wmain(int argc, wchar_t** argv) {
     }
     pdf.PageObjTransform(textObject, 1, 0, 0, 1, x, y);
     pdf.PageInsertObject(page, textObject);
+    traceEditMemory("text-inserted");
     if (!pdf.PageGenerateContent(page)) {
       fail("PAGE_CONTENT_GENERATION_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 17;
     }
+    traceEditMemory("content-generated");
     const std::string outputPath = toUtf8(argv[3]);
     FILE* output = nullptr;
     // Refuse existing paths (including aliases) for the experimental export.
@@ -738,7 +758,9 @@ int wmain(int argc, wchar_t** argv) {
     else fopen_s(&output, outputPath.c_str(), "wb");
     if (!output) { fail("OUTPUT_CREATE_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 8; }
     FileWriterContext writer{{1, writePdfBlock}, output, false};
+    traceEditMemory("before-save");
     const int saved = pdf.SaveAsCopy(document, &writer.interface, incremental ? 1u : 0u); // FPDF_INCREMENTAL
+    traceEditMemory("after-save");
     const int flushed = std::fflush(output);
     const int closed = std::fclose(output);
     pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary();
