@@ -530,6 +530,18 @@ try {
     const labels = pageText.match(/PAGE-ID-\d{6}/g) || [];
     if (labels.length !== 1 || labels[0] !== label) throw new Error('Page text leaked from a different page.');
   }
+  // Native OCR receives a higher-resolution raster while normal preview stays at 72 DPI.
+  const ocrRaster=path.join(dir,'high-resolution-ocr.ppm');
+  const ocrRender=JSON.parse(execFileSync(exe,['render',pdf,'0',ocrRaster,'300'],{encoding:'utf8'}));
+  if(ocrRender.width!==1250||ocrRender.height!==833||ocrRender.widthPoints!==300||ocrRender.heightPoints!==200)throw new Error('High-resolution OCR raster geometry incorrect.');
+  const cappedPdf=path.join(dir,'ocr-cap.pdf');
+  makePdf(cappedPdf,'','Helvetica','/MediaBox [0 0 2500 2500]');
+  const cappedRender=JSON.parse(execFileSync(exe,['render',cappedPdf,'0',ocrRaster,'300'],{encoding:'utf8'}));
+  if(cappedRender.width*cappedRender.height>8000000||cappedRender.width<2500||cappedRender.height<2500)throw new Error('OCR raster memory cap incorrect.');
+  let invalidDpiRejected=false;
+  try{execFileSync(exe,['render',pdf,'0',ocrRaster,'301'],{encoding:'utf8'});}catch(e){invalidDpiRejected=String(e.stderr).includes('INVALID_RENDER_DPI');}
+  if(!invalidDpiRejected)throw new Error('Invalid OCR DPI was accepted.');
+  console.log('High-resolution OCR render, geometry, 8 MP limit and invalid DPI rejection passed.');
   const lastPagePpm = path.join(dir, 'last-page.ppm');
   const lastPageRender = JSON.parse(execFileSync(exe, ['render', largePdf, '149999', lastPagePpm], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trim());
   if (lastPageRender.width !== 300 || lastPageRender.height !== 200) throw new Error('Could not render page 150,000 from the native large-page fixture.');

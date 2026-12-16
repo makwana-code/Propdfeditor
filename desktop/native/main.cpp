@@ -1421,8 +1421,21 @@ int wmain(int argc, wchar_t** argv) {
     }
     FPDF_PAGE page = pdf.LoadPage(document, (int)pageIndex);
     if (!page) { fail("PAGE_LOAD_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 5; }
-    const int width = (int)(pdf.GetPageWidthF(page));
-    const int height = (int)(pdf.GetPageHeightF(page));
+    const double pageWidth = pdf.GetPageWidthF(page), pageHeight = pdf.GetPageHeightF(page);
+    if (!std::isfinite(pageWidth) || !std::isfinite(pageHeight) || pageWidth < 1 || pageHeight < 1 || pageWidth > 8000000.0 || pageHeight > 8000000.0) {
+      fail("PAGE_DIMENSIONS_UNSUPPORTED_MAX_8MP"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 6;
+    }
+    double scale = 1.0;
+    if (argc > 5) {
+      wchar_t* dpiEnd = nullptr;
+      const long dpi = wcstol(argv[5], &dpiEnd, 10);
+      if (argc != 6 || !dpiEnd || *dpiEnd != L'\0' || dpi < 72 || dpi > 300) {
+        fail("INVALID_RENDER_DPI"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 6;
+      }
+      scale = std::min(dpi / 72.0, std::sqrt(8000000.0 / (pageWidth * pageHeight)));
+    }
+    const int width = std::max(1, (int)std::floor(pageWidth * scale));
+    const int height = std::max(1, (int)std::floor(pageHeight * scale));
     if (width < 1 || height < 1 || (uint64_t)width * (uint64_t)height > 8000000ULL) {
       fail("PAGE_DIMENSIONS_UNSUPPORTED_MAX_8MP"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 6;
     }

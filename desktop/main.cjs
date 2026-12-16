@@ -1261,12 +1261,13 @@ ipcMain.handle('desktop:extract-pdf-page-text', async (event, documentId, pageIn
   return output;
 });
 
-ipcMain.handle('desktop:render-pdf-page', async (event, documentId, pageIndex) => {
+ipcMain.handle('desktop:render-pdf-page', async (event, documentId, pageIndex, dpi) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
+  if (dpi !== undefined && (!Number.isSafeInteger(dpi) || dpi < 72 || dpi > 300)) throw new Error('Invalid render DPI.');
   const outputPath = path.join(app.getPath('temp'), `propdf-${randomUUID()}.ppm`);
   try {
-    const output = await runNativeEngine(['render', document.path, String(pageIndex), outputPath]);
+    const output = await runNativeEngine(['render', document.path, String(pageIndex), outputPath, ...(dpi === undefined ? [] : [String(dpi)])]);
     const stat = await fs.stat(outputPath);
     if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw new Error('Rendered page exceeds the 32 MB safe transfer limit.');
     const data = await fs.readFile(outputPath);

@@ -291,12 +291,12 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   const scanPdf=save('scanned-image-only.pdf');
   const scanPpm=save('scanned-source.ppm');
   const scanEngine=path.join(ROOT,'native','bin','propdf-native.exe');
-  execFileSync(scanEngine,['render',fixture,'0',scanPpm]);
+  execFileSync(scanEngine,['render',fixture,'0',scanPpm,'300']);
   makeScannedPdf(await fs.readFile(scanPpm),scanPdf);
   assert.equal(execFileSync(scanEngine,['text',scanPdf,'0'],{encoding:'utf8'}).trim(),'','Scanned test fixture must contain no selectable text');
   const batchScan=save('two-page-image-only.pdf');
   const secondPpm=save('scanned-second.ppm');
-  execFileSync(scanEngine,['render',fixture,'1',secondPpm]);
+  execFileSync(scanEngine,['render',fixture,'1',secondPpm,'300']);
   makeScannedPdf([await fs.readFile(scanPpm),await fs.readFile(secondPpm)],batchScan);
   const batchSourceBefore=await fs.readFile(batchScan);
   for(const index of [0,1])assert.equal(execFileSync(scanEngine,['text',batchScan,String(index)],{encoding:'utf8'}).trim(),'','Batch scan must contain no preexisting selectable text');

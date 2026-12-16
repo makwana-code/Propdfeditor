@@ -1189,12 +1189,13 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     const stopped=()=>ocrBatchCancelRef.current||revision!==ocrRevisionRef.current;
     try{
       worker=await createNativeOcrWorker(ocrLanguage, stage => { if(!stopped())setStatus('Offline OCR · '+stage); });
-      await worker.setParameters({preserve_interword_spaces:'1',user_defined_dpi:'300'});
+      await worker.setParameters({preserve_interword_spaces:'1'});
       for(let index=first-1;index<last;index++){
         if(stopped())break;
         setStatus('Offline OCR · processing page '+(index+1)+' of '+last+' ('+completed+'/'+(last-first+1)+' completed)');
-        const result=await api.renderPdfPage(opened.documentId,index);
+        const result=await api.renderPdfPage(opened.documentId,index,300);
         if(stopped())break;
+        await worker.setParameters({user_defined_dpi:String(Math.max(1,Math.round(72*result.metadata.width/result.metadata.widthPoints)))});
         const dataUrl=ppmToDataUrl(result.data);
         const recognizedResult:any=await worker.recognize(dataUrl,{},{text:true,blocks:true});
         if(stopped())break;
@@ -1219,13 +1220,15 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     let worker: any = null;
     try {
       worker = await createNativeOcrWorker(ocrLanguage, stage => { if(ocrRevision===ocrRevisionRef.current)setStatus('Offline OCR · '+stage); });
-      await worker.setParameters({ preserve_interword_spaces: '1', user_defined_dpi: '300' });
-      const result: any = await worker.recognize(preview, {}, {text:true,blocks:true});
+      const raster = await api.renderPdfPage(opened.documentId,page,300);
+      if (ocrRevision !== ocrRevisionRef.current) return;
+      await worker.setParameters({ preserve_interword_spaces: '1', user_defined_dpi: String(Math.max(1,Math.round(72*raster.metadata.width/raster.metadata.widthPoints))) });
+      const result: any = await worker.recognize(ppmToDataUrl(raster.data), {}, {text:true,blocks:true});
       if (ocrRevision !== ocrRevisionRef.current) return;
       const recognized = String(result.data?.text || '').trim();
       setOcrTextByPage(previous => ({ ...previous, [page]: recognized }));
       const words = (result.data?.blocks || []).flatMap((block:any)=>(block.paragraphs||[]).flatMap((paragraph:any)=>(paragraph.lines||[]).flatMap((line:any)=>line.words||[])));
-      const boxes:OcrWordBox[] = words.map((word:any)=>normalizeOcrWordBox(word,pageDimensions.width,pageDimensions.height)).filter((word:OcrWordBox|null): word is OcrWordBox=>word!==null);
+      const boxes:OcrWordBox[] = words.map((word:any)=>normalizeOcrWordBox(word,raster.metadata.width,raster.metadata.height)).filter((word:OcrWordBox|null): word is OcrWordBox=>word!==null);
       setOcrBoxesByPage(previous=>({...previous,[page]:boxes}));
       setExtractedText(recognized);
       setStatus(recognized
