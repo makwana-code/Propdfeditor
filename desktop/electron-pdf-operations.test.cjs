@@ -739,7 +739,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
       const open=button('Open PDF');if(!open||open.disabled)throw new Error('Indic scan open unavailable');
       const previousImage=document.querySelector('[data-native-page-surface] img')?.src;
       open.click();
-      await wait(()=>{const input=document.querySelector('[aria-label="Page number"]'),img=document.querySelector('[data-native-page-surface] img');return input?.max==='1'&&!input.disabled&&img?.complete&&img.naturalWidth>0&&img.src!==previousImage&&document.body.innerText.includes('Opened locally · 1 pages');},'Indic scan not ready');
+      await wait(()=>{const input=document.querySelector('[aria-label="Page number"]'),img=document.querySelector('[data-native-page-surface] img');const workspace=document.querySelector('main[data-native-preview-ready="true"]');return workspace?.getAttribute('data-native-document-name')===language+'-image-only.pdf'&&input?.max==='1'&&!input.disabled&&img?.complete&&img.naturalWidth>0&&img.src!==previousImage;},'Indic scan not ready');
       button('OCR').click();
       const select=document.querySelector('[aria-label="Offline OCR language"]');
       if(!select||select.disabled)throw new Error('OCR language selector unavailable');

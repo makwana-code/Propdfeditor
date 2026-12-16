@@ -1470,7 +1470,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   useEffect(() => { setNativeDropSide(null); setImageDrag(null); setImageDragStart(null); setImageResizeStart(null); freehandPointsRef.current=[]; setFreehandPoints([]); }, [currentPreviewIdentity]);
   useEffect(() => () => { if (opened) void api.closePdf(opened.documentId).catch(() => false); }, [opened?.documentId]);
 
-  return <main style={{height:'100vh',display:'flex',flexDirection:'column',background:'#eef2f7',color:'#17243b',fontFamily:'Segoe UI,Arial,sans-serif'}}>
+  return <main data-native-document-name={opened?.name||''} data-native-preview-ready={previewReady?'true':'false'} style={{height:'100vh',display:'flex',flexDirection:'column',background:'#eef2f7',color:'#17243b',fontFamily:'Segoe UI,Arial,sans-serif'}}>
     <header className="studio-header native-studio-header" style={{height:'auto',minHeight:48,flex:'0 0 auto',display:'flex',flexWrap:'wrap',alignContent:'flex-start',alignItems:'center',justifyContent:'flex-start',gap:8,padding:'5px 12px',background:'#0b2144',borderBottom:'1px solid #dbe3ed'}}>
       <span className="studio-brand-lockup"><img className="studio-header-brand-image" src="./propdf-brand-transparent.webp" alt="ProPDF Studio" width={640} height={139}/><img className="studio-header-brand-contrast" src="./propdf-brand-transparent.webp" alt="" aria-hidden="true" width={640} height={139}/></span>
       <span style={{color:'#64748b',fontSize:12}}>Local native page workspace</span><button style={buttonStyle} onClick={onBack} disabled={busy||textBusy}>Full editor</button><span style={{flex:1}}/>
