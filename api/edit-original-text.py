@@ -242,7 +242,7 @@ class handler(BaseHTTPRequestHandler):
             for page_no, entries in by_page.items():
                 page = doc[page_no]
                 for _, source_rect, _, _, mask_rgb in entries:
-                    page.add_redact_annot(source_rect, fill=mask_rgb, cross_out=False)
+                    page.add_redact_annot(source_rect, fill=False, cross_out=False)
                 page.apply_redactions(images=0, graphics=0, text=0)
 
                 for _, source_rect, span, edit, _mask_rgb in entries:
@@ -296,6 +296,17 @@ class handler(BaseHTTPRequestHandler):
                     destination &= page.cropbox
                     if destination.is_empty:
                         raise ValueError("Replacement text box is outside the PDF page.")
+
+                    # Preserve the original baseline for single-line left-aligned edits.
+                    baseline = edit.get("baseline")
+                    if isinstance(baseline, (int, float)) and 0 <= baseline <= 1 and not page.rotation and "\n" not in replacement and str(edit.get("align", "left")) == "left":
+                        point = fitz.Point(destination.x0, baseline * page_rect.height)
+                        if point.x + fitz.get_text_length(replacement, fontname=font_name, fontsize=font_size) <= page.cropbox.x1 and page.cropbox.y0 <= point.y <= page.cropbox.y1:
+                            page.insert_text(point, replacement, fontname=font_name, fontsize=font_size, color=color, overlay=True)
+                            if bool(edit.get("underline", False)):
+                                end_x = point.x + fitz.get_text_length(replacement, fontname=font_name, fontsize=font_size)
+                                page.draw_line((point.x, point.y + 1), (end_x, point.y + 1), color=color, width=max(0.35, font_size * 0.045), overlay=True)
+                            continue
 
                     # Allow text to flow to the right and down within the page,
                     # just as a word processor does, while keeping the original
