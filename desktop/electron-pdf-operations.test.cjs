@@ -39,19 +39,26 @@ function makeTwoPagePdf(filePath) {
 
 // Build an image-only PDF from a native P6 raster, with no text objects.
 function makeScannedPdf(ppm,output) {
-  const header=/^P6\n(\d+) (\d+)\n255\n/.exec(ppm.subarray(0,100).toString('ascii'));
-  if(!header)throw new Error('Unexpected PPM header');
-  const width=Number(header[1]),height=Number(header[2]),pixels=ppm.subarray(header[0].length);
-  assert.equal(pixels.length,width*height*3);
+  const images=Array.isArray(ppm)?ppm:[ppm];
+  assert.ok(images.length>=1&&images.length<=10);
   const ascii=value=>Buffer.from(value,'ascii');
   const content='q 300 0 0 200 0 0 cm /Scan Do Q\n';
   const objects=[
     ascii('<< /Type /Catalog /Pages 2 0 R >>'),
-    ascii('<< /Type /Pages /Count 1 /Kids [3 0 R] >>'),
-    ascii('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /XObject << /Scan 4 0 R >> >> /Contents 5 0 R >>'),
-    Buffer.concat([ascii('<< /Type /XObject /Subtype /Image /Width '+width+' /Height '+height+' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length '+pixels.length+' >>\nstream\n'),pixels,ascii('\nendstream')]),
-    ascii('<< /Length '+content.length+' >>\nstream\n'+content+'endstream')
+    ascii('<< /Type /Pages /Count '+images.length+' /Kids ['+images.map((_,i)=>(3+i*3)+' 0 R').join(' ')+'] >>')
   ];
+  for(const [i,raster] of images.entries()){
+    const header=/^P6\n(\d+) (\d+)\n255\n/.exec(raster.subarray(0,100).toString('ascii'));
+    if(!header)throw new Error('Unexpected PPM header');
+    const width=Number(header[1]),height=Number(header[2]),pixels=raster.subarray(header[0].length);
+    assert.equal(pixels.length,width*height*3);
+    const page=3+i*3;
+    objects.push(
+      ascii('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /XObject << /Scan '+(page+1)+' 0 R >> >> /Contents '+(page+2)+' 0 R >>'),
+      Buffer.concat([ascii('<< /Type /XObject /Subtype /Image /Width '+width+' /Height '+height+' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length '+pixels.length+' >>\nstream\n'),pixels,ascii('\nendstream')]),
+      ascii('<< /Length '+content.length+' >>\nstream\n'+content+'endstream')
+    );
+  }
   const chunks=[ascii('%PDF-1.4\n')],offsets=[];
   let position=chunks[0].length;
   for(let i=0;i<objects.length;i++){
@@ -59,7 +66,8 @@ function makeScannedPdf(ppm,output) {
     const chunk=Buffer.concat([ascii((i+1)+' 0 obj\n'),objects[i],ascii('\nendobj\n')]);
     chunks.push(chunk);position+=chunk.length;
   }
-  chunks.push(ascii('xref\n0 6\n0000000000 65535 f \n'+offsets.map(x=>String(x).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+position+'\n%%EOF\n'));
+  const size=objects.length+1;
+  chunks.push(ascii('xref\n0 '+size+'\n0000000000 65535 f \n'+offsets.map(x=>String(x).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size '+size+' /Root 1 0 R >>\nstartxref\n'+position+'\n%%EOF\n'));
   require('node:fs').writeFileSync(output,Buffer.concat(chunks));
 }
 
@@ -286,7 +294,13 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   execFileSync(scanEngine,['render',fixture,'0',scanPpm]);
   makeScannedPdf(await fs.readFile(scanPpm),scanPdf);
   assert.equal(execFileSync(scanEngine,['text',scanPdf,'0'],{encoding:'utf8'}).trim(),'','Scanned test fixture must contain no selectable text');
-  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'print-copy.pdf', 'native-protected.pdf', 'ocr-ipc.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf', 'insert-above.pdf', 'insert-below.pdf', 'drop-above.pdf', 'drop-below.pdf', 'scan-searchable.pdf'].map(save);
+  const batchScan=save('two-page-image-only.pdf');
+  const secondPpm=save('scanned-second.ppm');
+  execFileSync(scanEngine,['render',fixture,'1',secondPpm]);
+  makeScannedPdf([await fs.readFile(scanPpm),await fs.readFile(secondPpm)],batchScan);
+  const batchSourceBefore=await fs.readFile(batchScan);
+  for(const index of [0,1])assert.equal(execFileSync(scanEngine,['text',batchScan,String(index)],{encoding:'utf8'}).trim(),'','Batch scan must contain no preexisting selectable text');
+  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'print-copy.pdf', 'native-protected.pdf', 'ocr-ipc.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf', 'insert-above.pdf', 'insert-below.pdf', 'drop-above.pdf', 'drop-below.pdf', 'scan-searchable.pdf', 'batch-searchable.pdf'].map(save);
   let child = launchElectron(userData, fixture, savePaths);
   t.after(async () => {
     await killTree(child);
@@ -315,7 +329,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
 
   // Deliberately terminate Electron without the graceful before-quit path.
   await killTree(child);
-  child = launchElectron(userData, fixture, savePaths.slice(2), [fixture, fixture, jpegPath, save('redacted.pdf'), fixture, fixture, largePdf, scanPdf, fixture]);
+  child = launchElectron(userData, fixture, savePaths.slice(2), [fixture, fixture, jpegPath, save('redacted.pdf'), fixture, fixture, largePdf, scanPdf, batchScan]);
   page = await waitForPage(child);
 
   const recovered = await evaluate(page.webSocketDebuggerUrl, '(async () => { const opened = await window.proPdfDesktop.openPdf(); const info = await window.proPdfDesktop.getPdfInfo(opened.documentId); const text = await window.proPdfDesktop.extractPdfPageText(opened.documentId, 0); return { opened, info, text }; })()');
@@ -594,8 +608,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   execFileSync(nativeExe,['render',save('scan-searchable.pdf'),'0',scanAfter]);
   assert.deepEqual(await fs.readFile(scanAfter),await fs.readFile(scanBefore),'Positioned OCR must preserve scanned page pixels');
   console.log('Actual scanned-image OCR recognition and positioned searchable export passed.');
-  // The original two-page fixture has distinct text on each page. Check
-  // recognition of both pages, retrieval of the second result, and range validation.
+  // Two distinct image-only pages: recognition, search, export, and range validation.
   const batchResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
     const button=label=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label);
     const delay=()=>new Promise(r=>setTimeout(r,100));
@@ -618,10 +631,27 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     await wait(()=>button('Find')&&!button('Find').disabled,'Search unavailable');
     button('Find').click();
     await wait(()=>document.body.innerText.includes('Found on page 2')&&document.body.innerText.includes('in combined native/OCR text'),'Second OCR result not available to search');
-    button('OCR').click();setInput(range,'1-51');button('Run OCR Range').click();
+    button('OCR').click();
+    const exportRange=button('Export OCR Range (Beta)');
+    if(!exportRange||exportRange.disabled)throw new Error('Batch export unavailable');
+    exportRange.click();
+    await wait(()=>document.body.innerText.includes('Searchable OCR range exported · 2 recognized pages'),'Batch searchable PDF export incomplete');
+    setInput(range,'1-51');button('Run OCR Range').click();
     await wait(()=>document.querySelector('[role="alert"]')?.textContent.includes('up to 50 pages'),'Invalid range not rejected');
     return {first:true,second:true,invalidRangeRejected:true};
   }.toString()+')()',180000);
   assert.deepEqual(batchResult,{first:true,second:true,invalidRangeRejected:true});
-  console.log('Offline OCR range recognition and page-local search passed.');
+  assert.deepEqual(await fs.readFile(batchScan),batchSourceBefore,'Batch OCR must not change the original scan');
+  const batchOutput=save('batch-searchable.pdf');
+  const batchInfo=JSON.parse(execFileSync(nativeExe,['info',batchOutput],{encoding:'utf8'}));
+  assert.equal(batchInfo.pageCount,2);
+  for(const [index,expected] of [[0,/PAGE\s+ONE/i],[1,/PAGE\s+TWO/i]]){
+    const recognizedText=execFileSync(nativeExe,['text',batchOutput,String(index)],{encoding:'utf8'});
+    assert.match(recognizedText,expected);
+    const before=save('batch-before-'+index+'.ppm'),after=save('batch-after-'+index+'.ppm');
+    execFileSync(nativeExe,['render',batchScan,String(index),before]);
+    execFileSync(nativeExe,['render',batchOutput,String(index),after]);
+    assert.deepEqual(await fs.readFile(after),await fs.readFile(before),'Batch OCR changed original image pixels on page '+(index+1));
+  }
+  console.log('Actual multi-page image-only OCR, page-local search, searchable export and original pixel preservation passed.');
 });
