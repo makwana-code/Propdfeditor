@@ -5,7 +5,7 @@ on:
       build_run_id:
         description: Build containing the bundled QPDF overlay candidate
         required: true
-        default: '49838473451'
+        default: '49854564078'
         type: string
   push:
     branches:
@@ -21,9 +21,9 @@ concurrency:
 jobs:
   overlay-capacity:
     runs-on: windows-latest
-    timeout-minutes: 150
+    timeout-minutes: 240
     env:
-      BUILD_RUN: ${{ inputs.build_run_id || '49838473451' }}
+      BUILD_RUN: ${{ inputs.build_run_id || '49854564078' }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +37,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:BUILD_RUN -notmatch '^\d+$') { throw 'Invalid build run ID.' }
-          $deadline = (Get-Date).AddMinutes(35)
+          $deadline = (Get-Date).AddMinutes(120)
           do {
             $run = gh api "repos/${{ github.repository }}/actions/runs/$env:BUILD_RUN" | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0 -or $run.name -ne 'ProPDF Studio Offline Windows Build' -or $run.head_branch -ne 'feature/offline-30gb-150k-pages') { throw 'Unexpected package build.' }
@@ -47,7 +47,7 @@ jobs:
           } while ($true)
           if ($run.conclusion -ne 'success') { throw 'Candidate build failed; no acceptance claim.' }
           if ($env:BUILD_RUN -eq '49756275751' -and $run.head_sha -ne '6e5110af8c715fc9893b708b2152de930585a48e') { throw 'Unexpected experimental build revision.' }
-          if ($env:BUILD_RUN -eq '49838473451' -and $run.head_sha -ne 'dcdcdc0861379ef736b55fa00a6554b38a512e6f') { throw 'Unexpected bounded service candidate revision.' }
+          if ($env:BUILD_RUN -eq '49854564078' -and $run.head_sha -ne 'f481bb63373502e014ab48629a69c119001356af') { throw 'Unexpected bounded service candidate revision.' }
           node --check scripts/overlay-capacity-acceptance.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Invalid benchmark syntax.' }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "CANDIDATE_SHA=$($run.head_sha)"
@@ -94,22 +94,27 @@ jobs:
           }
           $env:PROPDF_BENCHMARK_DIR = $scratch
           $env:PROPDF_BOUNDED_OVERLAY = '1'
+          $env:PROPDF_PROFILE_BOUNDED_OVERLAY = '1'
+          $env:PROPDF_OVERLAY_REPEAT_COUNT = '3'
           $env:PROPDF_OVERLAY_TEST_GIB = '1'
           $smallResult = Join-Path $env:RUNNER_TEMP 'overlay-preflight-result.json'
           node scripts/overlay-capacity-acceptance.cjs | Tee-Object -FilePath $smallResult
           $smallExit = $LASTEXITCODE
           $small = Get-Content -LiteralPath $smallResult -Raw | ConvertFrom-Json
           if ($smallExit -ne 0 -or $small.passed -ne $true -or $small.edit.geometryVerified -ne $true -or $small.edit.memoryBudgetEnforced -ne $true -or $small.edit.memoryBudgetBytes -ne ([long]12*1GB)) { throw 'Overlay preflight failed.' }
+          if (@($small.edit.repeatedExports).Count -ne 3 -or @($small.edit.repeatedExports | Where-Object { $_.peakJobMemoryBytes -le 0 -or $_.peakJobMemoryBytes -gt ([long]12*1GB) }).Count -ne 0) { throw 'Repeated 1 GiB peak memory acceptance failed.' }
           $env:PROPDF_OVERLAY_TEST_GIB = '30'
+          $env:PROPDF_OVERLAY_REPEAT_COUNT = '2'
           node scripts/overlay-capacity-acceptance.cjs | Tee-Object -FilePath $result
           $exit = $LASTEXITCODE
           $report = Get-Content -LiteralPath $result -Raw | ConvertFrom-Json
           $budget = [long]12 * 1GB
           $correct = $exit -eq 0 -and $report.passed -eq $true -and $report.pageCount -eq 150000 -and $report.sizeBytes -ge ([long]30*1GB) -and $report.edit.passed -eq $true -and $report.edit.saveMode -eq 'bounded-qpdf-export-service' -and $report.edit.geometryVerified -eq $true -and $report.edit.sourceHash -eq $report.edit.sourceHashAfter -and @($report.samples).Count -eq 5 -and @($report.edit.unchangedPages).Count -eq 4 -and $report.edit.memoryBudgetEnforced -eq $true
-          $memory = $correct -and $report.edit.memoryBudgetBytes -eq $budget
-          @{candidateSha=$env:CANDIDATE_SHA;buildRun=$env:BUILD_RUN;nativeProcessMemoryBudgetBytes=$budget;correctnessPassed=[bool]$correct;hardMemoryBudgetPassed=[bool]$memory;peakMemorySampled=$false;physicalWindowsCertified=$false;report=$report} | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $result
+          $peakPassed = @($report.edit.repeatedExports).Count -eq 2 -and @($report.edit.repeatedExports | Where-Object { $_.peakJobMemoryBytes -le 0 -or $_.peakJobMemoryBytes -gt $budget }).Count -eq 0
+          $memory = $correct -and $report.edit.memoryBudgetBytes -eq $budget -and $peakPassed
+          @{candidateSha=$env:CANDIDATE_SHA;buildRun=$env:BUILD_RUN;nativeProcessMemoryBudgetBytes=$budget;correctnessPassed=[bool]$correct;hardMemoryBudgetPassed=[bool]$memory;peakJobCommitVerified=[bool]$peakPassed;peakMemorySampled=$false;physicalWindowsCertified=$false;report=$report} | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $result
           if (!$correct -or !$memory) { throw 'Overlay correctness or 12 GiB native memory acceptance failed; do not enable experimental save.' }
-          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Bounded overlay export service synthetic additive-text workload passed with kernel-enforced 12 GiB budget. No sampled peak-memory claim; not physical hardware, all operations or full GUI certification.'
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Bounded overlay export service synthetic additive-text workload passed with kernel-enforced 12 GiB budget. Three 1 GiB and two 30 GiB exports passed with measured Windows QPDF job peak commit. Not whole-application RAM, physical hardware, all operations or full GUI certification.'
       - name: Upload overlay acceptance evidence
         if: always()
         uses: actions/upload-artifact@v4

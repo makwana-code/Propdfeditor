@@ -16,6 +16,12 @@ const editRequested = true;
 const requestedPages = 150000;
 const boundedMode=process.env.PROPDF_BOUNDED_OVERLAY==='1';
 const budget=12*GiB;
+const profileBounded=process.env.PROPDF_PROFILE_BOUNDED_OVERLAY==='1';
+const repeatCount=Number(process.env.PROPDF_OVERLAY_REPEAT_COUNT||'1');
+assert.ok(Number.isInteger(repeatCount)&&repeatCount>=1&&repeatCount<=3);
+assert.ok(!profileBounded||boundedMode,'Bounded profiling requires the bounded service');
+assert.ok(repeatCount===1||profileBounded,'Repeated acceptance requires profiling');
+if(profileBounded)process.env.PROPDF_PROFILE_NATIVE_EDIT='1';
 if(boundedMode)process.env.PROPDF_NATIVE_MEMORY_LIMIT_BYTES=String(budget);
 const exe = path.resolve(process.env.PROPDF_NATIVE_EXE || path.join(__dirname, '../desktop/native/bin/propdf-native.exe'));
 assert.ok(fs.existsSync(exe), 'Native executable missing: ' + exe);
@@ -119,13 +125,26 @@ const {buildTextOverlay}=require('../desktop/native-text-overlay.cjs');
 const {inspectOverlayTarget}=require('../desktop/native-overlay-inspection.cjs');
 async function overlayEdit(edited,target,added){
   if(boundedMode){
-    const {exportTextOverlay}=require('../desktop/native-overlay-export.cjs');
+    const {exportTextOverlay,runBoundedQpdf}=require('../desktop/native-overlay-export.cjs');
     const started=performance.now();
     const geometry=JSON.parse(run(['page-geometry',pdf,String(target)]).output);
-    const result=await exportTextOverlay({nativeExe:exe,source:pdf,destination:edited,pageIndex:target,geometry,pageCount:count,text:added,x:24,y:25,fontSize:12,font:'Helvetica',color:'#000000',budget,readNative:async args=>run(args).output});
+    let measurement=null;
+    const invoke=async(executable,args,options)=>{
+      const result=await runBoundedQpdf(executable,args,options);
+      if(profileBounded&&args.includes('--overlay')){
+        const match=result.stderr.match(/PROPDF_QPDF_PROFILE (\{[^\r\n]+\})/);
+        assert.ok(match,'Missing actual bounded QPDF job peak memory');
+        measurement=JSON.parse(match[1]);
+        assert.ok(Number.isSafeInteger(measurement.peakJobMemoryBytes)&&measurement.peakJobMemoryBytes>0&&measurement.peakJobMemoryBytes<=budget,'Invalid or over-budget job peak memory');
+        assert.equal(measurement.budgetBytes,budget);
+      }
+      return result;
+    };
+    const result=await exportTextOverlay({nativeExe:exe,source:pdf,destination:edited,pageIndex:target,geometry,pageCount:count,text:added,x:24,y:25,fontSize:12,font:'Helvetica',color:'#000000',budget,readNative:async args=>run(args).output,run:invoke});
+    if(profileBounded)assert.ok(measurement,'Missing profiled export measurement');
     assert.equal(result.pageCount,count);
     assert.equal(result.sizeBytes,fs.statSync(edited).size);
-    return {elapsedMs:Math.round(performance.now()-started),geometryVerified:true,memoryBudgetEnforced:true,memoryBudgetBytes:budget};
+    return {elapsedMs:Math.round(performance.now()-started),geometryVerified:true,memoryBudgetEnforced:true,memoryBudgetBytes:budget,peakJobMemoryBytes:measurement?.peakJobMemoryBytes};
   }
   const overlay=path.join(dir,'overlay.pdf');
   const geometry=JSON.parse(run(['page-geometry',pdf,String(target)]).output);
@@ -246,11 +265,40 @@ try {
     const render=JSON.parse(run(['render',edited,String(target),targetPpm]).output);
     verifyMemory(render);
     assert.ok(!fs.readFileSync(targetPpm).equals(fs.readFileSync(path.join(dir,'page-'+target+'.ppm'))),'Added text did not change target rendering.');
+    const repeatedExports=profileBounded?[{cycle:1,peakJobMemoryBytes:operation.peakJobMemoryBytes,elapsedMs:operation.elapsedMs,outputBytes:editedSize}]:[];
+    if(repeatCount>1){
+      fs.unlinkSync(edited);
+      for(let cycle=2;cycle<=repeatCount;cycle++){
+        stage='repeat-export-'+cycle;
+        currentPage=target+1;
+        const output=path.join(dir,'repeat-'+cycle+'.pdf');
+        const marker='PROPDF-REPEAT-EXPORT-'+cycle;
+        const op=await overlayEdit(output,target,marker);
+        const repeatedInfo=JSON.parse(run(['info',output]).output);
+        verifyMemory(repeatedInfo);
+        assert.equal(repeatedInfo.pageCount,count);
+        const extracted=run(['text',output,String(target)]).output;
+        assert.ok(extracted.includes(marker)&&extracted.includes('DENSE-PAGE-'+String(target+1).padStart(6,'0')));
+        assert.ok(!extracted.includes(added),'Previous export content leaked into fresh export');
+        for(const index of sampleIndices.filter(i=>i!==target)){
+          assert.equal(run(['text',output,String(index)]).output,run(['text',pdf,String(index)]).output);
+          const ppm=path.join(dir,'repeat-'+cycle+'-page-'+index+'.ppm');
+          verifyMemory(JSON.parse(run(['render',output,String(index),ppm]).output));
+          assert.ok(fs.readFileSync(ppm).equals(fs.readFileSync(path.join(dir,'page-'+index+'.ppm'))),'Repeated export changed unedited artwork');
+        }
+        const ppm=path.join(dir,'repeat-'+cycle+'-target.ppm');
+        verifyMemory(JSON.parse(run(['render',output,String(target),ppm]).output));
+        assert.ok(!fs.readFileSync(ppm).equals(fs.readFileSync(path.join(dir,'page-'+target+'.ppm'))),'Repeated edit did not change rendering');
+        repeatedExports.push({cycle,peakJobMemoryBytes:op.peakJobMemoryBytes,elapsedMs:op.elapsedMs,outputBytes:fs.statSync(output).size});
+        fs.unlinkSync(output);
+        assert.ok(!fs.readdirSync(dir).some(name=>name.startsWith('.propdf-overlay-')),'Temporary service files leaked');
+      }
+    }
     stage='verify-source-hash';
     currentPage=null;
     const sourceHashAfter=hashFile(pdf);
     assert.equal(sourceHashAfter,sourceHash,'Editing modified the original large PDF.');
-    edit={passed:true,saveMode:boundedMode?'bounded-qpdf-export-service':'experimental-qpdf-overlay',memoryBudgetEnforced:operation.memoryBudgetEnforced??false,memoryBudgetBytes:operation.memoryBudgetBytes??null,targetPage:target+1,unchangedPages:unchanged,sourceHash,sourceHashAfter,editedSizeBytes:editedSize,editMs:operation.elapsedMs,geometryVerified:operation.geometryVerified,geometryInspectionMs:operation.inspectionMs,editPeakWorkingSetBytes:operation.peakWorkingSetBytes,editPeakPrivateBytesSampled:operation.peakPrivateBytesSampled,editMemorySamples:operation.memorySamples,reopenMs:reopened.elapsedMs,reopenPeakWorkingSetBytes:editedInfo.peakWorkingSetBytes,temporaryPdfBytes:sizeBytes+editedSize};
+    edit={passed:true,saveMode:boundedMode?'bounded-qpdf-export-service':'experimental-qpdf-overlay',memoryBudgetEnforced:operation.memoryBudgetEnforced??false,memoryBudgetBytes:operation.memoryBudgetBytes??null,targetPage:target+1,unchangedPages:unchanged,sourceHash,sourceHashAfter,editedSizeBytes:editedSize,editMs:operation.elapsedMs,geometryVerified:operation.geometryVerified,geometryInspectionMs:operation.inspectionMs,editPeakWorkingSetBytes:operation.peakWorkingSetBytes,editPeakPrivateBytesSampled:operation.peakPrivateBytesSampled,editMemorySamples:operation.memorySamples,peakJobMemoryBytes:operation.peakJobMemoryBytes,repeatedExports,reopenMs:reopened.elapsedMs,reopenPeakWorkingSetBytes:editedInfo.peakWorkingSetBytes,temporaryPdfBytes:sizeBytes+editedSize};
   }
   console.log(JSON.stringify({test:'combined-overlay-capacity',requestedGiB:requested,denseImagePages:denseCount,requestedPages,sizeBytes,pageCount:count,generationMs,openMs:opened.elapsedMs,openPeakWorkingSetBytes:info.peakWorkingSetBytes,openPrivateBytes:info.privateBytes,samples,edit,temporaryPdfBytes:edit?edit.temporaryPdfBytes:sizeBytes,passed:true},null,2));
 } catch (error) {
