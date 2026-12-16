@@ -796,6 +796,56 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   }.toString()+')()',180000);
   assert.match(fullEditorResult.recognized,/PAGE\s+ONE/i);
   console.log('Full editor scanned-image OCR and editable line/search index passed.');
+  // Actual multilingual searchable export: use the runner's locally installed
+  // Unicode fonts (never upload or redistribute font files), then independently
+  // reopen the downloaded PDF and compare both recognized text and page pixels.
+  for(const {language,expected,scanned} of scriptScans){
+    const sourceBefore=await fs.readFile(scanned);
+    const fontDir=path.join(process.env.WINDIR||'C:\\Windows','Fonts');
+    const candidates=language==='hin'?['Nirmala.ttf','mangal.ttf']:['Nirmala.ttf','shruti.ttf'];
+    let localFont;
+    for(const name of candidates){const file=path.join(fontDir,name);try{await fs.access(file);localFont=file;break;}catch{}}
+    assert.ok(localFont,'No local Unicode font found for '+language);
+    await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',scanned);
+    await evaluate(page.webSocketDebuggerUrl,'('+async function(language){
+      const wait=async(check,label)=>{for(let i=0;i<600;i++){const result=check();if(result)return result;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-700));};
+      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes(language+'-image-only.pdf · 1 pages.'),'Indic Full Editor source not ready');
+      const tab=await wait(()=>[...document.querySelectorAll('.side-tab')].find(b=>b.textContent.trim()==='OCR'&&!b.disabled),'OCR tab unavailable');
+      tab.click();
+      await wait(()=>document.querySelector('.ocr-panel input[accept=".ttf,.otf"]'),'OCR font picker unavailable');
+      return true;
+    }.toString()+')('+JSON.stringify(language)+')',90000);
+    await setBrowserFile(page.webSocketDebuggerUrl,'.ocr-panel input[accept=".ttf,.otf"]',localFont);
+    const exported=await evaluate(page.webSocketDebuggerUrl,'('+async function(language){
+      const wait=async(check,label)=>{for(let i=0;i<1200;i++){const result=check();if(result)return result;const status=document.querySelector('.studio-statusbar')?.textContent||'';if(/OCR failed:|requires a local Unicode TTF|PDF export failed/i.test(status))throw Error(status);await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};
+      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('Loaded 1 local OCR export font(s).'),'Unicode font not loaded');
+      const select=document.querySelector('.ocr-panel select');
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,language);select.dispatchEvent(new Event('change',{bubbles:true}));
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const run=await wait(()=>{const b=document.querySelector('.ocr-run-button');return b&&!b.disabled?b:null;},'Indic OCR unavailable');
+      run.click();
+      await wait(()=>/OCR complete: 1 pages recognized\. [1-9]\d* words grouped/.test(document.querySelector('.studio-statusbar')?.textContent||''),'Indic Full Editor OCR did not complete');
+      const convert=[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Convert');
+      if(!convert)throw Error('Convert tab unavailable');convert.click();
+      const download=await wait(()=>{const b=document.querySelector('[data-tool="Download"] button');return b&&!b.disabled?b:null;},'PDF download unavailable');
+      download.click();
+      const url=await wait(()=>{const a=document.querySelector('.download-retry-link');return a?.download===language+'-image-only-edited.pdf'?a.href:null;},'Indic PDF export did not publish output');
+      const bytes=new Uint8Array(await (await fetch(url)).arrayBuffer());
+      if(bytes.length<100||bytes.length>25*1024*1024)throw Error('Unexpected Indic export size');
+      let binary='';for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
+      return btoa(binary);
+    }.toString()+')('+JSON.stringify(language)+')',180000);
+    const output=save(language+'-searchable-full-editor.pdf');
+    await fs.writeFile(output,Buffer.from(exported,'base64'));
+    assert.equal(JSON.parse(execFileSync(nativeExe,['info',output],{encoding:'utf8'})).pageCount,1);
+    const extracted=execFileSync(nativeExe,['text',output,'0'],{encoding:'utf8'}).normalize('NFC');
+    assert.ok(extracted.includes(expected.normalize('NFC')),language+' exported searchable text mismatch: '+extracted);
+    const before=save(language+'-export-before.ppm'),after=save(language+'-export-after.ppm');
+    execFileSync(nativeExe,['render',scanned,'0',before]);execFileSync(nativeExe,['render',output,'0',after]);
+    assert.deepEqual(await fs.readFile(after),await fs.readFile(before),language+' searchable export changed scan pixels');
+    assert.deepEqual(await fs.readFile(scanned),sourceBefore,language+' source scan changed');
+    console.log('Actual '+language+' full editor Unicode searchable export and scan pixel preservation passed.');
+  }
   const closed=await evaluate(page.webSocketDebuggerUrl,'(async()=>{const id='+id+';const concurrent=await Promise.all([window.proPdfDesktop.closePdf(id),window.proPdfDesktop.closePdf(id)]);const again=await window.proPdfDesktop.closePdf(id);let rejected=false;try{await window.proPdfDesktop.getPdfInfo(id);}catch(e){rejected=String(e).includes("session is no longer available");}return {concurrent,again,rejected};})()');
   assert.deepEqual(closed,{concurrent:[true,true],again:true,rejected:true});
   console.log('Duplicate and concurrent PDF session close passed; closed sessions cannot be read.');
