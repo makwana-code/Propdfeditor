@@ -4,7 +4,7 @@
   Opt-in native additive editing acceptance on a physical Windows computer.
   Uses an existing, non-confidential PDF fixture; never changes the source.
   Does not certify the GUI, all operations, or real-world document varieties.
-  Requires the experimental incremental engine (build 356 or newer).
+  Requires the experimental incremental engine with native hard memory limits (build 360 or newer).
 #>
 [CmdletBinding()]
 param(
@@ -38,24 +38,33 @@ $report = [ordered]@{
   windowsVersion=$os.Version; installedRamBytes=[long]$computer.TotalPhysicalMemory
   nativeSha256=(Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash
   sourceSizeBytes=$sourceInfo.Length; memoryBudgetBytes=$budget
-  pageCount=$null; editMetrics=$null; sourceUnchanged=$false; stage='start'
+  pageCount=$null; editMetrics=$null; lastNativeMetrics=$null; sourceUnchanged=$false; stage='start'
 }
 function Invoke-Native([string[]]$Arguments) {
   $si = [System.Diagnostics.ProcessStartInfo]::new()
   $si.FileName=$native; $si.UseShellExecute=$false
   $si.RedirectStandardOutput=$true; $si.RedirectStandardError=$true; $si.CreateNoWindow=$true
+  # Set the native Windows Job Object limit before PDFium initialization.
+  $si.Environment['PROPDF_NATIVE_MEMORY_LIMIT_BYTES'] = $budget.ToString([System.Globalization.CultureInfo]::InvariantCulture)
   foreach ($argument in $Arguments) { $si.ArgumentList.Add($argument) }
   $p=[System.Diagnostics.Process]::new(); $p.StartInfo=$si
   $clock=[System.Diagnostics.Stopwatch]::StartNew()
   [long]$peakWorking=0; [long]$peakPrivate=0; [int]$samples=0
+  $started=$false
   try {
-    if (!$p.Start()) { throw 'Native process failed to start.' }
+    $started=$p.Start()
+    if (!$started) { throw 'Native process failed to start.' }
     $stdout=$p.StandardOutput.ReadToEndAsync(); $stderr=$p.StandardError.ReadToEndAsync()
     while (!$p.HasExited) {
-      $p.Refresh()
-      $peakWorking=[Math]::Max($peakWorking,[long]$p.PeakWorkingSet64)
-      $peakPrivate=[Math]::Max($peakPrivate,[long]$p.PrivateMemorySize64)
-      $samples++
+      try {
+        $p.Refresh()
+        $peakWorking=[Math]::Max($peakWorking,[long]$p.PeakWorkingSet64)
+        $peakPrivate=[Math]::Max($peakPrivate,[long]$p.PrivateMemorySize64)
+        $samples++
+      } catch {
+        if ($p.HasExited) { break }
+        throw
+      }
       if ($peakWorking -gt $budget -or $peakPrivate -gt $budget -or $clock.Elapsed.TotalMinutes -gt $TimeoutMinutes) {
         $p.Kill($true); $p.WaitForExit()
         throw ('Native process stopped: memory/time budget exceeded. Peak working set={0}; sampled private bytes={1}.' -f $peakWorking,$peakPrivate)
@@ -67,8 +76,11 @@ function Invoke-Native([string[]]$Arguments) {
     # Do not include PDF text or filesystem paths in the saved report.
     return @{stdout=$stdout.GetAwaiter().GetResult();elapsedMs=$clock.ElapsedMilliseconds;peakWorkingSetBytes=$peakWorking;peakPrivateBytesSampled=$peakPrivate;samples=$samples}
   } finally {
-    if (!$p.HasExited) { $p.Kill($true); $p.WaitForExit() }
-    $p.Dispose()
+    # Keep measurement evidence even if native editing fails. No document text or paths.
+    $report.lastNativeMetrics=@{command=$Arguments[0];elapsedMs=$clock.ElapsedMilliseconds;peakWorkingSetBytes=$peakWorking;peakPrivateBytesSampled=$peakPrivate;samples=$samples}
+    try {
+      if ($started -and !$p.HasExited) { $p.Kill($true); $p.WaitForExit() }
+    } finally { $p.Dispose() }
   }
 }
 try {
