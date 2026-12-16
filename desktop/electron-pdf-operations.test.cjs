@@ -266,7 +266,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   // Switch from the default editor into the native page-at-a-time workspace.
   // The regular editor's file picker is a browser input; the native workspace
   // uses the deterministic Electron dialog that this test controls.
-  await evaluate(page.webSocketDebuggerUrl, '(async () => { const button = [...document.querySelectorAll("button")].find(item => item.textContent.includes("Large PDF workspace (beta)")); if (!button) throw new Error("Large PDF workspace entry was not available."); button.click(); for (let i = 0; i < 30; i++) { if ([...document.querySelectorAll("button")].some(item => item.textContent.trim() === "Choose PDF")) return true; await new Promise(r => setTimeout(r, 50)); } throw new Error("Native workspace did not mount."); })()');
+  await evaluate(page.webSocketDebuggerUrl, '(async () => { let button; for (let i = 0; i < 100; i++) { button = [...document.querySelectorAll("button")].find(item => item.textContent.trim() === "Large PDF workspace" && !item.disabled); if (button) break; await new Promise(r => setTimeout(r, 50)); } if (!button) throw new Error("Large PDF workspace entry was not available or enabled. " + document.body.innerText.slice(-1000)); button.click(); for (let i = 0; i < 30; i++) { if ([...document.querySelectorAll("button")].some(item => item.textContent.trim() === "Choose PDF")) return true; await new Promise(r => setTimeout(r, 50)); } throw new Error("Native workspace did not mount."); })()');
 
   // Open the PDF through the native workspace UI so React owns the document
   // state and renders its interactive preview.
