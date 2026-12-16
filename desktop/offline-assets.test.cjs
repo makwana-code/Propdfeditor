@@ -353,7 +353,8 @@ test('Unicode OCR searchable words preserve logical source text independently of
   assert.ok(source.includes('PDFOperatorNames.BeginMarkedContentSequence'));
   assert.ok(source.includes("PDFHexString.fromText(text).toString()"));
   assert.ok(source.includes('if(needsActualText)target.pushOperators(PDFOperator.of(PDFOperatorNames.EndMarkedContent))'));
-  const lib=require(path.join(ROOT,'frontend','node_modules','pdf-lib','cjs','index.js'));
+  // Resolve from the frontend workspace so npm hoisting and nested installs both work.
+  const lib=require('node:module').createRequire(path.join(ROOT,'frontend','package.json'))('pdf-lib');
   const value='ગુજરાત';
   const hex=lib.PDFHexString.fromText(value);
   assert.equal(hex.decodeText(),value);
