@@ -47,4 +47,20 @@ async function exportTextOverlay({nativeExe,source,destination,pageIndex,geometr
     await Promise.all([overlay,tmp].map(p=>fs.unlink(p).catch(()=>{})));
   }
 }
-module.exports={exportTextOverlay,runBoundedQpdf};
+// On Windows, libuv's stat(path) and fstat(handle) may report different
+// volume/file identifiers. Compare two actual open handles using lossless
+// bigint IDs and timestamps, not path metadata or rounded Number IDs.
+function sameOpenFile(a,b){
+  return a.isFile()&&b.isFile()&&a.ino>0n&&a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs;
+}
+async function assertOpenFileIdentity(handle,file,baseline){
+  const original=await handle.stat({bigint:true});
+  if(baseline&&!sameOpenFile(baseline,original))throw Error('Open PDF changed during overlay export.');
+  const reopened=await fs.open(file,'r');
+  try{
+    const candidate=await reopened.stat({bigint:true});
+    if(!sameOpenFile(original,candidate)||!sameOpenFile(original,await handle.stat({bigint:true})))throw Error('Source path no longer matches the open PDF.');
+    return original;
+  }finally{await reopened.close();}
+}
+module.exports={exportTextOverlay,runBoundedQpdf,assertOpenFileIdentity};

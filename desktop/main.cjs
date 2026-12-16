@@ -11,7 +11,7 @@ const { pathToFileURL } = require('node:url');
 const execFileAsync = promisify(execFile);
 const { createNativeWorkQueue } = require('./native-work-queue.cjs');
 const { encryptPdfFile, validateOptions } = require('./local-encryption.cjs');
-const {exportTextOverlay,runBoundedQpdf}=require('./native-overlay-export.cjs');
+const {exportTextOverlay,runBoundedQpdf,assertOpenFileIdentity}=require('./native-overlay-export.cjs');
 // One native process at a time: two individually capped 12 GiB editors
 // could otherwise exceed a 16 GiB machine's aggregate memory budget.
 const enqueueNativeWork = createNativeWorkQueue(1, 32);
@@ -646,12 +646,14 @@ ipcMain.handle('desktop:add-text', async (event, documentId, pageIndex, x, y, fo
       // User-selected beta additive-text route. Never silently fall back to
       // a memory-intensive full save when geometry or safety checks fail.
       const sourcePath=document.path,sourceHandle=document.handle;
-      const same=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs;
-      if(!same(sourceBefore,await fs.stat(sourcePath)))throw new Error('Source path no longer matches the open PDF.');
+      const identity=await assertOpenFileIdentity(sourceHandle,sourcePath);
+      const checkedSource=await sourceHandle.stat();
+      if(checkedSource.size!==sourceBefore.size||checkedSource.mtimeMs!==sourceBefore.mtimeMs)throw new Error('Open PDF changed before overlay export.');
       const geometry=JSON.parse(await runNativeEngine(['page-geometry',sourcePath,String(pageIndex)]));
       const budget=Math.floor(Math.min(12*1024**3,os.totalmem()*.75));
       const ensureCurrent=async()=>{
-        if(openDocuments.get(documentId)!==document||document.path!==sourcePath||document.handle!==sourceHandle||!same(sourceBefore,await sourceHandle.stat()))throw new Error('PDF session changed during overlay export.');
+        if(openDocuments.get(documentId)!==document||document.path!==sourcePath||document.handle!==sourceHandle)throw new Error('PDF session changed during overlay export.');
+        await assertOpenFileIdentity(sourceHandle,sourcePath,identity);
       };
       await ensureCurrent();
       // Service output is staged under a fresh name, so a concurrent session
