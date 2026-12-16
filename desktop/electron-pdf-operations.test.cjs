@@ -725,9 +725,21 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     const text=await evaluate(page.webSocketDebuggerUrl,'('+async function(language){
       const button=label=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label);
       const delay=()=>new Promise(r=>setTimeout(r,100));
-      const wait=async(check,label)=>{for(let i=0;i<1200;i++){const result=check();if(result)return result;const error=document.querySelector('[role="alert"]');if(error)throw new Error(error.textContent);await delay();}throw new Error(label+': '+document.body.innerText.slice(-600));};
-      const open=button('Open PDF');if(!open||open.disabled)throw new Error('Indic scan open unavailable');open.click();
-      await wait(()=>{const input=document.querySelector('[aria-label="Page number"]'),img=document.querySelector('[data-native-page-surface] img');return input?.max==='1'&&!input.disabled&&img?.complete&&img.naturalWidth>0;},'Indic scan not ready');
+      // The preceding negative range test intentionally leaves an alert.
+      // Wait for the open action to clear it before treating a new alert as failure.
+      const previousAlert=document.querySelector('[role="alert"]');
+      let priorAlertCleared=!previousAlert;
+      const wait=async(check,label)=>{for(let i=0;i<1200;i++){
+        const alert=document.querySelector('[role="alert"]');
+        if(!alert||alert!==previousAlert)priorAlertCleared=true;
+        if(alert&&priorAlertCleared)throw new Error(alert.textContent);
+        if(priorAlertCleared){const result=check();if(result)return result;}
+        await delay();
+      }throw new Error(label+': '+document.body.innerText.slice(-600));};
+      const open=button('Open PDF');if(!open||open.disabled)throw new Error('Indic scan open unavailable');
+      const previousImage=document.querySelector('[data-native-page-surface] img')?.src;
+      open.click();
+      await wait(()=>{const input=document.querySelector('[aria-label="Page number"]'),img=document.querySelector('[data-native-page-surface] img');return input?.max==='1'&&!input.disabled&&img?.complete&&img.naturalWidth>0&&img.src!==previousImage&&document.body.innerText.includes('Opened locally · 1 pages');},'Indic scan not ready');
       button('OCR').click();
       const select=document.querySelector('[aria-label="Offline OCR language"]');
       if(!select||select.disabled)throw new Error('OCR language selector unavailable');
