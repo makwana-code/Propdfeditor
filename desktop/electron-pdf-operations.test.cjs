@@ -327,9 +327,39 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.doesNotMatch(cachedReplacement, /E2E INSERTED TEXT/);
 
 
+  // Rasterize actual Indic script glyphs using the Windows renderer's
+  // shaping/font stack. Store only RGB pixels in the PDF; no text objects.
+  // These clean synthetic fixtures test recognition, not general OCR accuracy.
+  const scriptScans=[];
+  for(const [language,phrase,expected] of [
+    ['hin','भारत सरकार','भारत'],
+    ['guj','ગુજરાત સરકાર','ગુજરાત']
+  ]){
+    const raw=await evaluate(page.webSocketDebuggerUrl,'('+async function(phrase){
+      await document.fonts.ready;
+      const canvas=document.createElement('canvas');canvas.width=900;canvas.height=600;
+      const ctx=canvas.getContext('2d',{willReadFrequently:true});
+      ctx.fillStyle='#ffffff';ctx.fillRect(0,0,900,600);
+      ctx.fillStyle='#000000';ctx.font='60px "Nirmala UI", "Mangal", "Shruti", sans-serif';
+      ctx.textBaseline='alphabetic';
+      for(const y of [135,255,375,495])ctx.fillText(phrase,45,y);
+      const rgba=ctx.getImageData(0,0,900,600).data;
+      const rgb=new Uint8Array(900*600*3);
+      for(let a=0,b=0;a<rgba.length;a+=4){rgb[b++]=rgba[a];rgb[b++]=rgba[a+1];rgb[b++]=rgba[a+2];}
+      let binary='';
+      for(let i=0;i<rgb.length;i+=16384)binary+=String.fromCharCode(...rgb.subarray(i,i+16384));
+      return btoa(binary);
+    }.toString()+')('+JSON.stringify(phrase)+')',30000);
+    const raster=Buffer.concat([Buffer.from('P6\n900 600\n255\n','ascii'),Buffer.from(raw,'base64')]);
+    const scanned=save(language+'-image-only.pdf');
+    makeScannedPdf(raster,scanned);
+    assert.equal(execFileSync(scanEngine,['text',scanned,'0'],{encoding:'utf8'}).trim(),'','Indic scan must not have selectable text');
+    scriptScans.push({language,expected,scanned});
+  }
+
   // Deliberately terminate Electron without the graceful before-quit path.
   await killTree(child);
-  child = launchElectron(userData, fixture, savePaths.slice(2), [fixture, fixture, jpegPath, save('redacted.pdf'), fixture, fixture, largePdf, scanPdf, batchScan]);
+  child = launchElectron(userData, fixture, savePaths.slice(2), [fixture, fixture, jpegPath, save('redacted.pdf'), fixture, fixture, largePdf, scanPdf, batchScan, ...scriptScans.map(item=>item.scanned)]);
   page = await waitForPage(child);
 
   const recovered = await evaluate(page.webSocketDebuggerUrl, '(async () => { const opened = await window.proPdfDesktop.openPdf(); const info = await window.proPdfDesktop.getPdfInfo(opened.documentId); const text = await window.proPdfDesktop.extractPdfPageText(opened.documentId, 0); return { opened, info, text }; })()');
@@ -654,4 +684,23 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     assert.deepEqual(await fs.readFile(after),await fs.readFile(before),'Batch OCR changed original image pixels on page '+(index+1));
   }
   console.log('Actual multi-page image-only OCR, page-local search, searchable export and original pixel preservation passed.');
+  for(const {language,expected} of scriptScans){
+    const text=await evaluate(page.webSocketDebuggerUrl,'('+async function(language){
+      const button=label=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label);
+      const delay=()=>new Promise(r=>setTimeout(r,100));
+      const wait=async(check,label)=>{for(let i=0;i<1200;i++){const result=check();if(result)return result;const error=document.querySelector('[role="alert"]');if(error)throw new Error(error.textContent);await delay();}throw new Error(label+': '+document.body.innerText.slice(-600));};
+      const open=button('Open PDF');if(!open||open.disabled)throw new Error('Indic scan open unavailable');open.click();
+      await wait(()=>{const input=document.querySelector('[aria-label="Page number"]'),img=document.querySelector('[data-native-page-surface] img');return input?.max==='1'&&!input.disabled&&img?.complete&&img.naturalWidth>0;},'Indic scan not ready');
+      button('OCR').click();
+      const select=document.querySelector('[aria-label="Offline OCR language"]');
+      if(!select||select.disabled)throw new Error('OCR language selector unavailable');
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,language);
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+      const run=await wait(()=>{const b=button('Run Offline OCR on Current Page');return b&&!b.disabled&&select.value===language?b:null;},'Language selection failed');
+      run.click();
+      return await wait(()=>document.body.innerText.includes('Offline OCR complete · page 1')&&document.querySelector('aside pre')?.textContent?.trim(),'Indic OCR recognition incomplete');
+    }.toString()+')('+JSON.stringify(language)+')',180000);
+    assert.ok(text.normalize('NFC').includes(expected.normalize('NFC')),language+' OCR failed expected word: '+text);
+    console.log('Actual image-only '+language+' OCR recognition passed.');
+  }
 });
