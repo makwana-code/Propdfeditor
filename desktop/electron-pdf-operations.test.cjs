@@ -268,6 +268,10 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   // uses the deterministic Electron dialog that this test controls.
   await evaluate(page.webSocketDebuggerUrl, '(async () => { let button; for (let i = 0; i < 100; i++) { button = [...document.querySelectorAll("button")].find(item => item.textContent.trim() === "Large PDF workspace" && !item.disabled); if (button) break; await new Promise(r => setTimeout(r, 50)); } if (!button) throw new Error("Large PDF workspace entry was not available or enabled. " + document.body.innerText.slice(-1000)); button.click(); for (let i = 0; i < 30; i++) { if ([...document.querySelectorAll("button")].some(item => item.textContent.trim() === "Choose PDF")) return true; await new Promise(r => setTimeout(r, 50)); } throw new Error("Native workspace did not mount."); })()');
 
+  // All native ribbon categories must be reachable and show their own tools.
+  const categories = await evaluate(page.webSocketDebuggerUrl, '(async()=>{const tabs=[...document.querySelectorAll("[aria-label=\\\"Native editor categories\\\"] button")];const result=[];for(const tab of tabs){tab.click();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const visible=[...document.querySelectorAll(".native-ribbon-group")].filter(group=>!group.hidden);result.push({name:tab.textContent.trim(),visible:visible.map(g=>g.getAttribute("aria-label"))});}tabs.find(t=>t.textContent.trim()==="Edit").click();return result;})()');
+  assert.deepEqual(categories.map(c=>c.name),['Home','Edit','Annotate','Convert','OCR','Pages','Protect','Tools']);
+  for(const category of categories) assert.deepEqual(category.visible,[category.name+' tools']);
   // Open the PDF through the native workspace UI so React owns the document
   // state and renders its interactive preview.
   await evaluate(page.webSocketDebuggerUrl, '(async () => { const button = [...document.querySelectorAll("button")].find(item => item.textContent.trim() === "Choose PDF"); if (!button) throw new Error("Choose PDF button was not available for UI interaction test."); button.click(); return true; })()');

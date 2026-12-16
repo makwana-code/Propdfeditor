@@ -713,6 +713,7 @@ function ppmToDataUrl(bytes: Uint8Array) {
 
 function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const api = window.proPdfDesktop!;
+  const [nativeTab,setNativeTab]=useState<StudioTab>('Edit');
   const [nativeProtect,setNativeProtect]=useState(false);
   const [nativeUserPassword,setNativeUserPassword]=useState('');
   const [nativeOwnerPassword,setNativeOwnerPassword]=useState('');
@@ -1319,15 +1320,24 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   useEffect(() => () => { if (opened) void api.closePdf(opened.documentId); }, [opened?.documentId]);
 
   return <main style={{height:'100vh',display:'flex',flexDirection:'column',background:'#eef2f7',color:'#17243b',fontFamily:'Segoe UI,Arial,sans-serif'}}>
-    <header className="studio-header native-studio-header" style={{height:'auto',maxHeight:'32vh',overflowY:'auto',flex:'0 0 auto',display:'flex',flexWrap:'wrap',alignContent:'flex-start',alignItems:'center',justifyContent:'flex-start',gap:10,padding:'8px 18px',background:'#0b2144',borderBottom:'1px solid #dbe3ed'}}>
+    <header className="studio-header native-studio-header" style={{height:'auto',minHeight:48,flex:'0 0 auto',display:'flex',flexWrap:'wrap',alignContent:'flex-start',alignItems:'center',justifyContent:'flex-start',gap:8,padding:'5px 12px',background:'#0b2144',borderBottom:'1px solid #dbe3ed'}}>
       <span className="studio-brand-lockup"><img className="studio-header-brand-image" src="./propdf-brand-transparent.webp" alt="ProPDF Studio" width={640} height={139}/><img className="studio-header-brand-contrast" src="./propdf-brand-transparent.webp" alt="" aria-hidden="true" width={640} height={139}/></span>
       <span style={{color:'#64748b',fontSize:12}}>Local native page workspace</span><button style={buttonStyle} onClick={onBack} disabled={busy||textBusy}>Full editor</button><span style={{flex:1}}/>
       <button style={buttonStyle} onClick={()=>void openPdf()} disabled={busy||textBusy}>Open PDF</button>
       <button style={buttonStyle} onClick={()=>void saveCopy()} disabled={!opened||busy||textBusy}>Save a Copy</button>
       <button style={buttonStyle} onClick={()=>void saveCopy(true)} disabled={!opened||busy||textBusy}>Print PDF</button>
-      <button style={buttonStyle} onClick={()=>setNativeProtect(true)} disabled={!opened||busy||textBusy}>Protect PDF</button>
       <button style={buttonStyle} onClick={()=>void undoPdfEdit()} disabled={!opened||busy||!canUndo||textBusy}>Undo</button>
       <button style={buttonStyle} onClick={()=>void redoPdfEdit()} disabled={!opened||busy||!canRedo||textBusy}>Redo</button>
+      <button style={buttonStyle} onClick={()=>void closeCurrent()} disabled={!opened||busy||textBusy}>Close</button>
+    </header>
+    <nav className="studio-menubar native-menubar" aria-label="Native editor categories">
+      <div className="studio-tabs">{studioTabs.map(tab=><button key={tab} type="button" aria-pressed={nativeTab===tab} className={nativeTab===tab?'studio-tab active':'studio-tab'} onClick={()=>{setNativeTab(tab);if(tab!=='Annotate'){setFreehandMode(false);freehandPointsRef.current=[];setFreehandPoints([]);}}}><StudioIcon name={({Home:'home',Edit:'draw',Annotate:'comment',Convert:'convert',OCR:'ocr',Pages:'pages',Protect:'protect',Tools:'format'})[tab]} size={16}/>{tab}</button>)}</div>
+    </nav>
+    <nav className="native-ribbon" aria-label="Native PDF editing toolbar">
+      <div role="group" aria-label="Home tools" className="native-ribbon-group" hidden={nativeTab!=='Home'}>
+        <small>Local native workspace · page-at-a-time rendering. Use the Full editor for advanced layout editing on smaller files.</small>
+      </div>
+      <div role="group" aria-label="Edit tools" className="native-ribbon-group" hidden={nativeTab!=='Edit'}>
       <input aria-label="Text to insert" placeholder="Text to add (English)" value={insertText} onChange={e=>setInsertText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:130,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <input aria-label="Text X position in points" title="X position (PDF points)" value={insertX} onChange={e=>setInsertX(e.target.value)} disabled={!opened||busy||textBusy} style={{width:48,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <input aria-label="Text Y position in points" title="Y position (PDF points)" value={insertY} onChange={e=>setInsertY(e.target.value)} disabled={!opened||busy||textBusy} style={{width:48,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
@@ -1336,10 +1346,12 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <input aria-label="Original complete text object" placeholder="Exact original text" value={originalObjectText} onChange={e=>setOriginalObjectText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:150,padding:8}}/>
       <input aria-label="Replacement text" placeholder="Replacement text" value={replacementObjectText} onChange={e=>setReplacementObjectText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:150,padding:8}}/>
       <button style={buttonStyle} title="Experimental: replace a unique complete native text object, not a partial word or scanned image" onClick={()=>void replaceOriginalObject()} disabled={!opened||busy||textBusy||!originalObjectText.trim()||!replacementObjectText.trim()||originalObjectText===replacementObjectText}>Edit Original Text & Export</button>
-      <input aria-label="Drawing line start point" title="Line start X,Y in PDF points" placeholder="Start X,Y" value={lineStart} onChange={e=>setLineStart(e.target.value)} disabled={!opened||busy||textBusy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
-      <input aria-label="Drawing line end point" title="Line end X,Y in PDF points" placeholder="End X,Y" value={lineEnd} onChange={e=>setLineEnd(e.target.value)} disabled={!opened||busy||textBusy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <input aria-label="Image placement" title="Drag a rectangle on the page to set X,Y,width,height in PDF points" placeholder="X,Y,W,H" value={imagePlacement} onChange={e=>setImagePlacement(e.target.value)} disabled={!opened||busy||textBusy} style={{width:125,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void insertImageIntoPdf()} disabled={!opened||busy||textBusy}>Insert JPEG Image & Export</button>
+      </div>
+      <div role="group" aria-label="Annotate tools" className="native-ribbon-group" hidden={nativeTab!=='Annotate'}>
+      <input aria-label="Drawing line start point" title="Line start X,Y in PDF points" placeholder="Start X,Y" value={lineStart} onChange={e=>setLineStart(e.target.value)} disabled={!opened||busy||textBusy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <input aria-label="Drawing line end point" title="Line end X,Y in PDF points" placeholder="End X,Y" value={lineEnd} onChange={e=>setLineEnd(e.target.value)} disabled={!opened||busy||textBusy} style={{width:78,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <input aria-label="Drawing line width" title="Line width in points" value={lineWidth} onChange={e=>setLineWidth(e.target.value)} disabled={!opened||busy||textBusy} style={{width:42,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void drawLineOnPdf()} disabled={!opened||busy||textBusy}>Draw Red Line & Export</button>
       <button style={buttonStyle} onClick={()=>void drawShapeOnPdf('rectangle')} disabled={!opened||busy||textBusy}>Draw Rectangle & Export</button>
@@ -1347,7 +1359,22 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={{...buttonStyle,background:freehandMode?'#fee2e2':'#fff',borderColor:freehandMode?'#dc2626':'#cbd5e1'}} onClick={()=>{setFreehandMode(value=>!value);freehandPointsRef.current=[];setFreehandPoints([]);setStatus(freehandMode?'Freehand drawing mode disabled.':'Freehand mode enabled. Drag on the PDF page to draw, then release to export.');}} disabled={!opened||busy||textBusy}>{freehandMode?'Finish Freehand Mode':'Freehand Draw Mode'}</button>
       <input aria-label="Whiteout rectangle coordinates" title="X,Y,width,height in PDF points" placeholder="X,Y,W,H" value={whiteoutRect} onChange={e=>setWhiteoutRect(e.target.value)} disabled={!opened||busy||textBusy} style={{width:112,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void applyVisualWhiteout()} disabled={!opened||busy||textBusy}>Visual Whiteout & Export</button>
-      <button style={{...buttonStyle,borderColor:'#b91c1c',color:'#991b1b'}} onClick={()=>void applySecureRedaction()} disabled={!opened||busy||textBusy}>Secure Redact Page & Export</button>
+      </div>
+      <div role="group" aria-label="Convert tools" className="native-ribbon-group" hidden={nativeTab!=='Convert'}>
+      <label style={{fontSize:13}}>Office export pages <input aria-label="Office export page range" value={officeRange} onChange={e=>setOfficeRange(e.target.value)} disabled={busy||textBusy} placeholder="1-20" style={{width:90,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}/></label>
+      <button style={buttonStyle} disabled={busy||textBusy} onClick={()=>void exportNativeOffice('docx')}>Export Word Text</button>
+      <button style={buttonStyle} disabled={busy||textBusy} onClick={()=>void exportNativeOffice('xlsx')}>Export Excel Text</button>
+      {officeExporting && <button style={buttonStyle} onClick={()=>{officeCancelRef.current=true;}}>Cancel Export</button>}
+      <small style={{color:'#64748b'}}>Offline text-only export · up to 200 pages · no original layout</small>
+      </div>
+      <div role="group" aria-label="OCR tools" className="native-ribbon-group" hidden={nativeTab!=='OCR'}>
+      <button style={buttonStyle} onClick={()=>void extractCurrentPageText()} disabled={!opened||busy||textBusy}>Extract Page Text</button>
+      <select aria-label="Offline OCR language" value={ocrLanguage} onChange={event=>setOcrLanguage(event.target.value)} disabled={!opened||busy||textBusy} style={{padding:8,border:'1px solid #cbd5e1',borderRadius:7}}><option value="eng">OCR English</option><option value="hin">OCR Hindi</option><option value="guj">OCR Gujarati</option><option value="eng+hin">OCR English + Hindi</option><option value="eng+guj">OCR English + Gujarati</option><option value="eng+hin+guj">OCR English + Hindi + Gujarati</option></select>
+      <button style={buttonStyle} onClick={()=>void runNativeWorkspaceOcr()} disabled={!opened||!previewReady||busy||textBusy}>Run Offline OCR on Current Page</button>
+      <button style={buttonStyle} onClick={()=>void exportRecognizedOcr()} disabled={!opened||busy||textBusy||!ocrTextByPage[page]?.trim()} title="Experimental English-only searchable text layer; word positions are not preserved.">Export Searchable OCR Page (Beta)</button>
+      <button style={buttonStyle} onClick={()=>void exportPositionedOcr()} disabled={!opened||busy||textBusy||!ocrBoxesByPage[page]?.length} title="English only, unrotated page, up to 150 words">Export Positioned OCR (Beta)</button>
+      </div>
+      <div role="group" aria-label="Pages tools" className="native-ribbon-group" hidden={nativeTab!=='Pages'}>
       <button style={buttonStyle} onClick={()=>void rotateCurrentPage(1)} disabled={!opened||busy||textBusy}>Rotate 90° & Export</button>
       <button style={buttonStyle} onClick={()=>void rotateCurrentPage(2)} disabled={!opened||busy||textBusy}>Rotate 180° & Export</button>
       <button style={buttonStyle} onClick={()=>void rotateCurrentPage(3)} disabled={!opened||busy||textBusy}>Rotate 270° & Export</button>
@@ -1357,17 +1384,19 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} onClick={()=>void mergePdfFiles()} disabled={busy||textBusy}>Merge PDF Files</button>
       <input aria-label="Split page range" placeholder="Split range: 1-5" value={splitRangeInput} onChange={e=>setSplitRangeInput(e.target.value)} disabled={!opened||busy||textBusy} style={{width:112,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void splitSelectedPages()} disabled={!opened||busy||!splitRangeInput.trim()||textBusy}>Split Pages & Export</button>
-      <button style={buttonStyle} onClick={()=>void extractCurrentPageText()} disabled={!opened||busy||textBusy}>Extract Page Text</button>
-      <select aria-label="Offline OCR language" value={ocrLanguage} onChange={event=>setOcrLanguage(event.target.value)} disabled={!opened||busy||textBusy} style={{padding:8,border:'1px solid #cbd5e1',borderRadius:7}}><option value="eng">OCR English</option><option value="hin">OCR Hindi</option><option value="guj">OCR Gujarati</option><option value="eng+hin">OCR English + Hindi</option><option value="eng+guj">OCR English + Gujarati</option><option value="eng+hin+guj">OCR English + Hindi + Gujarati</option></select>
-      <button style={buttonStyle} onClick={()=>void runNativeWorkspaceOcr()} disabled={!opened||!previewReady||busy||textBusy}>Run Offline OCR on Current Page</button>
-      <button style={buttonStyle} onClick={()=>void exportRecognizedOcr()} disabled={!opened||busy||textBusy||!ocrTextByPage[page]?.trim()} title="Experimental English-only searchable text layer; word positions are not preserved.">Export Searchable OCR Page (Beta)</button>
-      <button style={buttonStyle} onClick={()=>void exportPositionedOcr()} disabled={!opened||busy||textBusy||!ocrBoxesByPage[page]?.length} title="English only, unrotated page, up to 150 words">Export Positioned OCR (Beta)</button>
+      </div>
+      <div role="group" aria-label="Protect tools" className="native-ribbon-group" hidden={nativeTab!=='Protect'}>
+      <button style={buttonStyle} onClick={()=>setNativeProtect(true)} disabled={!opened||busy||textBusy}>Protect PDF</button>
+      <button style={{...buttonStyle,borderColor:'#b91c1c',color:'#991b1b'}} onClick={()=>void applySecureRedaction()} disabled={!opened||busy||textBusy}>Secure Redact Page & Export</button>
+        <small>Local AES-256 protection up to 100 MiB. Secure redaction is separate from visual whiteout.</small>
+      </div>
+      <div role="group" aria-label="Tools tools" className="native-ribbon-group" hidden={nativeTab!=='Tools'}>
       <input aria-label="Find text on current page" placeholder="Find on page…" value={findQuery} onChange={e=>setFindQuery(e.target.value)} disabled={!opened||busy||textBusy} style={{width:145,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void findOnCurrentPage()} disabled={!opened||busy||textBusy||!findQuery.trim()}>Find</button>
       <button style={buttonStyle} onClick={()=>void findNextInDocument()} disabled={!opened||busy||textBusy||!findQuery.trim()}>Find Next Page</button>
       {documentSearching && <button style={buttonStyle} onClick={()=>{documentSearchCancelRef.current=true;}}>Cancel Search</button>}
-      <button style={buttonStyle} onClick={()=>void closeCurrent()} disabled={!opened||busy||textBusy}>Close</button>
-    </header>
+      </div>
+    </nav>
     <nav style={{display:'flex',alignItems:'center',justifyContent:'center',gap:10,padding:10,background:'#f8fafc',borderBottom:'1px solid #dbe3ed'}}>
       <button style={buttonStyle} disabled={!opened||page===0||busy||textBusy} onClick={()=>setPage(p=>Math.max(0,p-1))}>← Previous</button>
       <label style={{fontSize:13}}>Page <input aria-label="Page number" type="number" min="1" max={pageCount||1} value={pageCount?page+1:1} disabled={!opened||busy||textBusy} onChange={e=>{const nextPage=pageNumberToIndex(e.target.value,pageCount);if(nextPage!==null)setPage(nextPage);}} style={{width:76,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}/> / {pageCount.toLocaleString()}</label>
@@ -1377,13 +1406,6 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(z=>Math.min(200,z+10))}>＋</button>
       <button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(100)}>100%</button>
     </nav>
-    {opened && <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap',padding:'8px 18px',background:'#fff',borderBottom:'1px solid #dbe3ed'}}>
-      <label style={{fontSize:13}}>Office export pages <input aria-label="Office export page range" value={officeRange} onChange={e=>setOfficeRange(e.target.value)} disabled={busy||textBusy} placeholder="1-20" style={{width:90,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}/></label>
-      <button style={buttonStyle} disabled={busy||textBusy} onClick={()=>void exportNativeOffice('docx')}>Export Word Text</button>
-      <button style={buttonStyle} disabled={busy||textBusy} onClick={()=>void exportNativeOffice('xlsx')}>Export Excel Text</button>
-      {officeExporting && <button style={buttonStyle} onClick={()=>{officeCancelRef.current=true;}}>Cancel Export</button>}
-      <small style={{color:'#64748b'}}>Offline text-only export · up to 200 pages · no original layout</small>
-    </div>}
     <section data-native-page-scroll style={{flex:1,minHeight:0,display:'flex',alignItems:'safe center',justifyContent:'safe center',overflow:'auto',padding:24,containerType:'size'}}>
       {!opened && <div style={{textAlign:'center',maxWidth:520,padding:36,background:'#fff',border:'1px solid #dbe3ed',borderRadius:14}}>
         <div style={{fontSize:42,marginBottom:12}}>▤</div><h2 style={{margin:'0 0 8px'}}>Open a PDF from your computer</h2>
