@@ -10,6 +10,29 @@ const ROOT = path.resolve(__dirname);
 const PORT = 9230;
 const TIMEOUT_MS = 45000;
 
+// Quantitative recognition accuracy on known synthetic ground truth. NFC and
+// whitespace normalization only; code-point CER and whitespace-token WER.
+function ocrQuality(reference,observed,language){
+  const normalize=s=>String(s).normalize('NFC').replace(/\s+/gu,' ').trim();
+  const expected=normalize(reference),actual=normalize(observed);
+  const chars=s=>Array.from(s);
+  const words=s=>s?s.split(' '):[];
+  const distance=(a,b)=>{
+    let prev=Array.from({length:b.length+1},(_,i)=>i);
+    for(let i=1;i<=a.length;i++){
+      const row=[i];
+      for(let j=1;j<=b.length;j++)row[j]=Math.min(prev[j]+1,row[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));
+      prev=row;
+    }
+    return prev[b.length];
+  };
+  const ec=chars(expected),ac=chars(actual),ew=words(expected),aw=words(actual);
+  if(!ec.length||!ew.length)throw Error('OCR reference cannot be empty');
+  const characterErrors=distance(ec,ac),wordErrors=distance(ew,aw);
+  return {language,referenceCharacters:ec.length,referenceWords:ew.length,characterErrors,wordErrors,cer:characterErrors/ec.length,wer:wordErrors/ew.length};
+}
+
+
 function makeTwoPagePdf(filePath) {
   const streams = [
     'BT /F1 18 Tf 30 100 Td (PAGE ONE) Tj ET\n',
@@ -384,7 +407,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     const scanned=save(language+'-image-only.pdf');
     makeScannedPdf(raster,scanned);
     assert.equal(execFileSync(scanEngine,['text',scanned,'0'],{encoding:'utf8'}).trim(),'','Indic scan must not have selectable text');
-    scriptScans.push({language,expected,scanned});
+    scriptScans.push({language,expected,scanned,reference:Array(4).fill(phrase).join('\n')});
   }
 
   // Deliberately terminate Electron without the graceful before-quit path.
@@ -661,6 +684,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     return text;
   }.toString()+')()',180000);
   assert.match(recognized,/PAGE\s+ONE/i);
+  const qualityEvidence=[ocrQuality('PAGE ONE',recognized,'eng')];
   const scannedText=execFileSync(nativeExe,['text',save('scan-searchable.pdf'),'0'],{encoding:'utf8'});
   assert.match(scannedText,/PAGE\s+ONE/i);
   const scanBefore=save('scan-before.ppm'),scanAfter=save('scan-after.ppm');
@@ -721,7 +745,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     assert.deepEqual(await fs.readFile(after),await fs.readFile(before),'Batch OCR changed original image pixels on page '+(index+1));
   }
   console.log('Actual multi-page image-only OCR, page-local search, searchable export and original pixel preservation passed.');
-  for(const {language,expected} of scriptScans){
+  for(const {language,expected,reference} of scriptScans){
     const text=await evaluate(page.webSocketDebuggerUrl,'('+async function(language){
       const button=label=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label);
       const delay=()=>new Promise(r=>setTimeout(r,100));
@@ -750,8 +774,12 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
       return await wait(()=>document.body.innerText.includes('Offline OCR complete · page 1')&&document.querySelector('aside pre')?.textContent?.trim(),'Indic OCR recognition incomplete');
     }.toString()+')('+JSON.stringify(language)+')',180000);
     assert.ok(text.normalize('NFC').includes(expected.normalize('NFC')),language+' OCR failed expected word: '+text);
+    qualityEvidence.push(ocrQuality(reference,text,language));
     console.log('Actual image-only '+language+' OCR recognition passed.');
   }
+  assert.equal(qualityEvidence.length,3);
+  assert.ok(qualityEvidence.every(q=>Number.isFinite(q.cer)&&Number.isFinite(q.wer)));
+  console.log('OCR quality baseline (clean synthetic fixtures only; not Nitro comparison): '+JSON.stringify(qualityEvidence));
   // Real IPC route: explicit beta opt-in, original preservation and history.
   const overlaySourceBefore=await fs.readFile(fixture);
   const overlayRoundTrip=await evaluate(page.webSocketDebuggerUrl,'(async()=>{const api=window.proPdfDesktop;const opened=await api.openPdf();const id=opened.documentId;const result=await api.addText(id,0,24,25,12,"BOUNDED IPC TOKEN",{font:"Helvetica",color:"#123456",boundedOverlay:true});const added=await api.extractPdfPageText(id,0);await api.undo(id);const undone=await api.extractPdfPageText(id,0);await api.redo(id);const redone=await api.extractPdfPageText(id,0);await api.closePdf(id);return {result,added,undone,redone};})()',180000);
