@@ -175,7 +175,33 @@ static std::string toUtf8(const std::wstring& value) {
 }
 static void fail(const char* message) { std::cerr << message << std::endl; }
 
+// This is a safety gate, not a memory optimization. The caller can impose a
+// Windows commit limit before PDFium loads any document. No kill-on-close flag:
+// the kernel retains the assignment/limit until the process exits.
+static bool configureNativeMemoryBudget() {
+  wchar_t raw[32] = {};
+  const DWORD length = GetEnvironmentVariableW(L"PROPDF_NATIVE_MEMORY_LIMIT_BYTES", raw, 32);
+  if (length == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND) return true;
+  if (length == 0 || length >= 32) return false;
+  for (DWORD i = 0; i < length; ++i) if (raw[i] < L'0' || raw[i] > L'9') return false;
+  wchar_t* end = nullptr;
+  const unsigned long long budget = _wcstoui64(raw, &end, 10);
+  constexpr unsigned long long minBudget = 512ull * 1024ull * 1024ull;
+  constexpr unsigned long long maxBudget = 12ull * 1024ull * 1024ull * 1024ull;
+  if (!end || *end != L'\0' || budget < minBudget || budget > maxBudget) return false;
+  HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  if (!job) return false;
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+  limits.ProcessMemoryLimit = static_cast<SIZE_T>(budget);
+  const bool applied = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))
+    && AssignProcessToJobObject(job, GetCurrentProcess());
+  CloseHandle(job);
+  return applied;
+}
+
 int wmain(int argc, wchar_t** argv) {
+  if (!configureNativeMemoryBudget()) { fail("NATIVE_MEMORY_BUDGET_SETUP_FAILED"); return 79; }
   if (argc < 3) { fail("Usage: propdf-native.exe info <file.pdf> | text <file.pdf> <zero-based-page> | render <file.pdf> <zero-based-page> <output.ppm> | rotate <input.pdf> <output.pdf> <zero-based-page> <quarter-turns-0-to-3> | rotation <file.pdf> <zero-based-page> | reorder-pages <input.pdf> <output.pdf> <comma-separated-1-based-order> | delete-page <input.pdf> <output.pdf> <zero-based-page> | add-text <input.pdf> <output.pdf> <zero-based-page> <x> <y> <font-size> <text>"); return 2; }
   const std::wstring command = argv[1];
   const std::string filePath = toUtf8(argv[2]);

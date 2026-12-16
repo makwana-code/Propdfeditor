@@ -128,15 +128,25 @@ const nativeReadCommands = new Set(['info','text','render','rotation']);
 async function runNativeEngine(args) {
   const executable = nativeEnginePath();
   try {
+    // Keep substantial RAM available to Windows and Electron. The cap is
+    // enforced by the native process, not by delayed JS memory polling.
+    const readOnly = nativeReadCommands.has(args[0]);
+    const env = {...process.env};
+    delete env.PROPDF_NATIVE_MEMORY_LIMIT_BYTES;
+    if (process.platform === 'win32' && !readOnly) {
+      const budget = Math.floor(Math.min(12 * 1024 ** 3, os.totalmem() * 0.75));
+      env.PROPDF_NATIVE_MEMORY_LIMIT_BYTES = String(budget);
+    }
     const { stdout } = await enqueueNativeWork(() => execFileAsync(executable, args, {
       windowsHide: true,
-      timeout: nativeReadCommands.has(args[0]) ? 120000 : 20 * 60 * 1000,
-      maxBuffer: 4 * 1024 * 1024
+      timeout: readOnly ? 120000 : 20 * 60 * 1000,
+      maxBuffer: 4 * 1024 * 1024,
+      env
     }));
     return stdout.trim();
   } catch (error) {
     const detail = String(error.stderr || error.message || 'Unknown native engine error').trim();
-    throw new Error(`Native PDF engine failed: ${detail.slice(0, 500)}`);
+    throw new Error(`Native PDF engine failed: ${detail.slice(0, 500)}${nativeReadCommands.has(args[0]) ? '' : ' Editing is subject to the native memory budget; large exports may exceed it. The source PDF is not changed by a failed export.'}`);
   }
 }
 

@@ -159,6 +159,14 @@ function make30GiBSparsePdf() {
 try {
   if (!fs.existsSync(exe)) throw new Error('Native PDFium executable is missing: ' + exe);
   makePdf();
+  if(process.platform==='win32'){
+    const validEnv={...process.env,PROPDF_NATIVE_MEMORY_LIMIT_BYTES:String(512*1024**2)};
+    const limitedInfo=JSON.parse(execFileSync(exe,['info',pdf],{encoding:'utf8',env:validEnv}));
+    if(limitedInfo.pageCount!==1)throw new Error('Native memory-budget setup regression.');
+    let invalidRejected=false;
+    try{execFileSync(exe,['info',pdf],{encoding:'utf8',env:{...process.env,PROPDF_NATIVE_MEMORY_LIMIT_BYTES:'invalid'}});}catch(error){invalidRejected=error.status===79;}
+    if(!invalidRejected)throw new Error('Invalid native memory budget was not rejected.');
+  }
   const info = JSON.parse(execFileSync(exe, ['info', pdf], { encoding: 'utf8' }).trim());
   if (info.pageCount !== 1) throw new Error('Expected exactly one page.');
   const extracted = execFileSync(exe, ['text', pdf, '0'], { encoding: 'utf8' }).trim();
