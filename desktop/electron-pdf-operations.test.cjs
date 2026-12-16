@@ -224,7 +224,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   await fs.writeFile(jpegPath, Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAAB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EB//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EB//2Q==', 'base64'));
   const largePdf = path.join(temp, '150k-pages.pdf');
   makeLargePagePdf(largePdf, 150000);
-  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'print-copy.pdf', 'ocr-ipc.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf'].map(save);
+  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'print-copy.pdf', 'native-protected.pdf', 'ocr-ipc.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf'].map(save);
   let child = launchElectron(userData, fixture, savePaths);
   t.after(async () => {
     await killTree(child);
@@ -310,6 +310,15 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.equal(printed.name, 'print-copy.pdf');
   assert.equal(printed.printOpened, true);
   assert.deepEqual(await fs.readFile(save('print-copy.pdf')), await fs.readFile(save('copy.pdf')), 'Printable copy must include the same active edited PDF version.');
+  // Verify the native protection IPC operates on the edited document, not its original.
+  const secured=await evaluate(page.webSocketDebuggerUrl,'(async()=>window.proPdfDesktop.protectNativePdf('+id+',{userPassword:"reader-e2e",ownerPassword:"owner-e2e",print:false,copy:false,edit:false}))()',120000);
+  assert.equal(secured,true);
+  const {runQpdf}=require('./local-encryption.cjs');
+  const qpdf=path.join(ROOT,'native','bin','qpdf','bin','qpdf.exe');
+  const encryptedPath=save('native-protected.pdf'), decodedPath=save('native-protected-test-decoded.pdf');
+  assert.equal((await runQpdf(qpdf,[encryptedPath,'--requires-password'])).code,0);
+  assert.equal((await runQpdf(qpdf,[encryptedPath,'--password=reader-e2e','--decrypt',decodedPath])).code,0);
+  assert.match(execFileSync(nativeExe,['text',decodedPath,'0'],{encoding:'utf8'}),/E2E REPLACED TEXT/);
   // Searchable OCR primitive: text must survive reopening without changing pixels.
   const ocrPdf = path.join(temp, 'invisible-ocr.pdf');
   const ocrBefore = path.join(temp, 'ocr-before.ppm');

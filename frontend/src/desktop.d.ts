@@ -5,6 +5,7 @@ declare global {
     proPdfDesktop?: {
       openPrintPreview(bytes:Uint8Array):Promise<boolean>;
       protectPdf(bytes:Uint8Array,options:{userPassword:string;ownerPassword:string;print:boolean;copy:boolean;edit:boolean}):Promise<boolean>;
+      protectNativePdf(documentId:string,options:{userPassword:string;ownerPassword:string;print:boolean;copy:boolean;edit:boolean}):Promise<boolean>;
       getSystemInfo(): Promise<{
         appVersion: string;
         platform: string;

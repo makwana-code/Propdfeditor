@@ -713,6 +713,12 @@ function ppmToDataUrl(bytes: Uint8Array) {
 
 function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const api = window.proPdfDesktop!;
+  const [nativeProtect,setNativeProtect]=useState(false);
+  const [nativeUserPassword,setNativeUserPassword]=useState('');
+  const [nativeOwnerPassword,setNativeOwnerPassword]=useState('');
+  const [nativePrint,setNativePrint]=useState(true);
+  const [nativeCopy,setNativeCopy]=useState(true);
+  const [nativeEdit,setNativeEdit]=useState(true);
   const [opened, setOpened] = useState<NativeDesktopDocument | null>(null);
   const [pageCount, setPageCount] = useState(0);
   const [page, setPage] = useState(0);
@@ -791,6 +797,13 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       setStatus(`${next.recoveredSession?'Recovered previous editing session':'Opened locally'} · ${info.pageCount.toLocaleString()} pages · ${(next.sizeBytes / (1024 * 1024)).toFixed(1)} MB`);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
+  }
+  function closeNativeProtection(){setNativeProtect(false);setNativeUserPassword('');setNativeOwnerPassword('');}
+  async function protectNativeDocument(){
+    if(!opened||busy||textBusy||!nativeUserPassword||!nativeOwnerPassword||nativeUserPassword===nativeOwnerPassword)return;
+    const options={userPassword:nativeUserPassword,ownerPassword:nativeOwnerPassword,print:nativePrint,copy:nativeCopy,edit:nativeEdit};
+    closeNativeProtection();setBusy(true);setError('');
+    try{const saved=await api.protectNativePdf(opened.documentId,options);setStatus(saved?'AES-256 protected PDF saved locally. Source unchanged.':'Password protection cancelled.');}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
   }
   async function saveCopy(printPreview = false) {
     if (!opened) return;
@@ -1312,6 +1325,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} onClick={()=>void openPdf()} disabled={busy||textBusy}>Open PDF</button>
       <button style={buttonStyle} onClick={()=>void saveCopy()} disabled={!opened||busy||textBusy}>Save a Copy</button>
       <button style={buttonStyle} onClick={()=>void saveCopy(true)} disabled={!opened||busy||textBusy}>Print PDF</button>
+      <button style={buttonStyle} onClick={()=>setNativeProtect(true)} disabled={!opened||busy||textBusy}>Protect PDF</button>
       <button style={buttonStyle} onClick={()=>void undoPdfEdit()} disabled={!opened||busy||!canUndo||textBusy}>Undo</button>
       <button style={buttonStyle} onClick={()=>void redoPdfEdit()} disabled={!opened||busy||!canRedo||textBusy}>Redo</button>
       <input aria-label="Text to insert" placeholder="Text to add (English)" value={insertText} onChange={e=>setInsertText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:130,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
@@ -1390,6 +1404,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       {extractedText !== '' && <aside style={{position:'fixed',right:16,bottom:48,width:'min(520px,45vw)',maxHeight:'38vh',overflow:'auto',padding:12,background:'#fff',border:'1px solid #cbd5e1',borderRadius:8,boxShadow:'0 4px 18px rgba(15,23,42,.12)'}}><div style={{display:'flex',justifyContent:'space-between',fontWeight:700,marginBottom:8}}>Extracted page text <button style={buttonStyle} onClick={()=>setExtractedText('')}>Close</button></div><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontFamily:'Segoe UI,Arial,sans-serif',fontSize:13,margin:0}}>{extractedText}</pre></aside>}
       {error && <div role="alert" style={{position:'fixed',bottom:54,left:'50%',transform:'translateX(-50%)',maxWidth:'80vw',padding:12,background:'#fff1f2',border:'1px solid #fecdd3',color:'#9f1239',borderRadius:8}}>{error}</div>}
     </section>
+    {nativeProtect&&<div className="studio-modal" role="dialog" aria-modal="true" aria-label="Protect native PDF"><section><h2>Protect PDF</h2><p>Local AES-256 encryption for the current saved native PDF version, up to 100 MiB. PDF reader permissions are not absolute. No password or file is sent online.</p><label>Open password<input type="password" autoComplete="new-password" maxLength={64} value={nativeUserPassword} onChange={e=>setNativeUserPassword(e.target.value)}/></label><label>Separate owner password<input type="password" autoComplete="new-password" maxLength={64} value={nativeOwnerPassword} onChange={e=>setNativeOwnerPassword(e.target.value)}/></label><label className="studio-checkbox"><input type="checkbox" checked={nativePrint} onChange={e=>setNativePrint(e.target.checked)}/>Allow printing</label><label className="studio-checkbox"><input type="checkbox" checked={nativeCopy} onChange={e=>setNativeCopy(e.target.checked)}/>Allow copying</label><label className="studio-checkbox"><input type="checkbox" checked={nativeEdit} onChange={e=>setNativeEdit(e.target.checked)}/>Allow editing</label><div className="studio-modal-actions"><button onClick={closeNativeProtection}>Cancel</button><button className="studio-primary" disabled={!nativeUserPassword||!nativeOwnerPassword||nativeUserPassword===nativeOwnerPassword||busy} onClick={()=>void protectNativeDocument()}>Encrypt &amp; Save</button></div></section></div>}
     <footer style={{minHeight:34,display:'flex',alignItems:'center',padding:'0 14px',background:'#fff',borderTop:'1px solid #dbe3ed',fontSize:12,color:'#64748b'}}>{status}<span style={{flex:1}}/><span>←/→ or PgUp/PgDn: pages · +/-: zoom</span></footer>
   </main>;
 }

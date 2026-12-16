@@ -203,6 +203,18 @@ ipcMain.handle('desktop:protect-pdf', async (event, bytes, options) => {
   } finally {await fs.rm(folder,{recursive:true,force:true}).catch(()=>{});}
 });
 
+ipcMain.handle('desktop:protect-native-pdf', async (event, documentId, options) => {
+  const document=getDocument(event,documentId);
+  validateOptions(options);
+  const source=await document.handle.stat();
+  if(source.size!==document.sizeBytes||source.mtimeMs!==document.modifiedMs) throw new Error('The source PDF changed; close and reopen it before protecting.');
+  if(source.size>100*1024*1024) throw new Error('Local encryption currently supports PDFs up to 100 MiB.');
+  const selection=await dialog.showSaveDialog(mainWindow,{title:'Save password-protected PDF',defaultPath:path.join(path.dirname(document.path),path.basename(document.path,'.pdf')+' - Protected.pdf'),filters:[{name:'PDF document',extensions:['pdf']}]});
+  if(selection.canceled||!selection.filePath)return false;
+  assertSafeExportDestination(document,selection.filePath);
+  return await encryptPdfFile(path.join(path.dirname(nativeEnginePath()),'qpdf','bin','qpdf.exe'),document.path,selection.filePath,options);
+});
+
 ipcMain.handle('desktop:get-system-info', async () => ({
   appVersion: app.getVersion(),
   platform: process.platform,

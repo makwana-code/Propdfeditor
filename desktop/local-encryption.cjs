@@ -43,6 +43,8 @@ async function encryptPdfFile(executable,input,destination,options) {
     const info=await runQpdf(executable,[tmp,'--password='+options.userPassword,'--show-encryption']);
     const noPassword=await runQpdf(executable,[tmp,'--requires-password']);
     if(check.code!==0||info.code!==0||!/AESv3/i.test(info.stdout)||!/R\s*=\s*6\b/.test(info.stdout)||noPassword.code!==0) throw new Error('Encrypted PDF did not pass AES-256 validation.');
+    const sourceAfter=await fs.stat(input);
+    if(sourceAfter.size!==source.size||sourceAfter.mtimeMs!==source.mtimeMs||sourceAfter.ino!==source.ino) throw new Error('The input PDF changed during encryption. No destination was published.');
     const output=await fs.open(tmp,'r+');
     try{await output.sync();}finally{await output.close();}
     // Hard-link publishing is atomic and refuses any existing destination, including aliases.
