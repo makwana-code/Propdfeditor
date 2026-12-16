@@ -340,3 +340,10 @@ test('shared OCR coverage helper checks Unicode scalar values and ignores line b
   assert.equal(covers(new Set([65]),'AB'),false);
   assert.equal(covers(new Set([0xd83d]),'😀'),false);
 });
+
+test('offline renderer initializes the legacy fontkit generator runtime before mounting',async()=>{
+  const pkg=JSON.parse(await fs.readFile(path.join(ROOT,'frontend','package.json'),'utf8'));
+  assert.equal(pkg.dependencies['regenerator-runtime'],'0.14.1');
+  const entry=await fs.readFile(path.join(ROOT,'frontend','src','main.tsx'),'utf8');
+  assert.ok(entry.startsWith("import 'regenerator-runtime/runtime';"));
+});

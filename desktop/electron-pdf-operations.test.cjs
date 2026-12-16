@@ -827,7 +827,8 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     }.toString()+')('+JSON.stringify(language)+')',90000);
     await setBrowserFile(page.webSocketDebuggerUrl,'.ocr-panel input[accept=".ttf,.otf"]',localFont);
     const exported=await evaluate(page.webSocketDebuggerUrl,'('+async function(language){
-      const wait=async(check,label)=>{for(let i=0;i<1200;i++){const result=check();if(result)return result;const status=document.querySelector('.studio-statusbar')?.textContent||'';if(/OCR failed:|requires a local Unicode TTF|PDF export failed/i.test(status))throw Error(status);await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};
+      const wait=async(check,label)=>{for(let i=0;i<1200;i++){const result=check();if(result)return result;const status=document.querySelector('.studio-statusbar')?.textContent||'';if(/OCR failed:|requires a local Unicode TTF|PDF export failed|regeneratorRuntime is not defined/i.test(status))throw Error(status);await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};
+      if(typeof globalThis.regeneratorRuntime?.wrap!=='function')throw Error('Offline fontkit generator runtime is missing');
       await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('Loaded 1 local OCR export font(s).'),'Unicode font not loaded');
       const select=document.querySelector('.ocr-panel select');
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,language);select.dispatchEvent(new Event('change',{bubbles:true}));
