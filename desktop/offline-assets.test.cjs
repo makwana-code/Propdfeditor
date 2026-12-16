@@ -370,3 +370,14 @@ test('full editor export releases its independent PDF.js task on all exit paths'
   assert.ok(section.includes('const exportPdfJs=await exportLoadingTask.promise;'));
   assert.match(section,/finally\s*\{[\s\S]*?await exportLoadingTask\?\.destroy\(\);[\s\S]*?setBusy\(false\)/);
 });
+
+test('visible Unicode OCR replacements also carry exact logical ActualText',async()=>{
+  const source=await fs.readFile(path.join(ROOT,'frontend','src','App.tsx'),'utf8');
+  const start=source.indexOf('const editedOcrActualText=');
+  const end=source.indexOf('if (annotation.underline)',start);
+  assert.ok(start>0&&end>start);
+  const section=source.slice(start,end);
+  assert.ok(section.includes('PDFHexString.fromText(line).toString()'));
+  assert.ok(section.indexOf('BeginMarkedContentSequence')<section.indexOf('target.drawText(line,'));
+  assert.ok(section.indexOf('EndMarkedContent')>section.indexOf('target.drawText(line,'));
+});

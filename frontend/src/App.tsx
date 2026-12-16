@@ -4307,7 +4307,14 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           // Convert the baseline anchor for each line independently. This keeps
           // multi-line text aligned to the same visible top-left position at every zoom.
           const baseline = pdfPointFromNormalized(viewport, annotation.x + displayOffset / viewport.width, annotation.y + (annotation.sourceBaselineOffset??size/viewport.height) + index * lineHeight / viewport.height);
+          // Preserve logical Unicode for visible OCR replacements, too: the
+          // same Indic font shaping ambiguity affects the extracted glyph text.
+          const editedOcrActualText=(annotation.ocrRebuilt||annotation.sourceHitId?.startsWith('ocr-'))&&/[^\x20-\x7E]/.test(line);
+          if(editedOcrActualText)target.pushOperators(PDFOperator.of(PDFOperatorNames.BeginMarkedContentSequence,[
+            PDFName.of('Span'),'<< /ActualText '+PDFHexString.fromText(line).toString()+' >>'
+          ]));
           target.drawText(line, { x: baseline[0], y: baseline[1], size, font: embedded, color, opacity:annotation.opacity??1, rotate: pageTextRotation });
+          if(editedOcrActualText)target.pushOperators(PDFOperator.of(PDFOperatorNames.EndMarkedContent));
           if (annotation.underline) {
             const underlineStart = pdfPointFromNormalized(viewport, annotation.x + displayOffset / viewport.width, annotation.y + (annotation.sourceBaselineOffset??size/viewport.height) + (index * lineHeight + 1.5) / viewport.height);
             const underlineEnd = pdfPointFromNormalized(viewport, annotation.x + (displayOffset + lineWidth) / viewport.width, annotation.y + (annotation.sourceBaselineOffset??size/viewport.height) + (index * lineHeight + 1.5) / viewport.height);
