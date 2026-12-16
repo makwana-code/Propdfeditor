@@ -335,6 +335,36 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.match(history.afterRedo, /E2E REPLACED TEXT/);
   assert.doesNotMatch(history.afterRedo, /E2E INSERTED TEXT/);
 
+  // Copy the exact replaced text object through the actual renderer button.
+  // Start with different insertion controls so the test cannot pass by default.
+  const formatResult=await evaluate(page.webSocketDebuggerUrl, '('+async function(){
+    const frame=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const tab=[...document.querySelectorAll('[aria-label="Native editor categories"] button')].find(b=>b.textContent.trim()==='Edit');
+    if(!tab)throw new Error('Native Edit tab missing');
+    tab.click();await frame();
+    const input=document.querySelector('[aria-label="Original complete text object"]');
+    const font=document.querySelector('[aria-label="Inserted text font"]');
+    const size=document.querySelector('[aria-label="Inserted text font size"]');
+    const color=document.querySelector('[aria-label="Inserted text color"]');
+    if(!input||!font||!size||!color||input.disabled)throw new Error('Native formatting controls missing or disabled');
+    const setInput=(element,value)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(element,value);element.dispatchEvent(new Event('input',{bubbles:true}));element.dispatchEvent(new Event('change',{bubbles:true}));};
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(font,'Courier-Bold');
+    font.dispatchEvent(new Event('change',{bubbles:true}));
+    setInput(size,'22');setInput(color,'#ff0000');setInput(input,'E2E REPLACED TEXT');await frame();
+    if(font.value!=='Courier-Bold'||size.value!=='22'||color.value!=='#ff0000')throw new Error('Could not initialize different formatting controls');
+    const copy=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Copy Text Format');
+    if(!copy||copy.disabled)throw new Error('Copy Text Format button missing or disabled');
+    copy.click();
+    for(let attempt=0;attempt<200;attempt++){
+      await new Promise(r=>setTimeout(r,50));
+      if(!copy.disabled&&font.value==='Helvetica'&&size.value==='14'&&color.value==='#000000'){
+        return {font:font.value,size:size.value,color:color.value};
+      }
+    }
+    throw new Error('Copied formatting did not reach the Add Text controls: '+JSON.stringify({font:font.value,size:size.value,color:color.value}));
+  }.toString()+')()');
+  assert.deepEqual(formatResult,{font:'Helvetica',size:'14',color:'#000000'});
+  
   const nativeExe = path.join(ROOT, 'native', 'bin', 'propdf-native.exe');
   // Save a Copy must copy the active edited session version, not the original fixture.
   const copied = await evaluate(page.webSocketDebuggerUrl, '(async () => { const id = ' + id + '; return await window.proPdfDesktop.savePdfCopy(id); })()');
