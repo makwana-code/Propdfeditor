@@ -3331,11 +3331,13 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
   async function runOcr() {
     if (!document) { setStatus('Open a PDF before running OCR.'); return; }
     setBusy(true);
-    let worker: any = null;    try {
-      const pdf = pdfRef.current || await (async () => {
-        const task = pdfjs.getDocument({ data: new Uint8Array(document.bytes.slice(0)) });
-        return await task.promise;
-      })();
+    let worker: any = null;
+    let ocrPdfTask: ReturnType<typeof pdfjs.getDocument> | null = null;
+    try {
+      // The viewer's cached PDF may belong to a previous file or a cancelled
+      // render. OCR owns its source task and releases it on every exit.
+      ocrPdfTask = pdfjs.getDocument({ data: new Uint8Array(document.bytes.slice(0)) });
+      const pdf = await ocrPdfTask.promise;
       // Share the bounded app-local OCR transport with the native workspace.
       // This avoids worker-side asset fetch and propagates initialization failures.
       let completedPages=0;
@@ -3452,6 +3454,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       setStatus(error instanceof Error ? 'OCR failed: ' + error.message : 'OCR failed.');
     } finally {
       if (worker) await worker.terminate().catch(()=>undefined);
+      if (ocrPdfTask) await ocrPdfTask.destroy().catch(()=>undefined);
       setBusy(false);
     }
   }

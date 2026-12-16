@@ -773,6 +773,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
       if(/OCR failed:/i.test(status))throw new Error(status);
       await delay();
     }throw new Error(label+': '+document.body.innerText.slice(-900));};
+    await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('scanned-image-only.pdf · 1 pages.'),'Full editor did not finish opening the expected source');
     const tab=await wait(()=>{const b=[...document.querySelectorAll('.side-tab')].find(b=>b.textContent.trim()==='OCR');return b&&!b.disabled?b:null;},'Full editor PDF open failed');
     tab.click();
     const select=await wait(()=>document.querySelector('.ocr-panel select'),'Full editor OCR panel missing');
@@ -781,6 +782,14 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     const run=await wait(()=>{const b=document.querySelector('.ocr-run-button');return b&&!b.disabled?b:null;},'Full editor OCR action unavailable');
     run.click();
     const completed=await wait(()=>{const status=document.querySelector('.studio-statusbar')?.textContent||'';return /OCR complete: 1 pages recognized\. [1-9]\d* words grouped into editable line regions/.test(status)?status:null;},'Full editor OCR failed to create editable line regions');
+    const comparisonReady=()=>{const canvas=document.querySelector('.ocr-original-pane canvas');if(!canvas||canvas.width<10||canvas.height<10||getComputedStyle(canvas).display==='none')return false;const data=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;let dark=0;for(let i=0;i<data.length;i+=4){if(data[i+3]>0&&data[i]<80&&data[i+1]<80&&data[i+2]<80)dark++;}return dark>20;};
+    await wait(comparisonReady,'Original scan comparison did not render real text pixels');
+    const close=[...document.querySelectorAll('.ocr-original-pane button')].find(b=>b.textContent.trim()==='Close comparison');
+    if(!close)throw new Error('Close comparison button unavailable');close.click();
+    await wait(()=>!document.querySelector('.ocr-original-pane'),'Original comparison did not close');
+    const reopen=[...document.querySelectorAll('.ocr-panel button')].find(b=>b.textContent.trim()==='Compare original scan');
+    if(!reopen||reopen.disabled)throw new Error('Reopen comparison unavailable');reopen.click();
+    await wait(comparisonReady,'Original comparison failed to reopen');
     const search=[...document.querySelectorAll('.side-tab')].find(b=>b.textContent.trim()==='Search');
     if(!search||search.disabled)throw new Error('Full editor search panel missing');search.click();
     return await wait(()=>{const panel=document.querySelector('.search-panel');return /PAGE\s+ONE/i.test(panel?.textContent||'')?{completed,recognized:panel.textContent}:null;},'Full editor OCR index missing scanned text');
