@@ -762,6 +762,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [insertY, setInsertY] = useState('40');
   const [insertFontSize, setInsertFontSize] = useState('14');
   const [insertFont,setInsertFont]=useState('Helvetica');
+  const [boundedOverlay,setBoundedOverlay]=useState(false);
   const [insertColor,setInsertColor]=useState('#000000');
   const [lineStart, setLineStart] = useState('40,40');
   const [lineEnd, setLineEnd] = useState('180,140');
@@ -906,10 +907,10 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     if (!opened || !insertText.trim()) return;
     setBusy(true); setError('');
     try {
-      const saved = await api.addText(opened.documentId, page, Number(insertX), Number(insertY), Number(insertFontSize), insertText, {font:insertFont,color:insertColor});
+      const saved = await api.addText(opened.documentId, page, Number(insertX), Number(insertY), Number(insertFontSize), insertText, {font:insertFont,color:insertColor,boundedOverlay});
       if (!saved) return;
       markDocumentChanged(saved);
-      setStatus(`Exported edited PDF · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${saved.pageCount.toLocaleString()} pages. Original remains unchanged.`);
+      setStatus(`${saved.saveMode==='bounded-overlay-beta'?'Bounded overlay beta exported':'Exported edited PDF'} · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${saved.pageCount.toLocaleString()} pages. Original remains unchanged.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1495,6 +1496,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <input aria-label="Inserted text font size" title="Font size (points)" value={insertFontSize} onChange={e=>setInsertFontSize(e.target.value)} disabled={!opened||busy||textBusy} style={{width:42,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <select aria-label="Inserted text font" value={insertFont} onChange={e=>setInsertFont(e.target.value)} disabled={!opened||busy||textBusy} style={{maxWidth:145,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}>{["Helvetica","Helvetica-Bold","Helvetica-Oblique","Helvetica-BoldOblique","Times-Roman","Times-Bold","Times-Italic","Times-BoldItalic","Courier","Courier-Bold","Courier-Oblique","Courier-BoldOblique"].map(font=><option key={font} value={font}>{font}</option>)}</select>
       <input aria-label="Inserted text color" type="color" value={insertColor} onChange={e=>setInsertColor(e.target.value)} disabled={!opened||busy||textBusy} title="Inserted text color" style={{width:34,height:34,padding:2}}/>
+      <label title="Beta: memory-bounded additive English text only, unrotated origin-zero pages; requires a fresh destination. Does not replace or redact original text."><input type="checkbox" aria-label="Bounded text overlay beta" checked={boundedOverlay} disabled={!opened||busy||textBusy} onChange={e=>setBoundedOverlay(e.target.checked)}/> Bounded text overlay (Beta)</label>
       <button style={buttonStyle} onClick={()=>void addTextToPdf()} disabled={!opened||busy||!insertText.trim()||textBusy}>Add Text & Export</button>
       <input aria-label="Original complete text object" placeholder="Exact original text" value={originalObjectText} onChange={e=>setOriginalObjectText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:150,padding:8}}/>
       <button style={buttonStyle} onClick={()=>void copyNativeTextStyle()} disabled={!opened||busy||textBusy||!originalObjectText.trim()} title="Copy supported standard font, size and color to Add Text controls">Copy Text Format</button>

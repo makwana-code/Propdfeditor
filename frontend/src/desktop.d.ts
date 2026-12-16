@@ -19,7 +19,7 @@ declare global {
       }>;
       savePdfCopy(documentId: string, printPreview?: boolean): Promise<null | { name: string; sizeBytes: number; printOpened: boolean }>;
       exportPositionedOcrRange(documentId:string,pages:Array<{pageIndex:number;words:Array<{text:string;x0:number;y0:number;x1:number;y1:number}>}>):Promise<null|{name:string;sizeBytes:number;pageCount:number;recognizedPages:number}>;
-      addText(documentId: string, pageIndex: number, x: number, y: number, fontSize: number, text: string, style?: {font:string;color:string}): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
+      addText(documentId: string, pageIndex: number, x: number, y: number, fontSize: number, text: string, style?: {font:string;color:string;boundedOverlay?:boolean}): Promise<null | { name: string; sizeBytes: number; pageCount: number;saveMode?:'bounded-overlay-beta' }>;
       secureRedactRect(documentId: string, pageIndex: number, x: number, y: number, width: number, height: number): Promise<null | { name: string; sizeBytes: number; pageCount: number; redactedPageIndex: number; dpi: number; pageRasterized: boolean }>;
       insertImage(documentId: string, pageIndex: number, x: number, y: number, width: number, height: number): Promise<null | { name: string; sizeBytes: number; pageCount: number; imageEmbedded: true }>;
       drawLine(documentId: string, pageIndex: number, x1: number, y1: number, x2: number, y2: number, width: number, red: number, green: number, blue: number): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;

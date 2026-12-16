@@ -11,6 +11,7 @@ const { pathToFileURL } = require('node:url');
 const execFileAsync = promisify(execFile);
 const { createNativeWorkQueue } = require('./native-work-queue.cjs');
 const { encryptPdfFile, validateOptions } = require('./local-encryption.cjs');
+const {exportTextOverlay,runBoundedQpdf}=require('./native-overlay-export.cjs');
 // One native process at a time: two individually capped 12 GiB editors
 // could otherwise exceed a 16 GiB machine's aggregate memory budget.
 const enqueueNativeWork = createNativeWorkQueue(1, 32);
@@ -615,6 +616,7 @@ ipcMain.handle('desktop:draw-shape', async (event, documentId, pageIndex, shape,
 ipcMain.handle('desktop:add-text', async (event, documentId, pageIndex, x, y, fontSize, text, style) => {
   const standardFonts = new Set(["Helvetica","Helvetica-Bold","Helvetica-Oblique","Helvetica-BoldOblique","Times-Roman","Times-Bold","Times-Italic","Times-BoldItalic","Courier","Courier-Bold","Courier-Oblique","Courier-BoldOblique"]);
   if(style !== undefined && (!style || typeof style !== 'object' || !standardFonts.has(style.font) || typeof style.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(style.color))) throw new Error('Invalid native text font or color.');
+  if(style?.boundedOverlay!==undefined&&typeof style.boundedOverlay!=='boolean')throw new Error('Invalid overlay mode.');
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
   for (const [name, value] of [['X', x], ['Y', y], ['font size', fontSize]]) {
@@ -640,6 +642,27 @@ ipcMain.handle('desktop:add-text', async (event, documentId, pageIndex, x, y, fo
     }
     const info = JSON.parse(await runNativeEngine(['info', document.path]));
     if (pageIndex >= info.pageCount) throw new Error('Page number is outside this PDF.');
+    if(style?.boundedOverlay===true){
+      // User-selected beta additive-text route. Never silently fall back to
+      // a memory-intensive full save when geometry or safety checks fail.
+      const sourcePath=document.path,sourceHandle=document.handle;
+      const same=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs;
+      if(!same(sourceBefore,await fs.stat(sourcePath)))throw new Error('Source path no longer matches the open PDF.');
+      const geometry=JSON.parse(await runNativeEngine(['page-geometry',sourcePath,String(pageIndex)]));
+      const budget=Math.floor(Math.min(12*1024**3,os.totalmem()*.75));
+      const ensureCurrent=async()=>{
+        if(openDocuments.get(documentId)!==document||document.path!==sourcePath||document.handle!==sourceHandle||!same(sourceBefore,await sourceHandle.stat()))throw new Error('PDF session changed during overlay export.');
+      };
+      await ensureCurrent();
+      // Service output is staged under a fresh name, so a concurrent session
+      // change can abort before the requested destination becomes visible.
+      const result=await exportTextOverlay({nativeExe:nativeEnginePath(),source:sourcePath,destination:temporaryPath,pageIndex,geometry,pageCount:info.pageCount,text,x,y,fontSize,font:style.font,color:style.color,budget,readNative:runNativeEngine,run:(exe,args,opts)=>enqueueNativeWork(()=>runBoundedQpdf(exe,args,opts))});
+      await ensureCurrent();
+      await fs.link(temporaryPath,destination);
+      await fs.unlink(temporaryPath);
+      await adoptExportedPdf(document,destination);
+      return {name:path.basename(destination),sizeBytes:result.sizeBytes,pageCount:result.pageCount,saveMode:'bounded-overlay-beta'};
+    }
     await runNativeEngine([style?'add-text-styled':'add-text', document.path, temporaryPath, String(pageIndex), String(x), String(y), String(fontSize), text, ...(style?[style.font,style.color.slice(1)]:[])]);
     const exportedInfo = JSON.parse(await runNativeEngine(['info', temporaryPath]));
     if (exportedInfo.pageCount !== info.pageCount) throw new Error('Export validation failed: page count changed.');

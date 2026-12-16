@@ -330,7 +330,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   makeScannedPdf([await fs.readFile(scanPpm),await fs.readFile(secondPpm)],batchScan);
   const batchSourceBefore=await fs.readFile(batchScan);
   for(const index of [0,1])assert.equal(execFileSync(scanEngine,['text',batchScan,String(index)],{encoding:'utf8'}).trim(),'','Batch scan must contain no preexisting selectable text');
-  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'print-copy.pdf', 'native-protected.pdf', 'ocr-ipc.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf', 'insert-above.pdf', 'insert-below.pdf', 'drop-above.pdf', 'drop-below.pdf', 'scan-searchable.pdf', 'batch-searchable.pdf'].map(save);
+  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'print-copy.pdf', 'native-protected.pdf', 'ocr-ipc.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf', 'insert-above.pdf', 'insert-below.pdf', 'drop-above.pdf', 'drop-below.pdf', 'scan-searchable.pdf', 'batch-searchable.pdf', 'bounded-overlay-ipc.pdf'].map(save);
   let child = launchElectron(userData, fixture, savePaths);
   t.after(async () => {
     await killTree(child);
@@ -389,7 +389,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
 
   // Deliberately terminate Electron without the graceful before-quit path.
   await killTree(child);
-  child = launchElectron(userData, fixture, savePaths.slice(2), [fixture, fixture, jpegPath, save('redacted.pdf'), fixture, fixture, largePdf, scanPdf, batchScan, ...scriptScans.map(item=>item.scanned)]);
+  child = launchElectron(userData, fixture, savePaths.slice(2), [fixture, fixture, jpegPath, save('redacted.pdf'), fixture, fixture, largePdf, scanPdf, batchScan, ...scriptScans.map(item=>item.scanned), fixture]);
   page = await waitForPage(child);
 
   const recovered = await evaluate(page.webSocketDebuggerUrl, '(async () => { const opened = await window.proPdfDesktop.openPdf(); const info = await window.proPdfDesktop.getPdfInfo(opened.documentId); const text = await window.proPdfDesktop.extractPdfPageText(opened.documentId, 0); return { opened, info, text }; })()');
@@ -752,6 +752,17 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     assert.ok(text.normalize('NFC').includes(expected.normalize('NFC')),language+' OCR failed expected word: '+text);
     console.log('Actual image-only '+language+' OCR recognition passed.');
   }
+  // Real IPC route: explicit beta opt-in, original preservation and history.
+  const overlaySourceBefore=await fs.readFile(fixture);
+  const overlayRoundTrip=await evaluate(page.webSocketDebuggerUrl,'(async()=>{const api=window.proPdfDesktop;const opened=await api.openPdf();const id=opened.documentId;const result=await api.addText(id,0,24,25,12,"BOUNDED IPC TOKEN",{font:"Helvetica",color:"#123456",boundedOverlay:true});const added=await api.extractPdfPageText(id,0);await api.undo(id);const undone=await api.extractPdfPageText(id,0);await api.redo(id);const redone=await api.extractPdfPageText(id,0);await api.closePdf(id);return {result,added,undone,redone};})()',180000);
+  assert.equal(overlayRoundTrip.result.saveMode,'bounded-overlay-beta');
+  assert.equal(overlayRoundTrip.result.pageCount,2);
+  assert.match(overlayRoundTrip.added,/BOUNDED IPC TOKEN/);
+  assert.match(overlayRoundTrip.added,/PAGE ONE/);
+  assert.doesNotMatch(overlayRoundTrip.undone,/BOUNDED IPC TOKEN/);
+  assert.match(overlayRoundTrip.redone,/BOUNDED IPC TOKEN/);
+  assert.deepEqual(await fs.readFile(fixture),overlaySourceBefore);
+  console.log('Bounded overlay IPC add-text, source preservation and undo/redo passed.');
   // Verify the Full Editor independently: it uses the same offline OCR worker,
   // but its editable line index and PDF.js search path differ from native mode.
   await evaluate(page.webSocketDebuggerUrl,'('+async function(){
