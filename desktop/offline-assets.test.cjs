@@ -278,3 +278,30 @@ test('native OCR transport loads paired assets and terminates on initialization 
   assert.equal(instances,2);
   assert.equal(terminated,2);
 });
+
+test('OCR gzip decoding uses browser primitives without Node Buffer and bounds decompressed models', async () => {
+  const { pathToFileURL } = require('node:url');
+  const { inflateOcrModel, patchOcrWorker } = await import(pathToFileURL(path.join(ROOT,'frontend','scripts','ocr-worker-patch.mjs')).href);
+  const { gzipSync } = require('node:zlib');
+  const vm = require('node:vm');
+  const sandbox = vm.createContext({Uint8Array,Blob,DecompressionStream});
+  const inflate = vm.runInContext('('+inflateOcrModel.toString()+')',sandbox);
+  assert.equal(vm.runInContext('typeof Buffer',sandbox),'undefined');
+  const original = new Uint8Array([1,2,3,4,5,255]);
+  const compressed = new Uint8Array(gzipSync(original));
+  assert.deepEqual(await inflate(compressed),original);
+  await assert.rejects(inflate(compressed,3),/exceeds memory limit/);
+  await assert.rejects(inflate(new Uint8Array([1,2,3])),/Invalid OCR gzip header/);
+  const installedWorker = await fs.readFile(path.join(ROOT,'node_modules','tesseract.js','src','worker-script','index.js'),'utf8');
+  const patched = patchOcrWorker(installedWorker);
+  assert.match(patched,/await Core\(/);
+  assert.match(patched,/new DecompressionStream\('gzip'\)/);
+  assert.doesNotMatch(patched,/data = adapter\.gunzip\(data\)/);
+  assert.throws(()=>patchOcrWorker('changed source'),/source changed/);
+  // Check the actual bundled language assets, not just a synthetic gzip.
+  for (const code of ['eng','hin','guj']) {
+    const bytes = new Uint8Array(await fs.readFile(path.join(OCR,'lang',code+'.traineddata.gz')));
+    const model = await inflate(bytes);
+    assert.ok(model.byteLength>1000000,'Truncated language model: '+code);
+  }
+});

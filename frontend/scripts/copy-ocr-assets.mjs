@@ -2,6 +2,7 @@ import { cp, mkdir, copyFile, access, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { patchOcrWorker } from './ocr-worker-patch.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const modules = path.resolve(root, '..', 'node_modules'); // dependencies are installed at the repository workspace root.
@@ -34,12 +35,7 @@ await build({
     setup(builder) {
       builder.onLoad({ filter: /[\\/]worker-script[\\/]index\.js$/ }, async args => {
         const source = await readFile(args.path, 'utf8');
-        // Await initialization and accept optional locally preloaded WASM bytes.
-        const a = 'lstmOnly, corePath, logging } } }';
-        const b = '    Core({';
-        if (source.split(a).length !== 2 || source.split(b).length !== 2) throw new Error('Tesseract worker source changed; review adapter.');
-        return { loader: 'js', resolveDir: path.dirname(args.path), contents: source.replace(a, 'lstmOnly, corePath, logging, wasmBinary } } }')
-          .replace(b, '    await Core({\n      ...(wasmBinary ? { wasmBinary } : {}),') };
+        return { loader: 'js', resolveDir: path.dirname(args.path), contents: patchOcrWorker(source) };
       });
     }
   }]
