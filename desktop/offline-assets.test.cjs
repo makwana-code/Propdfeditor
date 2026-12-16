@@ -51,7 +51,8 @@ test('offline renderer contains every local Tesseract worker, core and language 
   assert.match(appSource, /worker\.recognize\(processed\.toDataURL\('image\/png'\),\s*\{\},\s*\{text:true,blocks:true\}\)/, 'Full editor must opt in to Tesseract v6 block geometry.');
   assert.match(appSource, /blockLines\.flatMap\(\(line:any\)=>line\.words\|\|\[\]\)/, 'Full editor must use nested OCR word geometry.');
   assert.match(appSource, /setOcrWords\(positionedWords\)/, 'A full OCR rerun must replace old word geometry.');
-  assert.match(appSource,/ocrCandidates\.find\(item=>Array\.from\(text\)\.every/, 'OCR export must check font coverage.');
+  assert.match(appSource,/ocrCandidates\.find\(item=>coversOcrText\(item\.coverage,text\)\)/, 'OCR export must check font coverage.');
+  assert.match(appSource,/const coversOcrText=\(coverage:Set<number>,text:string\)=>Array\.from\(text\)\.every/, 'Shared coverage helper must check every Unicode code point.');
   assert.match(appSource,/pdfPointFromNormalized\(viewport,word\.x,word\.y\+word\.h\*0\.92\)/, 'OCR export must respect the source viewport.');
   assert.match(appSource,/rotate:degrees\(angle\),opacity:0/, 'OCR export must place invisible rotated text.');
   console.log('Verified local OCR assets: worker, ' + javascriptVariants.length + ' WASM variants, and eng/hin/guj language models.');
@@ -324,4 +325,18 @@ test('OCR export shares local Unicode fonts between edited visible text and sear
   assert.match(source,/\(await getLocalOcrFonts\(\)\)\.find\(item=>coversOcrText\(item\.coverage,annotation\.text\)\)/);
   assert.match(source,/if\(!candidate\)throw new Error\('Edited OCR text on page/);
   assert.match(source,/ocrCandidates\.push\(\.\.\.await getLocalOcrFonts\(\)\)/);
+});
+
+test('shared OCR coverage helper checks Unicode scalar values and ignores line breaks',async()=>{
+  const source=await fs.readFile(path.join(ROOT,'frontend','src','App.tsx'),'utf8');
+  const {stripTypeScriptTypes}=require('node:module');
+  const vm=require('node:vm');
+  const match=source.match(/const coversOcrText=[^\n]+;/);
+  assert.ok(match,'Missing shared OCR coverage helper');
+  const covers=vm.runInNewContext(stripTypeScriptTypes(match[0]+'\ncoversOcrText;'));
+  const sample='ભારત भारत 😀';
+  const coverage=new Set(Array.from(sample,char=>char.codePointAt(0)));
+  assert.equal(covers(coverage,sample+'\r\n'),true);
+  assert.equal(covers(new Set([65]),'AB'),false);
+  assert.equal(covers(new Set([0xd83d]),'😀'),false);
 });
