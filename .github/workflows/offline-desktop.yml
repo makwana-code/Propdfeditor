@@ -135,6 +135,23 @@ jobs:
         run: |
           node desktop/native/dense-pdf-benchmark.cjs 1 --edit --incremental --profile
           if ($LASTEXITCODE -ne 0) { throw 'Incremental memory profiling regression failed.' }
+      - name: Stage pinned open-license Indic OCR test fonts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fontDir = Join-Path $env:RUNNER_TEMP 'propdf-indic-test-fonts'
+          New-Item -ItemType Directory -Force $fontDir | Out-Null
+          $fonts = @(
+            @{name='NotoSansDevanagari-Regular.ttf';url='https://raw.githubusercontent.com/notofonts/noto-fonts/4c73b21790f0e0c0a51bb947e78f98646e6c49c2/hinted/ttf/NotoSansDevanagari/NotoSansDevanagari-Regular.ttf';sha='d9167f632b699b82eb81e0e0ad1ddb89bcdbd6c3'},
+            @{name='NotoSansGujarati-Regular.ttf';url='https://raw.githubusercontent.com/notofonts/noto-fonts/8b09983625b2b5960fb1ce19e9b3cac293d782fe/hinted/ttf/NotoSansGujarati/NotoSansGujarati-Regular.ttf';sha='6fd1b2fee38f43a1f5587a651b238f98703f5cf2'}
+          )
+          foreach ($font in $fonts) {
+            $file = Join-Path $fontDir $font.name
+            Invoke-WebRequest -Uri $font.url -OutFile $file
+            $actual = git hash-object --no-filters -- $file
+            if ($LASTEXITCODE -ne 0 -or $actual -ne $font.sha) { throw "Test font identity mismatch: $($font.name)" }
+          }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PROPDF_INDIC_TEST_FONT_DIR=$fontDir"
       - name: Test Electron PDF editing IPC, page operations and crash recovery
         run: node --test desktop/electron-pdf-operations.test.cjs
       - name: Build Windows installer and portable package

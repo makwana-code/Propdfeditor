@@ -812,11 +812,10 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   // reopen the downloaded PDF and compare both recognized text and page pixels.
   for(const {language,expected,scanned} of scriptScans){
     const sourceBefore=await fs.readFile(scanned);
-    const fontDir=path.join(process.env.WINDIR||'C:\\Windows','Fonts');
-    const candidates=language==='hin'?['Nirmala.ttf','mangal.ttf']:['Nirmala.ttf','shruti.ttf'];
-    let localFont;
-    for(const name of candidates){const file=path.join(fontDir,name);try{await fs.access(file);localFont=file;break;}catch{}}
-    assert.ok(localFont,'No local Unicode font found for '+language);
+    const fontDir=process.env.PROPDF_INDIC_TEST_FONT_DIR;
+    assert.ok(fontDir,'Set PROPDF_INDIC_TEST_FONT_DIR to the pinned static Noto test fonts.');
+    const localFont=path.join(fontDir,language==='hin'?'NotoSansDevanagari-Regular.ttf':'NotoSansGujarati-Regular.ttf');
+    await fs.access(localFont);
     await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',scanned);
     await evaluate(page.webSocketDebuggerUrl,'('+async function(language){
       const wait=async(check,label)=>{for(let i=0;i<600;i++){const result=check();if(result)return result;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-700));};
