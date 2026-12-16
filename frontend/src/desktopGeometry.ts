@@ -102,3 +102,24 @@ export function normalizeOcrWordBox(word: {text?:unknown;bbox?:{x0?:unknown;y0?:
   const normalized={text:word.text.trim(),x0:clamp(x0/width),y0:clamp(y0/height),x1:clamp(x1/width),y1:clamp(y1/height)};
   return normalized.x1>normalized.x0 && normalized.y1>normalized.y0 ? normalized : null;
 }
+
+/** Suppress obsolete invisible OCR words only at an edited OCR source region.
+ * Unrelated text edits and other pages must not lose their OCR search layer.
+ */
+export function ocrWordCoveredByEdit(
+  word: {x:number;y:number;w:number;h:number},
+  edits: ReadonlyArray<{page:number;coverOriginal?:boolean;ocrRebuilt?:boolean;sourceHitId?:string;sourceRect?:{x0:number;y0:number;x1:number;y1:number}}>,
+  page: number
+): boolean {
+  if (![word.x,word.y,word.w,word.h].every(Number.isFinite)||word.w<=0||word.h<=0) return false;
+  const cx=word.x+word.w/2,cy=word.y+word.h/2;
+  return edits.some(edit=>{
+    const rect=edit.sourceRect;
+    if(edit.page!==page||!edit.coverOriginal||!(edit.ocrRebuilt||edit.sourceHitId?.startsWith('ocr-'))||!rect||
+       ![rect.x0,rect.y0,rect.x1,rect.y1].every(Number.isFinite)||rect.x1<=rect.x0||rect.y1<=rect.y0) return false;
+    if(cx<rect.x0||cx>rect.x1||cy<rect.y0||cy>rect.y1)return false;
+    const overlapX=Math.max(0,Math.min(word.x+word.w,rect.x1)-Math.max(word.x,rect.x0));
+    const overlapY=Math.max(0,Math.min(word.y+word.h,rect.y1)-Math.max(word.y,rect.y0));
+    return overlapX*overlapY>=word.w*word.h*0.5;
+  });
+}

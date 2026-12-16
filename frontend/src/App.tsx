@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
-import { pageNumberToIndex, resizeImageRect, screenPointToPdfPoint, screenRectToPdfRect, normalizeOcrWordBox } from './desktopGeometry';
+import { pageNumberToIndex, resizeImageRect, screenPointToPdfPoint, screenRectToPdfRect, normalizeOcrWordBox, ocrWordCoveredByEdit } from './desktopGeometry';
 import * as pdfjs from 'pdfjs-dist';
 import { createNativeOcrWorker } from './nativeOcrWorker';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -3243,7 +3243,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         x: hit.x, y: hit.y, w: Math.max(hit.w, .012), h: Math.max(hit.h, .012),
         maskColor: '#ffffff', font: style.font,
         size: Math.max(6, Math.min(36, hit.fontSize)), color: appearance.color,
-        styleId: 'body', align: 'left', coverOriginal: true, sourceHitId: hit.id
+        styleId: 'body', align: 'left', coverOriginal: true, sourceHitId: hit.id, ocrRebuilt: hit.id.startsWith('ocr-')
       }]);
     }
     setSelectedId(null);
@@ -4349,6 +4349,9 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         const viewport=await getExportViewport(number);
         for (const word of words) {
           if (!word.text || ![word.x,word.y,word.w,word.h].every(Number.isFinite) || word.w <= 0 || word.h <= 0) continue;
+          // Edited or deleted OCR lines already have a visible replacement/mask.
+          // Do not also export their obsolete recognized words as invisible text.
+          if(ocrWordCoveredByEdit(word,annotations,number))continue;
           const text=word.text.trim();
           if(!text)continue;
           const candidate=ocrCandidates.find(item=>Array.from(text).every(char=>item.coverage.has(char.codePointAt(0)!)));
