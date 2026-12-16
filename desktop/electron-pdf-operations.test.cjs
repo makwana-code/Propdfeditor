@@ -315,7 +315,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
 
   // Deliberately terminate Electron without the graceful before-quit path.
   await killTree(child);
-  child = launchElectron(userData, fixture, savePaths.slice(2), [fixture, fixture, jpegPath, save('redacted.pdf'), fixture, fixture, largePdf, scanPdf]);
+  child = launchElectron(userData, fixture, savePaths.slice(2), [fixture, fixture, jpegPath, save('redacted.pdf'), fixture, fixture, largePdf, scanPdf, fixture]);
   page = await waitForPage(child);
 
   const recovered = await evaluate(page.webSocketDebuggerUrl, '(async () => { const opened = await window.proPdfDesktop.openPdf(); const info = await window.proPdfDesktop.getPdfInfo(opened.documentId); const text = await window.proPdfDesktop.extractPdfPageText(opened.documentId, 0); return { opened, info, text }; })()');
@@ -594,4 +594,34 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   execFileSync(nativeExe,['render',save('scan-searchable.pdf'),'0',scanAfter]);
   assert.deepEqual(await fs.readFile(scanAfter),await fs.readFile(scanBefore),'Positioned OCR must preserve scanned page pixels');
   console.log('Actual scanned-image OCR recognition and positioned searchable export passed.');
+  // The original two-page fixture has distinct text on each page. Check
+  // recognition of both pages, retrieval of the second result, and range validation.
+  const batchResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const button=label=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label);
+    const delay=()=>new Promise(r=>setTimeout(r,100));
+    const wait=async(check,label,limit=1200)=>{for(let i=0;i<limit;i++){const result=check();if(result)return result;const error=document.querySelector('[role="alert"]');if(error)throw new Error(error.textContent);await delay();}throw new Error(label+': '+document.body.innerText.slice(-600));};
+    const setInput=(input,value)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));};
+    const open=button('Open PDF');if(!open||open.disabled)throw new Error('Batch source open unavailable');open.click();
+    await wait(()=>{const input=document.querySelector('[aria-label="Page number"]'),img=document.querySelector('[data-native-page-surface] img');return input?.max==='2'&&!input.disabled&&img?.complete&&img.naturalWidth>0;},'Batch fixture not ready');
+    button('OCR').click();
+    const range=document.querySelector('[aria-label="Offline OCR page range"]');
+    if(!range||range.disabled)throw new Error('OCR range control missing');
+    setInput(range,'1-2');
+    const run=button('Run OCR Range');if(!run||run.disabled)throw new Error('OCR range action missing');run.click();
+    await wait(()=>document.body.innerText.includes('Offline OCR range complete · 2/2 pages processed · 2 with recognized text'),'Two-page OCR not complete');
+    const first=document.querySelector('aside pre')?.textContent||'';
+    if(!/PAGE\s+ONE/i.test(first))throw new Error('First OCR result incorrect: '+first);
+    const input=document.querySelector('[aria-label="Page number"]');setInput(input,'2');
+    await wait(()=>{const img=document.querySelector('[data-native-page-surface] img');return input.value==='2'&&!input.disabled&&img?.alt==='PDF page 2'&&img.complete;},'Second page not ready');
+    button('Tools').click();
+    const find=document.querySelector('[aria-label="Find text on current page"]');setInput(find,'PAGE TWO');
+    await wait(()=>button('Find')&&!button('Find').disabled,'Search unavailable');
+    button('Find').click();
+    await wait(()=>document.body.innerText.includes('Found on page 2')&&document.body.innerText.includes('in combined native/OCR text'),'Second OCR result not available to search');
+    button('OCR').click();setInput(range,'1-51');button('Run OCR Range').click();
+    await wait(()=>document.querySelector('[role="alert"]')?.textContent.includes('up to 50 pages'),'Invalid range not rejected');
+    return {first:true,second:true,invalidRangeRejected:true};
+  }.toString()+')()',180000);
+  assert.deepEqual(batchResult,{first:true,second:true,invalidRangeRejected:true});
+  console.log('Offline OCR range recognition and page-local search passed.');
 });
