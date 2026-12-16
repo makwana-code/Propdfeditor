@@ -4,6 +4,8 @@ import * as pdfjs from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, rgb, degrees, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
+import {DEFAULT_PREFS,readPrefs,writePrefs,normalizePrefs} from './studio-preferences.mjs';
+import type {StudioPrefs} from './studio-preferences.mjs';
 import {groupNativeHits,canNudge,safeMaskRect} from './text-layout.mjs';
 
 import { createClient } from '@supabase/supabase-js';
@@ -517,6 +519,10 @@ function StudioIcon({name,size=24}:{name:string;size?:number}) {return <svg aria
 const studioTabs = ['Home','Edit','Annotate','Convert','OCR','Pages','Protect','Tools'] as const;
 type StudioTab = typeof studioTabs[number];
 export default function App() {
+  const [prefs,setPrefs]=useState<StudioPrefs>(readPrefs);
+  const [prefsDraft,setPrefsDraft]=useState<StudioPrefs>(()=>({...prefs}));
+  const [prefsNotice,setPrefsNotice]=useState('');
+  function changePref<K extends keyof StudioPrefs>(key:K,value:StudioPrefs[K]){setPrefsDraft(old=>({...old,[key]:value}));setPrefsNotice('');}
   const [document, setDocument] = useState<PdfDocument | null>(null);
   const [markupMode,setMarkupMode] = useState<'ink'|'highlight'|'underline'|'strike'>('ink');
   const imageFileRef = useRef<HTMLInputElement>(null);
@@ -541,11 +547,11 @@ export default function App() {
   const [page, setPage] = useState(1);
   const [pageNumberInput, setPageNumberInput] = useState('1');
   const [moveDestinationInput, setMoveDestinationInput] = useState('1');
-  const [continuousView, setContinuousView] = useState(false);
+  const [continuousView, setContinuousView] = useState(prefs.continuous);
   const [continuousUrl, setContinuousUrl] = useState('');
-  const [zoom, setZoom] = useState(100);
+  const [zoom, setZoom] = useState(prefs.zoom);
   const [fitZoom, setFitZoom] = useState(100);
-  const [tool, setTool] = useState<'select'|'select-text'|'edit'|'text'|'comment'|'draw'|'erase'|'whiteout'>('edit');
+  const [tool, setTool] = useState<'select'|'select-text'|'edit'|'text'|'comment'|'draw'|'erase'|'whiteout'>(prefs.startTool);
   const [isPanning, setIsPanning] = useState(false);
   const [panOffset, setPanOffset] = useState({x:0,y:0});
   const panRef = useRef<{pointerId:number;startX:number;startY:number;startOffset:{x:number;y:number}}|null>(null);
@@ -555,12 +561,12 @@ export default function App() {
   const selectedComment = useMemo(() => comments.find(comment => comment.id === selectedCommentId) || null, [comments, selectedCommentId]);
   function updateComment(id: string, patch: Partial<PdfComment>) { setComments(old => old.map(comment => comment.id === id ? { ...comment, ...patch } : comment)); }
   const [strokes, setStrokes] = useState<DrawStroke[]>([]);
-  const [drawColor, setDrawColor] = useState('#d62728');
-  const [eraseBrushColor, setEraseBrushColor] = useState('#ffffff');
+  const [drawColor, setDrawColor] = useState(prefs.drawColor);
+  const [eraseBrushColor, setEraseBrushColor] = useState(prefs.eraseColor);
   const [searchHighlights, setSearchHighlights] = useState<PdfTextHit[]>([]);
   const [downloadFallback, setDownloadFallback] = useState<{url:string;name:string}|null>(null);
-  const [drawWidth, setDrawWidth] = useState(2.5);
-  const [eraseBrushWidth, setEraseBrushWidth] = useState(12);
+  const [drawWidth, setDrawWidth] = useState(prefs.drawWidth);
+  const [eraseBrushWidth, setEraseBrushWidth] = useState(prefs.eraseWidth);
   const drawingRef = useRef<DrawStroke | null>(null);
   const drawingBaseRef = useRef<EditorSnapshot | null>(null);
   const whiteoutDragRef = useRef<{start:{x:number;y:number};current:{x:number;y:number};page:number}|null>(null);
@@ -576,12 +582,12 @@ export default function App() {
   const copiedAnnotationRef = useRef<TextAnnotation | null>(null);
   const copiedPdfTextRef = useRef<{text:string;page:number;hit:PdfTextHit|null;sourceFile:File|null;bounds:{x:number;y:number;w:number;h:number}|null} | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
-  const [font, setFont] = useState('Arial');
+  const [font, setFont] = useState(prefs.font);
   const [showFontFamilyList, setShowFontFamilyList] = useState(false);
   const [fontFamilyQuery, setFontFamilyQuery] = useState('');
-  const [fontSize, setFontSize] = useState(12);
-  const [fontSizeInput, setFontSizeInput] = useState('12');
-  const [fontColor, setFontColor] = useState('#17243b');
+  const [fontSize, setFontSize] = useState(prefs.fontSize);
+  const [fontSizeInput, setFontSizeInput] = useState(String(prefs.fontSize));
+  const [fontColor, setFontColor] = useState(prefs.fontColor);
   const [fontAssets, setFontAssets] = useState<Record<string, Uint8Array>>({});
   const [activeStyleId, setActiveStyleId] = useState('body');
   const [formatPainterStyle, setFormatPainterStyle] = useState<{font:string;size:number;color:string;bold:boolean;italic:boolean;underline:boolean;align:'left'|'center'|'right'}|null>(null);
@@ -600,12 +606,12 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('Open a PDF to start editing.');
   const [activePanel, setActivePanel] = useState<'pages'|'bookmarks'|'outline'|'search'|'history'|'ocr'|'comments'|'forms'|'attachments'|'ai'|'settings'>('pages');
-  const [showLeftPanel, setShowLeftPanel] = useState(true);
-  const [showRightPanel, setShowRightPanel] = useState(true);
-  const [leftPanelWidth, setLeftPanelWidth] = useState(210);
-  const [rightPanelWidth, setRightPanelWidth] = useState(306);
+  const [showLeftPanel, setShowLeftPanel] = useState(prefs.leftPanel);
+  const [showRightPanel, setShowRightPanel] = useState(prefs.rightPanel);
+  const [leftPanelWidth, setLeftPanelWidth] = useState(prefs.leftWidth);
+  const [rightPanelWidth, setRightPanelWidth] = useState(prefs.rightWidth);
   const [resizingPanel, setResizingPanel] = useState<'left'|'right'|null>(null);
-  const [zoomInput, setZoomInput] = useState('100');
+  const [zoomInput, setZoomInput] = useState(String(prefs.zoom));
   const [bookmarks, setBookmarks] = useState<Array<{title:string; page:number}>>([]);
   const [textHits, setTextHits] = useState<PdfTextHit[]>([]);
   const [continuousHits, setContinuousHits] = useState<PdfTextHit[]>([]);
@@ -615,8 +621,8 @@ export default function App() {
   const [searchResults, setSearchResults] = useState<Array<{page:number;text:string}>>([]);
   const [ocrPages, setOcrPages] = useState<Record<number,string>>({});
   const [ocrWords, setOcrWords] = useState<Record<number,OcrWord[]>>({});
-  const [ocrLanguage, setOcrLanguage] = useState('eng');
-  const [ocrScale, setOcrScale] = useState(3);
+  const [ocrLanguage, setOcrLanguage] = useState(prefs.ocrLanguage);
+  const [ocrScale, setOcrScale] = useState(prefs.ocrScale);
   const [ocrProgress, setOcrProgress] = useState(0);
   const [originalOcrUrl, setOriginalOcrUrl] = useState('');
   const [ocrCompareMode, setOcrCompareMode] = useState(false);
@@ -1816,6 +1822,20 @@ export default function App() {
     setSelectedId(annotation.id);
   }
 
+  function applyStudioPrefs(value:StudioPrefs) {
+    if(busy||editingTextId){setPrefsNotice('Finish the current editing operation first.');return;}
+    const next=normalizePrefs(value);
+    const stored=writePrefs(next);setPrefs(next);setPrefsDraft({...next});
+    setZoom(next.zoom);setContinuousView(next.continuous);setTool(next.startTool);
+    setLeftPanelWidth(next.leftWidth);setRightPanelWidth(next.rightWidth);setShowRightPanel(next.rightPanel);
+    setFont(next.font);setFontSize(next.fontSize);setFontColor(next.fontColor);setActiveStyleId('body');
+    setDrawColor(next.drawColor);setDrawWidth(next.drawWidth);setEraseBrushColor(next.eraseColor);setEraseBrushWidth(next.eraseWidth);
+    setOcrLanguage(next.ocrLanguage);setOcrScale(next.ocrScale);
+    if(!next.recentFiles)setRecentFiles([]);
+    setPrefsNotice(stored?'Preferences saved in this browser.':'Applied for this session; browser storage is unavailable.');
+    setStatus(stored?'Settings saved.':'Settings applied for this session.');
+    setShowLeftPanel(next.leftPanel);
+  }
   async function openPdfFromPicker() {
     const picker = (window as any).showOpenFilePicker;
     if (typeof picker !== 'function') { documentInputRef.current?.click(); return; }
@@ -1842,7 +1862,7 @@ export default function App() {
       if (pageCount > MAX_PDF_PAGES) { setStatus('This PDF has '+pageCount.toLocaleString()+' pages. ProPDF currently supports up to 5,000 pages per PDF.'); return; }
       setDocument({ file, bytes, pages: pageCount });
       setMarkupMode('ink'); setAttachmentItems([]); setFormFields([]);
-      setContinuousView(true);
+      setContinuousView(prefs.continuous);
       pageMetricsRef.current.clear();
       continuousCanvasRefs.current.clear();
       const loading = pdfjs.getDocument({data:new Uint8Array(bytes.slice(0))});
@@ -1851,10 +1871,10 @@ export default function App() {
       const entries:Array<{title:string;page:number}> = [];
       const visit = async (nodes:any[]) => { for (const node of nodes || []) { let target:any=node.dest; if (typeof target === 'string') target=await pdfView.getDestination(target); let targetPage=1; if (Array.isArray(target) && target[0]) { try { targetPage=(await pdfView.getPageIndex(target[0]))+1; } catch {} } entries.push({title:String(node.title||'Untitled bookmark'),page:targetPage}); if (node.items?.length) await visit(node.items); } };
       await visit(outline || []); setBookmarks(entries); setSearchResults([]); setTextHits([]);
-      setPage(1); setZoom(100); setActivePanel('pages'); setTool('edit'); setAnnotations([]); setComments([]); setStrokes([]); setOcrPages({}); setOcrWords({}); undoRef.current=[]; redoRef.current=[]; const cleanSnapshot: EditorSnapshot = {annotations:[],comments:[],strokes:[]}; lastSnapshotRef.current=cleanSnapshot; setSelectedId(null); setEditingTextId(null); setHistoryItems([{id:crypto.randomUUID(),label:'Document opened',createdAt:Date.now(),snapshot:cleanSnapshot}]); copiedAnnotationRef.current=null;
+      setPage(1); setZoom(prefs.zoom); setActivePanel('pages'); setTool(prefs.startTool); setAnnotations([]); setComments([]); setStrokes([]); setOcrPages({}); setOcrWords({}); undoRef.current=[]; redoRef.current=[]; const cleanSnapshot: EditorSnapshot = {annotations:[],comments:[],strokes:[]}; lastSnapshotRef.current=cleanSnapshot; setSelectedId(null); setEditingTextId(null); setHistoryItems([{id:crypto.randomUUID(),label:'Document opened',createdAt:Date.now(),snapshot:cleanSnapshot}]); copiedAnnotationRef.current=null;
       setRibbonTab('Home');
-      setRecentFiles(old=>[{file,pages:pageCount,opened:Date.now()},...old.filter(x=>x.file.name!==file.name||x.file.size!==file.size||x.file.lastModified!==file.lastModified)].slice(0,8));
-      setStatus(file.name + ' · ' + parsed.getPageCount() + ' pages. Edit Text is active: click any existing PDF text to change it.');
+      if(prefs.recentFiles)setRecentFiles(old=>[{file,pages:pageCount,opened:Date.now()},...old.filter(x=>x.file.name!==file.name||x.file.size!==file.size||x.file.lastModified!==file.lastModified)].slice(0,8));
+      setStatus(file.name + ' · ' + parsed.getPageCount() + ' pages. '+(prefs.startTool==='edit'?'Edit Text is active: click existing PDF text.':prefs.startTool==='select'?'Hand / Move is active.':'Select Text is active.'));
     } catch { setStatus('Could not open this PDF. It may be damaged or password protected.'); }
   }
 
@@ -3474,7 +3494,7 @@ export default function App() {
     await movePageToPosition(sourcePage, Math.min(document.pages, destinationPage));
   }
 
-  return <main className="app-shell pdf-studio">
+  return <main className={'app-shell pdf-studio studio-workspace-'+prefs.workspace+(prefs.compactRibbon?' studio-compact-ribbon':'')}>
     <header className="studio-header">
       <div className="brand"><span className="logo">P</span><b>ProPDF Studio</b></div>
       {document&&<div className="studio-document-tab"><StudioIcon name="pages" size={17}/><span>{document.file.name}</span><button type="button" aria-label="Close PDF" title="Close PDF" disabled={!document||busy} onClick={()=>{if((annotations.length||comments.length||strokes.length)&&!window.confirm('Close this document? Unsaved edits will be discarded.'))return;setDocument(null);setAnnotations([]);setComments([]);setStrokes([]);setSelectedId(null);setSelectedCommentId(null);setEditingTextId(null);setActivePanel('pages');setRibbonTab('Home');setOcrCompareMode(false);sourceFileHandleRef.current=null;setStatus('Open a PDF to start editing.');}}>×</button></div>}
@@ -3570,7 +3590,15 @@ export default function App() {
         {activePanel==='forms'&&<div className="nav-results studio-form-panel"><b>Fill PDF forms</b>{formFields.length?formFields.map((f,i)=><label key={f.name}>{f.name}{f.kind==='check'?<input type="checkbox" checked={f.value==='true'} onChange={e=>setFormFields(old=>old.map((v,j)=>j===i?{...v,value:String(e.target.checked)}:v))}/>:f.kind==='choice'?<select value={f.value} onChange={e=>setFormFields(old=>old.map((v,j)=>j===i?{...v,value:e.target.value}:v))}><option value="">Select</option>{f.options?.map(v=><option key={v}>{v}</option>)}</select>:f.kind==='text'?<input value={f.value} onChange={e=>setFormFields(old=>old.map((v,j)=>j===i?{...v,value:e.target.value}:v))}/>:<small>Unsupported field type</small>}</label>):<p>No supported interactive form fields found. Scanned forms can be filled using Add Text.</p>}<button disabled={!formFields.length||busy} onClick={()=>void applyStudioForms()}>Apply form values</button><button onClick={()=>void refreshStudioForms()}>Refresh fields</button></div>}
         {activePanel==='attachments'&&<div className="nav-results"><b>Embedded attachments</b>{attachmentItems.length?attachmentItems.map((a,i)=><button key={i} onClick={()=>downloadStudioFile(new Blob([new Uint8Array(a.content)]),a.name)}>{a.name}<small>Download attachment</small></button>):<p>No embedded attachments found.</p>}<button disabled={busy||!document} onClick={()=>attachmentFileRef.current?.click()}>Attach a file</button><button onClick={()=>void refreshStudioAttachments()}>Refresh</button></div>}
         {activePanel==='ai'&&<div className="nav-results"><b>Document intelligence</b><p>Local OCR and document text search are available. Generative AI is not connected.</p><button disabled={!document} onClick={()=>setActivePanel('ocr')}>Open OCR</button><button disabled={!document} onClick={()=>setActivePanel('search')}>Search document</button></div>}
-        {activePanel==='settings'&&<div className="nav-results"><b>Workspace settings</b><button onClick={()=>setShowRightPanel(v=>!v)}>{showRightPanel?'Hide':'Show'} properties</button><button onClick={()=>{setLeftPanelWidth(210);setRightPanelWidth(306);setZoom(100);setStatus('Workspace layout reset.');}}>Reset workspace layout</button><button disabled={!document} onClick={()=>setContinuousView(v=>!v)}>{continuousView?'Single page':'Continuous scroll'}</button></div>}
+        {activePanel==='settings'&&<div className="studio-preferences"><div className="pref-intro"><b>Preferences</b><small>Customize your PDF workspace. Save to remember these settings in this browser.</small></div><fieldset disabled={busy||!!editingTextId} className="pref-fields">
+          <details open><summary>General &amp; startup</summary><label className="pref-field"><span>Default page view</span><select value={String(prefsDraft.continuous)} onChange={e=>changePref('continuous',e.target.value==='true')}><option value={"true"}>Continuous scroll</option><option value={"false"}>Single page</option></select></label><label className="pref-field"><span>Startup tool</span><select value={prefsDraft.startTool} onChange={e=>changePref('startTool',e.target.value as StudioPrefs['startTool'])}><option value={"edit"}>Edit Text</option><option value={"select"}>Hand / Move</option><option value={"select-text"}>Select Text</option></select></label><label className="pref-field"><span>Default zoom (relative to fit)</span><select value={prefsDraft.zoom} onChange={e=>changePref('zoom',Number(e.target.value))}><option value={50}>50%</option><option value={75}>75%</option><option value={100}>100%</option><option value={125}>125%</option><option value={150}>150%</option><option value={200}>200%</option><option value={300}>300%</option></select></label></details>
+          <details open><summary>Appearance &amp; layout</summary><label className="pref-field"><span>Workspace background</span><select value={prefsDraft.workspace} onChange={e=>changePref('workspace',e.target.value as StudioPrefs['workspace'])}><option value={"blue"}>Soft blue</option><option value={"gray"}>Neutral gray</option><option value={"white"}>White</option></select></label><label className="pref-check"><input type="checkbox" checked={prefsDraft.compactRibbon} onChange={e=>changePref('compactRibbon',e.target.checked)}/><span>Compact toolbar</span></label><label className="pref-check"><input type="checkbox" checked={prefsDraft.leftPanel} onChange={e=>changePref('leftPanel',e.target.checked)}/><span>Show navigation panel</span></label><label className="pref-check"><input type="checkbox" checked={prefsDraft.rightPanel} onChange={e=>changePref('rightPanel',e.target.checked)}/><span>Show text properties</span></label><label className="pref-field"><span>Navigation width (px)</span><input type="number" min={150} max={520} step={1} value={prefsDraft.leftWidth} onChange={e=>changePref('leftWidth',Number(e.target.value))}/></label><label className="pref-field"><span>Properties width (px)</span><input type="number" min={230} max={620} step={1} value={prefsDraft.rightWidth} onChange={e=>changePref('rightWidth',Number(e.target.value))}/></label><button type="button" onClick={()=>{setPrefsDraft(old=>({...old,leftPanel:showLeftPanel,rightPanel:showRightPanel,leftWidth:leftPanelWidth,rightWidth:rightPanelWidth}));setPrefsNotice('Current panel layout copied. Save to keep it.');}}>Use current panel layout</button></details>
+          <details><summary>Text editing defaults</summary><label className="pref-field"><span>New text font</span><select value={prefsDraft.font} onChange={e=>changePref('font',e.target.value as StudioPrefs['font'])}><option value={"Arial"}>Arial</option><option value={"Times New Roman"}>Times New Roman</option><option value={"Calibri"}>Calibri</option><option value={"Cambria"}>Cambria</option><option value={"Aptos"}>Aptos</option><option value={"Georgia"}>Georgia</option><option value={"Verdana"}>Verdana</option><option value={"Tahoma"}>Tahoma</option><option value={"Courier New"}>Courier New</option></select></label><label className="pref-field"><span>Font size (pt)</span><input type="number" min={1} max={96} step={0.5} value={prefsDraft.fontSize} onChange={e=>changePref('fontSize',Number(e.target.value))}/></label><label className="pref-field pref-color"><span>Text color</span><input type="color" value={prefsDraft.fontColor} onChange={e=>changePref('fontColor',e.target.value)}/></label><small>Applies to newly added text; existing PDF text retains its own formatting.</small></details>
+          <details><summary>Drawing &amp; eraser</summary><label className="pref-field pref-color"><span>Drawing color</span><input type="color" value={prefsDraft.drawColor} onChange={e=>changePref('drawColor',e.target.value)}/></label><label className="pref-field"><span>Brush width</span><input type="number" min={0.5} max={20} step={0.5} value={prefsDraft.drawWidth} onChange={e=>changePref('drawWidth',Number(e.target.value))}/></label><label className="pref-field pref-color"><span>Eraser color</span><input type="color" value={prefsDraft.eraseColor} onChange={e=>changePref('eraseColor',e.target.value)}/></label><label className="pref-field"><span>Eraser width</span><input type="number" min={1} max={100} step={1} value={prefsDraft.eraseWidth} onChange={e=>changePref('eraseWidth',Number(e.target.value))}/></label></details>
+          <details><summary>OCR preferences</summary><label className="pref-field"><span>OCR language</span><select value={prefsDraft.ocrLanguage} onChange={e=>changePref('ocrLanguage',e.target.value as StudioPrefs['ocrLanguage'])}><option value={"eng"}>English</option><option value={"hin"}>Hindi</option><option value={"guj"}>Gujarati</option><option value={"eng+hin"}>English + Hindi</option><option value={"eng+guj"}>English + Gujarati</option><option value={"eng+hin+guj"}>English + Hindi + Gujarati</option></select></label><label className="pref-field"><span>Recognition quality</span><select value={prefsDraft.ocrScale} onChange={e=>changePref('ocrScale',Number(e.target.value))}><option value={2}>Standard (2×)</option><option value={2.5}>High (2.5×)</option><option value={3}>Very high (3×)</option></select></label></details>
+          <details><summary>Privacy &amp; recent files</summary><label className="pref-check"><input type="checkbox" checked={prefsDraft.recentFiles} onChange={e=>changePref('recentFiles',e.target.checked)}/><span>Keep recent files during this session</span></label><button type="button" onClick={()=>{setRecentFiles([]);setPrefsNotice('Recent file list cleared.');}}>Clear recent files</button><small>Preferences are stored locally. PDF contents and passwords are not stored by this settings feature. Recent files are session-only.</small></details>
+          <details><summary>Keyboard shortcuts</summary><dl className="pref-shortcuts"><dt>Ctrl + S</dt><dd>Save</dd><dt>Ctrl + D</dt><dd>Download</dd><dt>Ctrl + Z</dt><dd>Undo (outside text input)</dd><dt>Ctrl + K</dt><dd>Search tools</dd><dt>Ctrl + B</dt><dd>Bold selected text</dd><dt>Esc</dt><dd>Exit text entry</dd><dt>Arrow keys</dt><dd>Move selected box outside text entry</dd><dt>Ctrl + mouse wheel</dt><dd>PDF zoom</dd></dl></details>
+          <div className="pref-actions"><button type="button" className="pref-save" onClick={()=>applyStudioPrefs(prefsDraft)}>Save &amp; Apply</button><button type="button" onClick={()=>{setPrefsDraft({...prefs});setPrefsNotice('Unsaved settings discarded.');}}>Cancel changes</button><button type="button" onClick={()=>{if(window.confirm('Restore the default application preferences? Your PDF will not be changed.'))applyStudioPrefs({...DEFAULT_PREFS});}}>Reset defaults</button></div></fieldset>{editingTextId&&<small>Click Done in the text editor before applying preferences.</small>}<p role="status" className="pref-notice">{prefsNotice}</p></div>}
         {activePanel==='bookmarks' && <div className="nav-results"><b>Bookmarks</b>{bookmarks.length?bookmarks.map((item,i)=><button key={i} onClick={()=>setPage(item.page)}>{item.title}<small>Page {item.page}</small></button>):<p>No PDF bookmarks found in this file.</p>}</div>}
         {activePanel==='outline' && <div className="nav-results"><b>Document outline</b>{bookmarks.length?bookmarks.map((item,i)=><button key={i} onClick={()=>setPage(item.page)}>{item.title}<small>Page {item.page}</small></button>):<p>This PDF does not contain a built-in outline. Use Search to find headings and topics across all pages.</p>}</div>}
         {activePanel==='search' && <div className="nav-results search-panel"><b>Find in document</b><div className="search-inline"><input value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')void runSearch()}} placeholder="Search text…"/><button onClick={()=>void runSearch()} disabled={busy}>Find</button></div>{searchResults.map((item,i)=><button key={i} onClick={()=>setPage(item.page)}><span>{item.text}</span><small>Page {item.page}</small></button>)}{searchResults.length===0&&<p>Enter a word or phrase and select Find.</p>}</div>}
@@ -3603,7 +3631,7 @@ export default function App() {
             <div className="studio-home-sub">Edit <i/> Annotate <i/> Convert <i/> OCR <i/> Organize <i/> Secure</div>
             <div className="studio-dropzone"><StudioIcon name="upload" size={48}/><h2>Open or Drop PDF Here</h2><p>Drag &amp; drop a PDF file, or click below to open.</p><div className="studio-home-buttons"><button type="button" className="studio-primary" onClick={()=>void openPdfFromPicker()}><StudioIcon name="open" size={20}/> Open PDF</button><button type="button" onClick={async()=>{try{const blank=await PDFDocument.create();blank.addPage([595.28,841.89]);const bytes=await blank.save();sourceFileHandleRef.current=null;await openPdf(new File([new Uint8Array(bytes)],'Untitled.pdf',{type:'application/pdf'}));}catch{setStatus('Could not create a blank PDF.');}}}><StudioIcon name="add" size={20}/> Create PDF</button></div></div>
             <div className="studio-quick-actions">{([{tab:'Edit',icon:'draw',title:'Edit PDF',desc:'Edit text and images',tone:'blue'},{tab:'Annotate',icon:'comment',title:'Annotate',desc:'Comments and markup',tone:'purple'},{tab:'Convert',icon:'convert',title:'Convert',desc:'PDF to Word, Excel',tone:'green'},{tab:'OCR',icon:'ocr',title:'OCR',desc:'Extract text from scans',tone:'amber'},{tab:'Pages',icon:'pages',title:'Organize Pages',desc:'Merge, split, rotate',tone:'rose'},{tab:'Protect',icon:'protect',title:'Protect PDF',desc:'Password & permissions',tone:'purple'}] as const).map(card=><button type="button" disabled={false} key={card.tab} className={'studio-quick '+card.tone} onClick={()=>{setRibbonTab(card.tab);setToolQuery('');if(card.tab==='Protect'&&document)setProtectDialog(true);}}><StudioIcon name={card.icon} size={30}/><b>{card.title}</b><small>{card.desc}</small></button>)}</div>
-            <div className="studio-recent"><div className="studio-recent-heading"><b><StudioIcon name="history" size={19}/> Recent Files</b><div><button type="button" onClick={()=>void openPdfFromPicker()}><StudioIcon name="open" size={16}/> Open PDF</button><button type="button" disabled={!recentFiles.length} onClick={()=>setRecentFiles([])}>Clear List</button></div></div>{recentFiles.length?recentFiles.map(item=><button type="button" className="studio-recent-row" key={item.file.name+'-'+item.file.lastModified+'-'+item.file.size} onClick={()=>{sourceFileHandleRef.current=null;void openPdf(item.file);}}><StudioIcon name="pages" size={24}/><b>{item.file.name}</b><span>{(item.file.size/1048576).toFixed(2)} MB</span><span>{item.pages} pages</span><span>{new Date(item.opened).toLocaleTimeString()}</span></button>):<p className="studio-no-recents">Your recently opened PDFs will appear here during this session.</p>}</div>
+            {prefs.recentFiles&&<div className="studio-recent"><div className="studio-recent-heading"><b><StudioIcon name="history" size={19}/> Recent Files</b><div><button type="button" onClick={()=>void openPdfFromPicker()}><StudioIcon name="open" size={16}/> Open PDF</button><button type="button" disabled={!recentFiles.length} onClick={()=>setRecentFiles([])}>Clear List</button></div></div>{recentFiles.length?recentFiles.map(item=><button type="button" className="studio-recent-row" key={item.file.name+'-'+item.file.lastModified+'-'+item.file.size} onClick={()=>{sourceFileHandleRef.current=null;void openPdf(item.file);}}><StudioIcon name="pages" size={24}/><b>{item.file.name}</b><span>{(item.file.size/1048576).toFixed(2)} MB</span><span>{item.pages} pages</span><span>{new Date(item.opened).toLocaleTimeString()}</span></button>):<p className="studio-no-recents">Your recently opened PDFs will appear here during this session.</p>}</div>}
           </div>}
         </div>
         <div className="studio-statusbar"><span>{status || (document?'Page '+page+' of '+document.pages:'Ready')}</span>{downloadFallback&&<a className="download-retry-link" href={downloadFallback.url} download={downloadFallback.name} onClick={()=>setStatus('Browser download requested for '+downloadFallback.name+'.')}>⬇ Download ready · {downloadFallback.name}</a>}<div className="bottom-page-nav"><button disabled={!document} title="First page" aria-label="First page" onClick={()=>navigateToPage(1)}>⏮</button><button disabled={!document||page<=1} title="Previous page" aria-label="Previous page" onClick={()=>navigateToPage(page-1)}>◀</button><label>Page <input aria-label="Go to page" type="number" min={1} max={document?.pages||1} disabled={!document} value={document?pageNumberInput:"1"} onChange={e=>setPageNumberInput(e.target.value)} onBlur={()=>commitPageNumber()} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();commitPageNumber();e.currentTarget.blur();}}}/> / {document?.pages||'–'}</label><button disabled={!document||page>=(document?.pages||1)} title="Next page" aria-label="Next page" onClick={()=>navigateToPage(page+1)}>▶</button><button disabled={!document} title="Last page" aria-label="Last page" onClick={()=>navigateToPage(document?.pages||1)}>⏭</button></div><span className="bottom-zoom">⌕　{Math.round(fitZoom*zoom/100)}%　<button disabled={!document} onClick={()=>setZoom(100)}>⛶</button></span></div>
