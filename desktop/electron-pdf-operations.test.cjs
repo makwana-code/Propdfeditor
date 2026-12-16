@@ -37,6 +37,32 @@ function makeTwoPagePdf(filePath) {
 }
 
 
+// Build an image-only PDF from a native P6 raster, with no text objects.
+function makeScannedPdf(ppm,output) {
+  const header=/^P6\n(\d+) (\d+)\n255\n/.exec(ppm.subarray(0,100).toString('ascii'));
+  if(!header)throw new Error('Unexpected PPM header');
+  const width=Number(header[1]),height=Number(header[2]),pixels=ppm.subarray(header[0].length);
+  assert.equal(pixels.length,width*height*3);
+  const ascii=value=>Buffer.from(value,'ascii');
+  const content='q 300 0 0 200 0 0 cm /Scan Do Q\n';
+  const objects=[
+    ascii('<< /Type /Catalog /Pages 2 0 R >>'),
+    ascii('<< /Type /Pages /Count 1 /Kids [3 0 R] >>'),
+    ascii('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /XObject << /Scan 4 0 R >> >> /Contents 5 0 R >>'),
+    Buffer.concat([ascii('<< /Type /XObject /Subtype /Image /Width '+width+' /Height '+height+' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length '+pixels.length+' >>\nstream\n'),pixels,ascii('\nendstream')]),
+    ascii('<< /Length '+content.length+' >>\nstream\n'+content+'endstream')
+  ];
+  const chunks=[ascii('%PDF-1.4\n')],offsets=[];
+  let position=chunks[0].length;
+  for(let i=0;i<objects.length;i++){
+    offsets.push(position);
+    const chunk=Buffer.concat([ascii((i+1)+' 0 obj\n'),objects[i],ascii('\nendobj\n')]);
+    chunks.push(chunk);position+=chunk.length;
+  }
+  chunks.push(ascii('xref\n0 6\n0000000000 65535 f \n'+offsets.map(x=>String(x).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+position+'\n%%EOF\n'));
+  require('node:fs').writeFileSync(output,Buffer.concat(chunks));
+}
+
 function makeLargePagePdf(filePath, pageCount) {
   const content = 'q 1 1 1 rg 0 0 300 200 re f Q\n';
   const fd = require('node:fs').openSync(filePath, 'w');
@@ -254,7 +280,13 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   await fs.writeFile(jpegPath, Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAAB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EB//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EB//2Q==', 'base64'));
   const largePdf = path.join(temp, '150k-pages.pdf');
   makeLargePagePdf(largePdf, 150000);
-  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'print-copy.pdf', 'native-protected.pdf', 'ocr-ipc.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf', 'insert-above.pdf', 'insert-below.pdf', 'drop-above.pdf', 'drop-below.pdf'].map(save);
+  const scanPdf=save('scanned-image-only.pdf');
+  const scanPpm=save('scanned-source.ppm');
+  const scanEngine=path.join(ROOT,'native','bin','propdf-native.exe');
+  execFileSync(scanEngine,['render',fixture,'0',scanPpm]);
+  makeScannedPdf(await fs.readFile(scanPpm),scanPdf);
+  assert.equal(execFileSync(scanEngine,['text',scanPdf,'0'],{encoding:'utf8'}).trim(),'','Scanned test fixture must contain no selectable text');
+  const savePaths = ['edited.pdf', 'replaced.pdf', 'copy.pdf', 'print-copy.pdf', 'native-protected.pdf', 'ocr-ipc.pdf', 'image.pdf', 'rotated.pdf', 'reordered.pdf', 'deleted.pdf', 'shape.pdf', 'whiteout.pdf', 'redacted.pdf', 'insert-above.pdf', 'insert-below.pdf', 'drop-above.pdf', 'drop-below.pdf', 'scan-searchable.pdf'].map(save);
   let child = launchElectron(userData, fixture, savePaths);
   t.after(async () => {
     await killTree(child);
@@ -283,7 +315,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
 
   // Deliberately terminate Electron without the graceful before-quit path.
   await killTree(child);
-  child = launchElectron(userData, fixture, savePaths.slice(2), [fixture, fixture, jpegPath, save('redacted.pdf'), fixture, fixture, largePdf]);
+  child = launchElectron(userData, fixture, savePaths.slice(2), [fixture, fixture, jpegPath, save('redacted.pdf'), fixture, fixture, largePdf, scanPdf]);
   page = await waitForPage(child);
 
   const recovered = await evaluate(page.webSocketDebuggerUrl, '(async () => { const opened = await window.proPdfDesktop.openPdf(); const info = await window.proPdfDesktop.getPdfInfo(opened.documentId); const text = await window.proPdfDesktop.extractPdfPageText(opened.documentId, 0); return { opened, info, text }; })()');
@@ -537,4 +569,29 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.equal(largeUi.pageCount, true);
   assert.equal(largeUi.finalPageRendered, true);
   assert.ok(largeUi.imageWidth > 0);
+  // Real renderer OCR on a scan with no existing text, then export positioned
+  // invisible text and independently verify the result with the native engine.
+  const recognized=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const button=label=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label);
+    const delay=()=>new Promise(r=>setTimeout(r,100));
+    const wait=async(check,label,limit=1200)=>{for(let i=0;i<limit;i++){const error=document.querySelector('[role="alert"]');if(error)throw new Error(error.textContent);const result=check();if(result)return result;await delay();}throw new Error(label+': '+document.body.innerText.slice(-600));};
+    const open=button('Open PDF');if(!open||open.disabled)throw new Error('Scan open unavailable');open.click();
+    await wait(()=>{const input=document.querySelector('[aria-label="Page number"]'),img=document.querySelector('[data-native-page-surface] img');return input?.max==='1'&&!input.disabled&&img?.complete&&img.naturalWidth>0;},'Scan not ready');
+    const tab=button('OCR');if(!tab)throw new Error('OCR tab missing');tab.click();
+    const run=await wait(()=>{const b=button('Run Offline OCR on Current Page');return b&&!b.disabled?b:null;},'OCR button disabled');
+    run.click();
+    const text=await wait(()=>{const b=button('Export Positioned OCR (Beta)'),pre=document.querySelector('aside pre');return b&&!b.disabled&&pre?.textContent?.trim()?pre.textContent:null;},'Offline OCR did not recognize the image');
+    if(!/PAGE\s+ONE/i.test(text))throw new Error('Scanned text not recognized: '+text);
+    button('Export Positioned OCR (Beta)').click();
+    await wait(()=>document.body.innerText.includes('Positioned searchable OCR exported'),'Positioned OCR export incomplete');
+    return text;
+  }.toString()+')()',180000);
+  assert.match(recognized,/PAGE\s+ONE/i);
+  const scannedText=execFileSync(nativeExe,['text',save('scan-searchable.pdf'),'0'],{encoding:'utf8'});
+  assert.match(scannedText,/PAGE\s+ONE/i);
+  const scanBefore=save('scan-before.ppm'),scanAfter=save('scan-after.ppm');
+  execFileSync(nativeExe,['render',scanPdf,'0',scanBefore]);
+  execFileSync(nativeExe,['render',save('scan-searchable.pdf'),'0',scanAfter]);
+  assert.deepEqual(await fs.readFile(scanAfter),await fs.readFile(scanBefore),'Positioned OCR must preserve scanned page pixels');
+  console.log('Actual scanned-image OCR recognition and positioned searchable export passed.');
 });
