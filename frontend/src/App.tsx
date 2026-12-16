@@ -4,7 +4,7 @@ import { pageNumberToIndex, resizeImageRect, screenPointToPdfPoint, screenRectTo
 import * as pdfjs from 'pdfjs-dist';
 import { createNativeOcrWorker } from './nativeOcrWorker';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, rgb, degrees, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList } from 'pdf-lib';
+import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, PDFOperator, PDFOperatorNames, rgb, degrees, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import {insertionIndex,shiftPage,shiftItem,shiftRecord} from './page-insertion.mjs';
 import {DEFAULT_PREFS,readPrefs,writePrefs,normalizePrefs} from './studio-preferences.mjs';
@@ -4439,10 +4439,18 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           const size=Math.min(300,availableHeight,availableWidth/naturalWidth);
           if(!Number.isFinite(size)||size<=0)continue;
           const angle=Math.atan2(right[1]-left[1],right[0]-left[0])*180/Math.PI;
+          // Indic shaping can reuse glyph IDs with ambiguous ToUnicode mappings.
+          // The invisible word carries its exact logical OCR Unicode sequence
+          // in a PDF ActualText span, without changing the rendered scan.
+          const needsActualText=/[^\x20-\x7E]/.test(text);
+          if(needsActualText)target.pushOperators(PDFOperator.of(PDFOperatorNames.BeginMarkedContentSequence,[
+            PDFName.of('Span'),'<< /ActualText '+PDFHexString.fromText(text).toString()+' >>'
+          ]));
           target.drawText(text,{
             x:left[0],y:left[1],size,font:candidate.font,
             rotate:degrees(angle),opacity:0
           });
+          if(needsActualText)target.pushOperators(PDFOperator.of(PDFOperatorNames.EndMarkedContent));
         }
       }
       const commentFont = await pdf.embedFont(StandardFonts.Helvetica);

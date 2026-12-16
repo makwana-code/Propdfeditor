@@ -347,3 +347,16 @@ test('offline renderer initializes the legacy fontkit generator runtime before m
   const entry=await fs.readFile(path.join(ROOT,'frontend','src','main.tsx'),'utf8');
   assert.ok(entry.startsWith("import 'regenerator-runtime/runtime';"));
 });
+
+test('Unicode OCR searchable words preserve logical source text independently of shaped glyph mappings',async()=>{
+  const source=await fs.readFile(path.join(ROOT,'frontend','src','App.tsx'),'utf8');
+  assert.ok(source.includes('PDFOperatorNames.BeginMarkedContentSequence'));
+  assert.ok(source.includes("PDFHexString.fromText(text).toString()"));
+  assert.ok(source.includes('if(needsActualText)target.pushOperators(PDFOperator.of(PDFOperatorNames.EndMarkedContent))'));
+  const lib=require(path.join(ROOT,'frontend','node_modules','pdf-lib','cjs','index.js'));
+  const value='ગુજરાત';
+  const hex=lib.PDFHexString.fromText(value);
+  assert.equal(hex.decodeText(),value);
+  const op=lib.PDFOperator.of(lib.PDFOperatorNames.BeginMarkedContentSequence,[lib.PDFName.of('Span'),'<< /ActualText '+hex.toString()+' >>']);
+  assert.match(op.toString(),/^\/Span << \/ActualText <FEFF[0-9A-Fa-f]+> >> BDC$/i);
+});
