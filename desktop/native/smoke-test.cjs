@@ -164,6 +164,18 @@ try {
   const extracted = execFileSync(exe, ['text', pdf, '0'], { encoding: 'utf8' }).trim();
   if (!extracted.includes('PDFium offline smoke test')) throw new Error('Native text extraction did not return the fixture text.');
   execFileSync(exe, ['add-text', pdf, editedPdf, '0', '30', '40', '14', 'Inserted by offline editor'], { encoding: 'utf8' });
+  // Check incremental export separately; the current production edit path remains unchanged.
+  const incrementalPdf=path.join(dir,'incremental-add-text.pdf');
+  const originalIncrementalBytes=fs.readFileSync(pdf);
+  execFileSync(exe,['add-text-incremental',pdf,incrementalPdf,'0','30','40','14','Incremental additive edit'],{encoding:'utf8'});
+  const incrementalBytes=fs.readFileSync(incrementalPdf);
+  if(incrementalBytes.length<=originalIncrementalBytes.length||!incrementalBytes.subarray(0,originalIncrementalBytes.length).equals(originalIncrementalBytes))throw new Error('Incremental export did not retain original PDF prefix.');
+  if(!fs.readFileSync(pdf).equals(originalIncrementalBytes))throw new Error('Incremental save modified source.');
+  const incrementalText=execFileSync(exe,['text',incrementalPdf,'0'],{encoding:'utf8'});
+  if(!incrementalText.includes('Incremental additive edit')||!incrementalText.includes('PDFium offline smoke test'))throw new Error('Incremental text round trip failed.');
+  let incrementalOverwriteRejected=false;
+  try{execFileSync(exe,['add-text-incremental',pdf,incrementalPdf,'0','30','40','14','Overwrite attempt'],{encoding:'utf8'});}catch{incrementalOverwriteRejected=true;}
+  if(!incrementalOverwriteRejected||!fs.readFileSync(incrementalPdf).equals(incrementalBytes))throw new Error('Incremental export overwrote existing output.');
   const positioned = path.join(dir,'positioned-ocr.pdf');
   const positionedReport=JSON.parse(execFileSync(exe,['add-positioned-ocr',pdf,positioned,'0','0.1','0.1','0.3','0.18','OCRFIRST','0.5','0.7','0.8','0.79','OCRSECOND'],{encoding:'utf8'}).trim());
   if(!positionedReport.saved||positionedReport.wordCount!==2||positionedReport.geometryAuditPassed!==true)throw new Error('Positioned OCR batch or geometry audit failed.');

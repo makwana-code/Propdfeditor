@@ -650,7 +650,13 @@ int wmain(int argc, wchar_t** argv) {
     return 0;
   }
 
-  if ((command == L"add-text" || command == L"add-invisible-text") && argc >= 9) {
+  if ((command == L"add-text" || command == L"add-invisible-text" || command == L"add-text-incremental") && argc >= 9) {
+    // Experimental additive-only export. Never use incremental save for redaction
+    // or deletion: prior revisions can remain recoverable from the output.
+    const bool incremental = command == L"add-text-incremental";
+    if (incremental && _wcsicmp(argv[2], argv[3]) == 0) {
+      fail("INCREMENTAL_OUTPUT_MUST_DIFFER_FROM_SOURCE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14;
+    }
     wchar_t* end = nullptr;
     const long pageIndex = wcstol(argv[4], &end, 10);
     if (!end || *end != L'\0' || pageIndex < 0 || pageIndex >= pdf.GetPageCount(document)) {
@@ -687,10 +693,12 @@ int wmain(int argc, wchar_t** argv) {
     }
     const std::string outputPath = toUtf8(argv[3]);
     FILE* output = nullptr;
-    fopen_s(&output, outputPath.c_str(), "wb");
+    // Refuse existing paths (including aliases) for the experimental export.
+    if (incremental) _wfopen_s(&output, argv[3], L"wbx");
+    else fopen_s(&output, outputPath.c_str(), "wb");
     if (!output) { fail("OUTPUT_CREATE_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 8; }
     FileWriterContext writer{{1, writePdfBlock}, output, false};
-    const int saved = pdf.SaveAsCopy(document, &writer.interface, 0);
+    const int saved = pdf.SaveAsCopy(document, &writer.interface, incremental ? 1u : 0u); // FPDF_INCREMENTAL
     const int flushed = std::fflush(output);
     const int closed = std::fclose(output);
     pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary();

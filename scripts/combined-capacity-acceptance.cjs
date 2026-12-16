@@ -111,7 +111,7 @@ function run(args) {
   const start = performance.now();
   // Full-file SaveAsCopy rewrites the source; allow long writes without
   // weakening any correctness or bounded read/render memory checks.
-  if(args[0]==='add-text'){
+  if(args[0]==='add-text'||args[0]==='add-text-incremental'){
     const config=path.join(dir,'edit-process.json');
     fs.writeFileSync(config,JSON.stringify({exe,args,timeoutMs:40*60*1000}));
     const measured=JSON.parse(execFileSync('pwsh',['-NoProfile','-NonInteractive','-File',path.join(__dirname,'measure-native-edit.ps1'),'-Config',config],{encoding:'utf8',timeout:41*60*1000,maxBuffer:4*1024**2}));
@@ -180,7 +180,8 @@ try {
     const added='PROPDF-DENSE-EDIT-VALIDATION';
     currentPage=target+1;
     stage='edit-export';
-    const operation=run(['add-text',pdf,edited,String(target),'24','25','12',added]);
+    const incremental = process.env.PROPDF_EXPERIMENTAL_INCREMENTAL==='1';
+    const operation=run([incremental?'add-text-incremental':'add-text',pdf,edited,String(target),'24','25','12',added]);
     assert.equal(JSON.parse(operation.output).saved,true,'Native edit was not saved.');
     const editedSize=fs.statSync(edited).size;
     assert.ok(editedSize>0,'Edited PDF was empty.');
@@ -215,7 +216,7 @@ try {
     currentPage=null;
     const sourceHashAfter=hashFile(pdf);
     assert.equal(sourceHashAfter,sourceHash,'Editing modified the original large PDF.');
-    edit={passed:true,targetPage:target+1,unchangedPages:unchanged,sourceHash,sourceHashAfter,editedSizeBytes:editedSize,editMs:operation.elapsedMs,editPeakWorkingSetBytes:operation.peakWorkingSetBytes,editPeakPrivateBytesSampled:operation.peakPrivateBytesSampled,editMemorySamples:operation.memorySamples,reopenMs:reopened.elapsedMs,reopenPeakWorkingSetBytes:editedInfo.peakWorkingSetBytes,temporaryPdfBytes:sizeBytes+editedSize};
+    edit={passed:true,saveMode:incremental?'experimental-incremental':'full-rewrite',targetPage:target+1,unchangedPages:unchanged,sourceHash,sourceHashAfter,editedSizeBytes:editedSize,editMs:operation.elapsedMs,editPeakWorkingSetBytes:operation.peakWorkingSetBytes,editPeakPrivateBytesSampled:operation.peakPrivateBytesSampled,editMemorySamples:operation.memorySamples,reopenMs:reopened.elapsedMs,reopenPeakWorkingSetBytes:editedInfo.peakWorkingSetBytes,temporaryPdfBytes:sizeBytes+editedSize};
   }
   console.log(JSON.stringify({test:'combined-30gib-150000-pages',requestedGiB:requested,denseImagePages:denseCount,requestedPages,sizeBytes,pageCount:count,generationMs,openMs:opened.elapsedMs,openPeakWorkingSetBytes:info.peakWorkingSetBytes,openPrivateBytes:info.privateBytes,samples,edit,temporaryPdfBytes:edit?edit.temporaryPdfBytes:sizeBytes,passed:true},null,2));
 } catch (error) {
