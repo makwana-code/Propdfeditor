@@ -3975,6 +3975,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       return;
     }
     setBusy(true);
+    let exportLoadingTask:ReturnType<typeof pdfjs.getDocument>|null=null;
     try {
       let sourceBytes = document.bytes.slice(0);
       let nativeEditsApplied = false;
@@ -4045,10 +4046,8 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       // (CropBox + page rotation) viewport, whereas pdf-lib draws in PDF user space.
       // Converting through the inverse viewport transform prevents shifts caused by
       // non-zero CropBox origins, differing MediaBox/CropBox sizes, and page rotation.
-      const exportPdfJs = await (async () => {
-        const task = pdfjs.getDocument({ data: new Uint8Array(sourceBytes.slice(0)) });
-        return await task.promise;
-      })();
+      exportLoadingTask=pdfjs.getDocument({data:new Uint8Array(sourceBytes.slice(0)),isEvalSupported:false});
+      const exportPdfJs=await exportLoadingTask.promise;
       const exportViewports = new Map<number, any>();
       const getExportViewport = async (pageNumber: number) => {
         let viewport = exportViewports.get(pageNumber);
@@ -4609,7 +4608,13 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
 
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'PDF export failed.');
-    } finally { setBusy(false); }
+    } finally {
+      // Dispose the temporary PDF.js document/worker on success, rejection,
+      // cancelled output, or early return. The interactive viewer owns a
+      // different loading task and must stay open.
+      try { await exportLoadingTask?.destroy(); } catch { /* cleanup must not mask the export outcome */ }
+      setBusy(false);
+    }
   }
 
 

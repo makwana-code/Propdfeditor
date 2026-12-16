@@ -361,3 +361,12 @@ test('Unicode OCR searchable words preserve logical source text independently of
   const op=lib.PDFOperator.of(lib.PDFOperatorNames.BeginMarkedContentSequence,[lib.PDFName.of('Span'),'<< /ActualText '+hex.toString()+' >>']);
   assert.match(op.toString(),/^\/Span << \/ActualText <FEFF[0-9A-Fa-f]+> >> BDC$/i);
 });
+
+test('full editor export releases its independent PDF.js task on all exit paths',async()=>{
+  const source=await fs.readFile(path.join(ROOT,'frontend','src','App.tsx'),'utf8');
+  const start=source.indexOf('async function exportPdf(');
+  const section=source.slice(start,source.indexOf('function startPdfDownload',start));
+  assert.ok(section.includes('exportLoadingTask=pdfjs.getDocument('));
+  assert.ok(section.includes('const exportPdfJs=await exportLoadingTask.promise;'));
+  assert.match(section,/finally\s*\{[\s\S]*?await exportLoadingTask\?\.destroy\(\);[\s\S]*?setBusy\(false\)/);
+});
