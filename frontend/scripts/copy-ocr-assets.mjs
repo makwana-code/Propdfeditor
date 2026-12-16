@@ -26,7 +26,9 @@ await build({
   format: 'iife',
   target: ['es2020'],
   outfile: path.join(publicRoot, 'worker.min.js'),
-  define: { 'process.env.NODE_ENV': '"production"' }
+  // Browser worker dependencies may reference Node's global alias. Resolve it
+  // to the worker's own global scope without enabling Node integration.
+  define: { 'process.env.NODE_ENV': '"production"', global: 'globalThis' }
 });
 
 await cp(coreSource, path.join(publicRoot, 'core'), { recursive: true, force: true });
