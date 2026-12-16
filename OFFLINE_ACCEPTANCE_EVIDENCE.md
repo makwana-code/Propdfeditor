@@ -29,9 +29,17 @@ This is an evidence snapshot, not a general production release certificate. The 
 - Native editor optional beta overlay IPC, original preservation and undo/redo passed in #399 and #400. #395 package predates that editor integration. This is not a 30 GiB GUI acceptance test.
 - #400 logs establish actual Hindi Full Editor searchable export and original scan pixel preservation. Gujarati recognition passed, but exported text was incorrect; #401 added ActualText and failed in a dependency-resolution test before runtime. #402 passed the corrected dependency test, with multilingual export runtime verification still active at this snapshot.
 
+## Verified multilingual OCR Windows candidate #402
+
+- [Successful workflow #402](https://github.com/makwana-code/Propdfeditor/actions/runs/49848004445), source revision 1998096d0ba0858347974b189c5d4ee5d5b42dfb, job 153599187999: 34 successful steps.
+- [Verified candidate ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49848004445/artifacts/17023434470), 402023011 bytes, SHA-256 05214925dddbe9ccb8d99f3036c03f0181d7488c6e657f25b0cdfe5b83c21936, expires 2026-12-30T16:47:57Z.
+- Actual Hindi and Gujarati Full Editor Unicode searchable export and original scan pixel preservation both passed, as did native bounded overlay IPC add-text, source preservation and undo/redo. Windows package build, packaged smoke test, manifest validation and upload passed.
+- #400 exposed Gujarati extraction corruption despite successful recognition; #401 failed before runtime due to an incorrect dependency resolution path. #402 passed both the corrected regression and independent extracted-text checks. Historical failed runs remain failed.
+- #403 (443fd0039a7185d79ab9447d626bfa51e0b82192) passed its Electron editing/OCR regression, with packaging active at this snapshot. #404 adds a real scanned-text edit/export/reopen test; #405 extends logical Unicode mapping to visible edited OCR text. These later changes are not included in the #402 candidate.
+
 ## Still open
 
-- Gujarati searchable export and edited-text Unicode round-trip; verify original raster preservation on every supported language.
+- Actual edited-text OCR round-trip including Hindi/Gujarati replacements and removal of obsolete searchable words; #402 already verifies searchable-only export and original scan pixel preservation on the tested Hindi/Gujarati fixtures.
 - Full GUI interaction and dense large-file operation matrix, including beta overlay editing, cancellation, concurrent edits, repeated cycles, and measured peak memory on the final candidate. The 30 GiB bounded service success is for additive text only.
 - Broad OCR fidelity benchmarking, complex backgrounds, fonts, tables and actual editable reconstruction.
 - Complete online/offline interaction parity; source similarity alone does not establish runtime parity.
