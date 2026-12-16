@@ -754,6 +754,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [insertX, setInsertX] = useState('40');
   const [insertY, setInsertY] = useState('40');
   const [insertFontSize, setInsertFontSize] = useState('14');
+  const [insertFont,setInsertFont]=useState('Helvetica');
+  const [insertColor,setInsertColor]=useState('#000000');
   const [lineStart, setLineStart] = useState('40,40');
   const [lineEnd, setLineEnd] = useState('180,140');
   const [lineWidth, setLineWidth] = useState('2');
@@ -887,7 +889,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     if (!opened || !insertText.trim()) return;
     setBusy(true); setError('');
     try {
-      const saved = await api.addText(opened.documentId, page, Number(insertX), Number(insertY), Number(insertFontSize), insertText);
+      const saved = await api.addText(opened.documentId, page, Number(insertX), Number(insertY), Number(insertFontSize), insertText, {font:insertFont,color:insertColor});
       if (!saved) return;
       markDocumentChanged(saved);
       setStatus(`Exported edited PDF · ${saved.name} · ${(saved.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${saved.pageCount.toLocaleString()} pages. Original remains unchanged.`);
@@ -1393,6 +1395,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <input aria-label="Text X position in points" title="X position (PDF points)" value={insertX} onChange={e=>setInsertX(e.target.value)} disabled={!opened||busy||textBusy} style={{width:48,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <input aria-label="Text Y position in points" title="Y position (PDF points)" value={insertY} onChange={e=>setInsertY(e.target.value)} disabled={!opened||busy||textBusy} style={{width:48,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <input aria-label="Inserted text font size" title="Font size (points)" value={insertFontSize} onChange={e=>setInsertFontSize(e.target.value)} disabled={!opened||busy||textBusy} style={{width:42,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
+      <select aria-label="Inserted text font" value={insertFont} onChange={e=>setInsertFont(e.target.value)} disabled={!opened||busy||textBusy} style={{maxWidth:145,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}>{["Helvetica","Helvetica-Bold","Helvetica-Oblique","Helvetica-BoldOblique","Times-Roman","Times-Bold","Times-Italic","Times-BoldItalic","Courier","Courier-Bold","Courier-Oblique","Courier-BoldOblique"].map(font=><option key={font} value={font}>{font}</option>)}</select>
+      <input aria-label="Inserted text color" type="color" value={insertColor} onChange={e=>setInsertColor(e.target.value)} disabled={!opened||busy||textBusy} title="Inserted text color" style={{width:34,height:34,padding:2}}/>
       <button style={buttonStyle} onClick={()=>void addTextToPdf()} disabled={!opened||busy||!insertText.trim()||textBusy}>Add Text & Export</button>
       <input aria-label="Original complete text object" placeholder="Exact original text" value={originalObjectText} onChange={e=>setOriginalObjectText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:150,padding:8}}/>
       <input aria-label="Replacement text" placeholder="Replacement text" value={replacementObjectText} onChange={e=>setReplacementObjectText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:150,padding:8}}/>

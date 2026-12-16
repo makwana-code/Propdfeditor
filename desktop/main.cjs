@@ -599,7 +599,9 @@ ipcMain.handle('desktop:draw-shape', async (event, documentId, pageIndex, shape,
   }
 });
 
-ipcMain.handle('desktop:add-text', async (event, documentId, pageIndex, x, y, fontSize, text) => {
+ipcMain.handle('desktop:add-text', async (event, documentId, pageIndex, x, y, fontSize, text, style) => {
+  const standardFonts = new Set(["Helvetica","Helvetica-Bold","Helvetica-Oblique","Helvetica-BoldOblique","Times-Roman","Times-Bold","Times-Italic","Times-BoldItalic","Courier","Courier-Bold","Courier-Oblique","Courier-BoldOblique"]);
+  if(style !== undefined && (!style || typeof style !== 'object' || !standardFonts.has(style.font) || typeof style.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(style.color))) throw new Error('Invalid native text font or color.');
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
   for (const [name, value] of [['X', x], ['Y', y], ['font size', fontSize]]) {
@@ -625,7 +627,7 @@ ipcMain.handle('desktop:add-text', async (event, documentId, pageIndex, x, y, fo
     }
     const info = JSON.parse(await runNativeEngine(['info', document.path]));
     if (pageIndex >= info.pageCount) throw new Error('Page number is outside this PDF.');
-    await runNativeEngine(['add-text', document.path, temporaryPath, String(pageIndex), String(x), String(y), String(fontSize), text]);
+    await runNativeEngine([style?'add-text-styled':'add-text', document.path, temporaryPath, String(pageIndex), String(x), String(y), String(fontSize), text, ...(style?[style.font,style.color.slice(1)]:[])]);
     const exportedInfo = JSON.parse(await runNativeEngine(['info', temporaryPath]));
     if (exportedInfo.pageCount !== info.pageCount) throw new Error('Export validation failed: page count changed.');
     const exportedText = await runNativeEngine(['text', temporaryPath, String(pageIndex)]);

@@ -7,8 +7,8 @@ contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
   getSystemInfo: () => ipcRenderer.invoke('desktop:get-system-info'),
   openPdf: () => ipcRenderer.invoke('desktop:open-pdf'),
   savePdfCopy: (documentId, printPreview = false) => ipcRenderer.invoke('desktop:save-pdf-copy', documentId, printPreview),
-  addText: (documentId, pageIndex, x, y, fontSize, text) =>
-    ipcRenderer.invoke('desktop:add-text', documentId, pageIndex, x, y, fontSize, text),
+  addText: (documentId, pageIndex, x, y, fontSize, text, style) =>
+    ipcRenderer.invoke('desktop:add-text', documentId, pageIndex, x, y, fontSize, text, style),
   addOcrText: (documentId, pageIndex, x, y, fontSize, text) => ipcRenderer.invoke('desktop:add-ocr-text', documentId, pageIndex, x, y, fontSize, text),
   addPositionedOcr: (documentId, pageIndex, words) => ipcRenderer.invoke('desktop:add-positioned-ocr', documentId, pageIndex, words),
   replaceTextObject: (documentId, pageIndex, original, text) => ipcRenderer.invoke('desktop:replace-text-object', documentId, pageIndex, original, text),

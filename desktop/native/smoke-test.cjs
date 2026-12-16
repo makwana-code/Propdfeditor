@@ -164,6 +164,22 @@ try {
   const extracted = execFileSync(exe, ['text', pdf, '0'], { encoding: 'utf8' }).trim();
   if (!extracted.includes('PDFium offline smoke test')) throw new Error('Native text extraction did not return the fixture text.');
   execFileSync(exe, ['add-text', pdf, editedPdf, '0', '30', '40', '14', 'Inserted by offline editor'], { encoding: 'utf8' });
+  // Verify a standard bold-italic font and non-black color survive native export.
+  const styledAdd=path.join(dir,'styled-add.pdf');
+  const styledAddPpm=path.join(dir,'styled-add.ppm');
+  execFileSync(exe,['add-text-styled',pdf,styledAdd,'0','30','40','18','Styled native text','Times-BoldItalic','E00000'],{encoding:'utf8'});
+  if(!execFileSync(exe,['text',styledAdd,'0'],{encoding:'utf8'}).includes('Styled native text'))throw new Error('Styled text extraction failed.');
+  execFileSync(exe,['render',styledAdd,'0',styledAddPpm],{encoding:'utf8'});
+  const styledPixels=fs.readFileSync(styledAddPpm);
+  const pixelStart=styledPixels.indexOf(Buffer.from('\n255\n','ascii'))+5;
+  if(pixelStart<5)throw new Error('Styled text render did not produce PPM.');
+  let redInk=0;
+  for(let i=pixelStart;i+2<styledPixels.length;i+=3)if(styledPixels[i]>150&&styledPixels[i+1]<90&&styledPixels[i+2]<90)redInk++;
+  if(redInk<10)throw new Error('Styled inserted text color missing.');
+  if(!fs.readFileSync(styledAdd).includes(Buffer.from('/Times-BoldItalic')))throw new Error('Styled inserted PDF font missing.');
+  let rejectedStyle=false;
+  try{execFileSync(exe,['add-text-styled',pdf,path.join(dir,'invalid-style.pdf'),'0','30','40','18','Invalid','NotAFont','E00000'],{encoding:'utf8'});}catch{rejectedStyle=true;}
+  if(!rejectedStyle)throw new Error('Invalid styled text font was accepted.');
   // Check incremental export separately; the current production edit path remains unchanged.
   const incrementalPdf=path.join(dir,'incremental-add-text.pdf');
   const originalIncrementalBytes=fs.readFileSync(pdf);

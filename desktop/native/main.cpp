@@ -650,7 +650,7 @@ int wmain(int argc, wchar_t** argv) {
     return 0;
   }
 
-  if ((command == L"add-text" || command == L"add-invisible-text" || command == L"add-text-incremental") && argc >= 9) {
+  if ((command == L"add-text" || command == L"add-invisible-text" || command == L"add-text-incremental" || command == L"add-text-styled") && argc >= 9) {
     // Experimental additive-only export. Never use incremental save for redaction
     // or deletion: prior revisions can remain recoverable from the output.
     const bool incremental = command == L"add-text-incremental";
@@ -671,12 +671,26 @@ int wmain(int argc, wchar_t** argv) {
     if (!numberEnd || *numberEnd != L'\0' || !std::isfinite(fontSize) || fontSize < 1 || fontSize > 300) {
       fail("FONT_SIZE_MUST_BE_1_TO_300"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14;
     }
+    std::string font = "Helvetica";
+    unsigned long rgb = 0;
+    if (command == L"add-text-styled") {
+      if (argc != 11) { fail("INVALID_TEXT_STYLE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14; }
+      font = toUtf8(argv[9]);
+      const char* allowed[] = {"Helvetica","Helvetica-Bold","Helvetica-Oblique","Helvetica-BoldOblique","Times-Roman","Times-Bold","Times-Italic","Times-BoldItalic","Courier","Courier-Bold","Courier-Oblique","Courier-BoldOblique"};
+      bool found = false;
+      for (const char* candidate : allowed) if (font == candidate) found = true;
+      const std::wstring hex = argv[10];
+      if (!found || hex.size() != 6 || hex.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
+        fail("INVALID_TEXT_STYLE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 14;
+      }
+      rgb = wcstoul(argv[10], nullptr, 16);
+    }
     FPDF_PAGE page = pdf.LoadPage(document, (int)pageIndex);
     if (!page) { fail("PAGE_LOAD_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 5; }
-    FPDF_PAGEOBJECT textObject = pdf.PageObjNewTextObj(document, "Helvetica", (float)fontSize);
+    FPDF_PAGEOBJECT textObject = pdf.PageObjNewTextObj(document, font.c_str(), (float)fontSize);
     if (!textObject) { fail("TEXT_OBJECT_CREATE_FAILED"); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 15; }
     const int textSet = pdf.TextSetText(textObject, reinterpret_cast<const unsigned short*>(argv[8]));
-    if (!textSet || !pdf.PageObjSetFillColor(textObject, 0, 0, 0, 255)) {
+    if (!textSet || !pdf.PageObjSetFillColor(textObject, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255)) {
       fail("TEXT_OBJECT_CONFIGURATION_FAILED"); pdf.PageObjDestroy(textObject); pdf.ClosePage(page); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 16;
     }
     if (command == L"add-invisible-text") {
