@@ -364,6 +364,41 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     throw new Error('Copied formatting did not reach the Add Text controls: '+JSON.stringify({font:font.value,size:size.value,color:color.value}));
   }.toString()+')()');
   assert.deepEqual(formatResult,{font:'Helvetica',size:'14',color:'#000000'});
+  // Verify bounded continuous previews with real page selection and return.
+  const continuousResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const delay=()=>new Promise(r=>setTimeout(r,100));
+    const button=label=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label);
+    const wait=async(check,message)=>{for(let i=0;i<300;i++){const result=check();if(result)return result;await delay();}throw new Error(message);};
+    const ready=number=>{
+      const input=document.querySelector('[aria-label="Page number"]');
+      const img=document.querySelector('[data-native-page-surface] img');
+      return input&&!input.disabled&&input.value===String(number)&&img?.alt==='PDF page '+number&&img.complete&&img.naturalWidth>0;
+    };
+    const adjacent=number=>{
+      const b=document.querySelector('[aria-label="Select native page '+number+' for editing"]');
+      const img=b?.querySelector('img');
+      return b&&!b.disabled&&img?.complete&&img.naturalWidth>0?b:null;
+    };
+    await wait(()=>ready(1),'Page one not ready before continuous view');
+    const toggle=button('Continuous Scroll');
+    if(!toggle||toggle.disabled)throw new Error('Continuous Scroll unavailable');
+    toggle.click();
+    const next=await wait(()=>adjacent(2),'Adjacent page two did not render');
+    next.click();
+    await wait(()=>ready(2),'Page two did not become the editable page');
+    const edit=document.querySelector('[aria-label="Text to insert"]');
+    if(!edit||edit.disabled)throw new Error('Edit controls unavailable on selected adjacent page');
+    const previous=await wait(()=>adjacent(1),'Adjacent page one did not render');
+    previous.click();
+    await wait(()=>ready(1),'Page one did not become the editable page again');
+    const single=button('Single Page');
+    if(!single||single.disabled)throw new Error('Single Page toggle unavailable');
+    single.click();
+    await wait(()=>button('Continuous Scroll')&&!document.querySelector('[aria-label^="Select native page "]'),'Continuous previews were not removed');
+    return {selectedPageTwo:true,editControlsAvailable:true,returnedPageOne:true,singlePageRestored:true};
+  }.toString()+')()',120000);
+  assert.deepEqual(continuousResult,{selectedPageTwo:true,editControlsAvailable:true,returnedPageOne:true,singlePageRestored:true});
+
   
   const nativeExe = path.join(ROOT, 'native', 'bin', 'propdf-native.exe');
   // Save a Copy must copy the active edited session version, not the original fixture.
