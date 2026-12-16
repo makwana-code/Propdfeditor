@@ -439,6 +439,58 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   // Experimental exact-object replacement. Never guess a partial text run.
+  // Read-only copy formatting for an exact unique complete text object.
+  // Restrict to the supported standard fonts, opaque fill-only, and an
+  // unscaled/unrotated text matrix. Reject other styles rather than approximate.
+  if (command == L"inspect-text-style" && argc == 5) {
+    auto countObjects = reinterpret_cast<int (__cdecl *)(FPDF_PAGE)>(GetProcAddress(pdf.dll, "FPDFPage_CountObjects"));
+    auto getObject = reinterpret_cast<FPDF_PAGEOBJECT (__cdecl *)(FPDF_PAGE, int)>(GetProcAddress(pdf.dll, "FPDFPage_GetObject"));
+    auto getType = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT)>(GetProcAddress(pdf.dll, "FPDFPageObj_GetType"));
+    auto getText = reinterpret_cast<unsigned long (__cdecl *)(FPDF_PAGEOBJECT, FPDF_TEXTPAGE, unsigned short*, unsigned long)>(GetProcAddress(pdf.dll, "FPDFTextObj_GetText"));
+    auto getFont = reinterpret_cast<void* (__cdecl *)(FPDF_PAGEOBJECT)>(GetProcAddress(pdf.dll, "FPDFTextObj_GetFont"));
+    auto getFontSize = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT, float*)>(GetProcAddress(pdf.dll, "FPDFTextObj_GetFontSize"));
+    auto getName = reinterpret_cast<size_t (__cdecl *)(void*, char*, size_t)>(GetProcAddress(pdf.dll, "FPDFFont_GetBaseFontName"));
+    auto getFill = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT,unsigned int*,unsigned int*,unsigned int*,unsigned int*)>(GetProcAddress(pdf.dll,"FPDFPageObj_GetFillColor"));
+    auto getMode = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT)>(GetProcAddress(pdf.dll,"FPDFTextObj_GetTextRenderMode"));
+    struct StyleMatrix {float a,b,c,d,e,f;};
+    auto getMatrix = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT,StyleMatrix*)>(GetProcAddress(pdf.dll,"FPDFPageObj_GetMatrix"));
+    FPDF_PAGE page=nullptr; FPDF_TEXTPAGE textPage=nullptr;
+    auto cleanup=[&](){if(textPage)pdf.TextClosePage(textPage);if(page)pdf.ClosePage(page);pdf.CloseDocument(document);pdf.DestroyLibrary();};
+    wchar_t* end=nullptr; const long index=wcstol(argv[3],&end,10);
+    if(!end||end==argv[3]||*end||index<0||index>=pdf.GetPageCount(document)||!*argv[4]||
+       !countObjects||!getObject||!getType||!getText||!getFont||!getFontSize||!getName||!getFill||!getMode||!getMatrix) {
+      fail("TEXT_STYLE_INSPECTION_UNAVAILABLE");cleanup();return 66;
+    }
+    page=pdf.LoadPage(document,static_cast<int>(index));if(page)textPage=pdf.TextLoadPage(page);
+    if(!textPage){fail("TEXT_PAGE_LOAD_FAILED");cleanup();return 62;}
+    FPDF_PAGEOBJECT match=nullptr; int matches=0;
+    const int count=countObjects(page);
+    for(int i=0;i<count;++i){
+      auto object=getObject(page,i);if(!object||getType(object)!=1)continue;
+      const unsigned long bytes=getText(object,textPage,nullptr,0);
+      if(bytes<2||bytes>2097152||bytes%2)continue;
+      std::vector<unsigned short> buffer(bytes/2+1,0);
+      if(getText(object,textPage,buffer.data(),bytes)==bytes&&std::wstring(reinterpret_cast<const wchar_t*>(buffer.data()))==argv[4]){match=object;++matches;}
+    }
+    if(matches!=1){fail("TEXT_OBJECT_NOT_UNIQUE");cleanup();return 63;}
+    auto font=getFont(match);
+    char name[128]={};float size=0;unsigned int rgba[4]={};StyleMatrix matrix{};
+    const size_t length=font?getName(font,name,sizeof(name)):0;
+    const std::string fontName=length>0&&length<=sizeof(name)&&name[length-1]=='\0'?name:"";
+    const char* allowed[]={"Helvetica","Helvetica-Bold","Helvetica-Oblique","Helvetica-BoldOblique","Times-Roman","Times-Bold","Times-Italic","Times-BoldItalic","Courier","Courier-Bold","Courier-Oblique","Courier-BoldOblique"};
+    bool standard=false;for(const char* candidate:allowed)if(fontName==candidate)standard=true;
+    if(!standard||!getFontSize(match,&size)||!std::isfinite(size)||size<1||size>300||
+       !getFill(match,&rgba[0],&rgba[1],&rgba[2],&rgba[3])||rgba[3]!=255||getMode(match)!=0||
+       !getMatrix(match,&matrix)||std::abs(matrix.a-1)>0.001f||std::abs(matrix.d-1)>0.001f||
+       std::abs(matrix.b)>0.001f||std::abs(matrix.c)>0.001f){
+      fail("UNSUPPORTED_SOURCE_TEXT_STYLE");cleanup();return 66;
+    }
+    char color[8]={};snprintf(color,sizeof(color),"#%02X%02X%02X",rgba[0],rgba[1],rgba[2]);
+    cleanup();
+    std::cout<<"{\"font\":\""<<fontName<<"\",\"fontSize\":"<<size<<",\"color\":\""<<color<<"\"}"<<std::endl;
+    return 0;
+  }
+
   if (command == L"replace-text-object" && argc == 7) {
     auto countObjects = reinterpret_cast<int (__cdecl *)(FPDF_PAGE)>(GetProcAddress(pdf.dll, "FPDFPage_CountObjects"));
     auto getObject = reinterpret_cast<FPDF_PAGEOBJECT (__cdecl *)(FPDF_PAGE, int)>(GetProcAddress(pdf.dll, "FPDFPage_GetObject"));

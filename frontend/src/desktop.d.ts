@@ -50,6 +50,7 @@ declare global {
       }>;
       closePdf(documentId: string): Promise<boolean>;
       getPdfInfo(documentId: string): Promise<{ pageCount: number }>;
+      inspectTextStyle(documentId:string,pageIndex:number,original:string):Promise<{font:string;fontSize:number;color:string}>;
       extractPdfPageText(documentId: string, pageIndex: number): Promise<string>;
       renderPdfPage(documentId: string, pageIndex: number): Promise<{
         metadata: { page: number; width: number; height: number; widthPoints: number; heightPoints: number; format: string };

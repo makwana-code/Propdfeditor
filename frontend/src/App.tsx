@@ -872,6 +872,16 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   }
   const [originalObjectText, setOriginalObjectText] = useState('');
   const [replacementObjectText, setReplacementObjectText] = useState('');
+  async function copyNativeTextStyle() {
+    if(!opened||busy||textBusy||!originalObjectText.trim())return;
+    setBusy(true);setError('');
+    try {
+      const style=await api.inspectTextStyle(opened.documentId,page,originalObjectText);
+      setInsertFont(style.font);setInsertFontSize(String(style.fontSize));setInsertColor(style.color.toLowerCase());
+      setStatus('Copied standard font, size and color to Add Text controls. Enter new text and choose Add Text & Export.');
+    } catch(e){setError(e instanceof Error?e.message:String(e));}
+    finally{setBusy(false);}
+  }
   async function replaceOriginalObject() {
     if (!opened || busy || textBusy || !originalObjectText.trim() || !replacementObjectText.trim()) return;
     setBusy(true); setError('');
@@ -1399,6 +1409,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <input aria-label="Inserted text color" type="color" value={insertColor} onChange={e=>setInsertColor(e.target.value)} disabled={!opened||busy||textBusy} title="Inserted text color" style={{width:34,height:34,padding:2}}/>
       <button style={buttonStyle} onClick={()=>void addTextToPdf()} disabled={!opened||busy||!insertText.trim()||textBusy}>Add Text & Export</button>
       <input aria-label="Original complete text object" placeholder="Exact original text" value={originalObjectText} onChange={e=>setOriginalObjectText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:150,padding:8}}/>
+      <button style={buttonStyle} onClick={()=>void copyNativeTextStyle()} disabled={!opened||busy||textBusy||!originalObjectText.trim()} title="Copy supported standard font, size and color to Add Text controls">Copy Text Format</button>
       <input aria-label="Replacement text" placeholder="Replacement text" value={replacementObjectText} onChange={e=>setReplacementObjectText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:150,padding:8}}/>
       <button style={buttonStyle} title="Experimental: replace a unique complete native text object, not a partial word or scanned image" onClick={()=>void replaceOriginalObject()} disabled={!opened||busy||textBusy||!originalObjectText.trim()||!replacementObjectText.trim()||originalObjectText===replacementObjectText}>Edit Original Text & Export</button>
       <input aria-label="Image placement" title="Drag a rectangle on the page to set X,Y,width,height in PDF points" placeholder="X,Y,W,H" value={imagePlacement} onChange={e=>setImagePlacement(e.target.value)} disabled={!opened||busy||textBusy} style={{width:125,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>

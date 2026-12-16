@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
     ipcRenderer.invoke('desktop:add-text', documentId, pageIndex, x, y, fontSize, text, style),
   addOcrText: (documentId, pageIndex, x, y, fontSize, text) => ipcRenderer.invoke('desktop:add-ocr-text', documentId, pageIndex, x, y, fontSize, text),
   addPositionedOcr: (documentId, pageIndex, words) => ipcRenderer.invoke('desktop:add-positioned-ocr', documentId, pageIndex, words),
+  inspectTextStyle: (documentId,pageIndex,original) => ipcRenderer.invoke('desktop:inspect-text-style',documentId,pageIndex,original),
   replaceTextObject: (documentId, pageIndex, original, text) => ipcRenderer.invoke('desktop:replace-text-object', documentId, pageIndex, original, text),
   secureRedactRect: (documentId, pageIndex, x, y, width, height) => ipcRenderer.invoke('desktop:secure-redact-rect', documentId, pageIndex, x, y, width, height),
   insertImage: (documentId, pageIndex, x, y, width, height) =>

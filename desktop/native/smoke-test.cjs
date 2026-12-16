@@ -185,6 +185,11 @@ try {
   for(let i=pixelStart;i+2<styledPixels.length;i+=3)if(styledPixels[i]>150&&styledPixels[i+1]<90&&styledPixels[i+2]<90)redInk++;
   if(redInk<10)throw new Error('Styled inserted text color missing.');
   if(!fs.readFileSync(styledAdd).includes(Buffer.from('/Times-BoldItalic')))throw new Error('Styled inserted PDF font missing.');
+  const copiedStyle=JSON.parse(execFileSync(exe,['inspect-text-style',styledAdd,'0','Styled native text'],{encoding:'utf8'}));
+  if(copiedStyle.font!=='Times-BoldItalic'||Math.abs(copiedStyle.fontSize-18)>0.001||copiedStyle.color.toUpperCase()!=='#E00000')throw new Error('Native copied format did not match inserted style: '+JSON.stringify(copiedStyle));
+  let missingStyleRejected=false;
+  try{execFileSync(exe,['inspect-text-style',styledAdd,'0','Missing original text'],{encoding:'utf8'});}catch(error){missingStyleRejected=error.status===63;}
+  if(!missingStyleRejected)throw new Error('Missing source text style was accepted.');
   let rejectedStyle=false;
   try{execFileSync(exe,['add-text-styled',pdf,path.join(dir,'invalid-style.pdf'),'0','30','40','18','Invalid','NotAFont','E00000'],{encoding:'utf8'});}catch{rejectedStyle=true;}
   if(!rejectedStyle)throw new Error('Invalid styled text font was accepted.');

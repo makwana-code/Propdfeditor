@@ -126,7 +126,7 @@ function nativeEnginePath() {
 
 // Read-only operations remain bounded to two minutes. Full-file exports
 // may legitimately take several minutes for dense multi-GiB documents.
-const nativeReadCommands = new Set(['info','text','render','rotation']);
+const nativeReadCommands = new Set(['info','text','render','rotation','inspect-text-style']);
 async function runNativeEngine(args) {
   const executable = nativeEnginePath();
   try {
@@ -754,6 +754,16 @@ ipcMain.handle('desktop:add-positioned-ocr', async (event, documentId, pageIndex
   }
 });
 
+ipcMain.handle('desktop:inspect-text-style', async (event,documentId,pageIndex,original) => {
+  const document=getDocument(event,documentId);
+  if(!Number.isSafeInteger(pageIndex)||pageIndex<0||typeof original!=='string'||!original.trim()||original.length>1000||/[^\x20-\x7E]/.test(original))throw new Error('Enter one exact printable English text object.');
+  const before=await document.handle.stat();
+  if(before.size!==document.sizeBytes||before.mtimeMs!==document.modifiedMs)throw new Error('Source PDF changed. Reopen before inspecting.');
+  const style=JSON.parse(await runNativeEngine(['inspect-text-style',document.path,String(pageIndex),original]));
+  const after=await document.handle.stat();
+  if(after.size!==before.size||after.mtimeMs!==before.mtimeMs)throw new Error('Source PDF changed during inspection.');
+  return style;
+});
 ipcMain.handle('desktop:replace-text-object', async (event, documentId, pageIndex, original, text) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
