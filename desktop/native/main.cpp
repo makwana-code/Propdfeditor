@@ -216,7 +216,64 @@ static void traceEditMemory(const char* stage) {
   }
 }
 
+// Run only the bundled QPDF binary, with an aggregate Windows job budget.
+// A suspended child cannot allocate outside its assigned job. Closing the
+// job handle on parent timeout/termination also kills the child process.
+static std::wstring quoteWindowsArgument(const std::wstring& value) {
+  std::wstring out=L"\"";
+  size_t slashes=0;
+  for(wchar_t ch:value) {
+    if(ch==L'\\'){++slashes;continue;}
+    if(ch==L'"'){out.append(slashes*2+1,L'\\');out+=ch;}
+    else {out.append(slashes,L'\\');out+=ch;}
+    slashes=0;
+  }
+  out.append(slashes*2,L'\\');out+=L'"';return out;
+}
+static int runBoundedQpdf(int argc,wchar_t** argv) {
+  wchar_t raw[32]={};
+  DWORD len=GetEnvironmentVariableW(L"PROPDF_NATIVE_MEMORY_LIMIT_BYTES",raw,32);
+  if(len==0||len>=32){fail("QPDF_MEMORY_BUDGET_REQUIRED");return 79;}
+  for(DWORD i=0;i<len;++i)if(raw[i]<L'0'||raw[i]>L'9'){fail("QPDF_INVALID_MEMORY_BUDGET");return 79;}
+  wchar_t* end=nullptr;auto budget=_wcstoui64(raw,&end,10);
+  if(!end||*end||budget<512ull*1024*1024||budget>12ull*1024*1024*1024){fail("QPDF_INVALID_MEMORY_BUDGET");return 79;}
+  std::vector<wchar_t> module(32768);
+  DWORD n=GetModuleFileNameW(nullptr,module.data(),static_cast<DWORD>(module.size()));
+  if(!n||n>=module.size()){fail("QPDF_BUNDLE_PATH_FAILED");return 80;}
+  std::wstring exe(module.data(),n);
+  const auto slash=exe.find_last_of(L"\\/");
+  if(slash==std::wstring::npos){fail("QPDF_BUNDLE_PATH_FAILED");return 80;}
+  exe=exe.substr(0,slash)+L"\\qpdf\\bin\\qpdf.exe";
+  std::wstring command=quoteWindowsArgument(exe);
+  for(int i=2;i<argc;++i){command+=L' ';command+=quoteWindowsArgument(argv[i]);}
+  if(command.size()>=32767){fail("QPDF_ARGUMENT_LIMIT");return 80;}
+  HANDLE job=CreateJobObjectW(nullptr,nullptr);
+  if(!job){fail("QPDF_JOB_CREATION_FAILED");return 79;}
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+  limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_JOB_MEMORY|JOB_OBJECT_LIMIT_PROCESS_MEMORY|JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  limits.JobMemoryLimit=static_cast<SIZE_T>(budget);limits.ProcessMemoryLimit=static_cast<SIZE_T>(budget);
+  if(!SetInformationJobObject(job,JobObjectExtendedLimitInformation,&limits,sizeof(limits))){
+    CloseHandle(job);fail("QPDF_JOB_LIMIT_FAILED");return 79;
+  }
+  STARTUPINFOW si{};si.cb=sizeof(si);si.dwFlags=STARTF_USESTDHANDLES;
+  si.hStdInput=GetStdHandle(STD_INPUT_HANDLE);si.hStdOutput=GetStdHandle(STD_OUTPUT_HANDLE);si.hStdError=GetStdHandle(STD_ERROR_HANDLE);
+  PROCESS_INFORMATION pi{};
+  if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_SUSPENDED|CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi)){
+    CloseHandle(job);fail("QPDF_START_FAILED");return 80;
+  }
+  if(!AssignProcessToJobObject(job,pi.hProcess)||ResumeThread(pi.hThread)==static_cast<DWORD>(-1)){
+    TerminateProcess(pi.hProcess,79);WaitForSingleObject(pi.hProcess,INFINITE);
+    CloseHandle(pi.hThread);CloseHandle(pi.hProcess);CloseHandle(job);fail("QPDF_JOB_ASSIGN_FAILED");return 79;
+  }
+  CloseHandle(pi.hThread);
+  DWORD code=80;
+  if(WaitForSingleObject(pi.hProcess,INFINITE)==WAIT_OBJECT_0)GetExitCodeProcess(pi.hProcess,&code);
+  CloseHandle(pi.hProcess);CloseHandle(job);
+  return static_cast<int>(code);
+}
+
 int wmain(int argc, wchar_t** argv) {
+  if(argc>=3&&std::wstring(argv[1])==L"qpdf-local")return runBoundedQpdf(argc,argv);
   if (!configureNativeMemoryBudget()) { fail("NATIVE_MEMORY_BUDGET_SETUP_FAILED"); return 79; }
   if (argc < 3) { fail("Usage: propdf-native.exe info <file.pdf> | text <file.pdf> <zero-based-page> | render <file.pdf> <zero-based-page> <output.ppm> | rotate <input.pdf> <output.pdf> <zero-based-page> <quarter-turns-0-to-3> | rotation <file.pdf> <zero-based-page> | reorder-pages <input.pdf> <output.pdf> <comma-separated-1-based-order> | delete-page <input.pdf> <output.pdf> <zero-based-page> | add-text <input.pdf> <output.pdf> <zero-based-page> <x> <y> <font-size> <text>"); return 2; }
   const std::wstring command = argv[1];
