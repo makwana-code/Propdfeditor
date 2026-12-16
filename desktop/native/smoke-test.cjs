@@ -224,6 +224,14 @@ try {
   execFileSync(exe,['render',pdf,'0',beforeOcr],{encoding:'utf8'});
   execFileSync(exe,['render',positioned,'0',afterOcr],{encoding:'utf8'});
   if(!fs.readFileSync(beforeOcr).equals(fs.readFileSync(afterOcr)))throw new Error('Invisible positioned OCR changed visible rendering.');
+  // Adjacent words on the same baseline exercise PDFium's synthesized spaces.
+  const adjacentOcr=path.join(dir,'adjacent-positioned.pdf');
+  const adjacentReport=JSON.parse(execFileSync(exe,['add-positioned-ocr',pdf,adjacentOcr,'0','0.10','0.40','0.25','0.47','PAGE','0.29','0.40','0.40','0.47','ONE','0.44','0.40','0.59','0.47','PAGE'],{encoding:'utf8'}));
+  if(!adjacentReport.geometryAuditPassed||adjacentReport.wordCount!==3)throw new Error('Adjacent OCR word geometry audit failed.');
+  const adjacentText=execFileSync(exe,['text',adjacentOcr,'0'],{encoding:'utf8'});
+  if(!/PAGE\s+ONE\s+PAGE/.test(adjacentText))throw new Error('Adjacent OCR words were not searchable in order.');
+  execFileSync(exe,['render',adjacentOcr,'0',afterOcr],{encoding:'utf8'});
+  if(!fs.readFileSync(beforeOcr).equals(fs.readFileSync(afterOcr)))throw new Error('Adjacent OCR changed visible page pixels.');
   const invalidOcr=path.join(dir,'invalid-positioned.pdf');
   let invalidRejected=false;
   try{execFileSync(exe,['add-positioned-ocr',pdf,invalidOcr,'0','0.6','0.1','0.3','0.18','INVALID'],{encoding:'utf8'});}

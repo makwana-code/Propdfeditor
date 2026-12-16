@@ -744,10 +744,17 @@ int wmain(int argc, wchar_t** argv) {
         auto candidate=getObject(inspected,objectIndex);
         if(!candidate||getType(candidate)!=1||getMode(candidate)!=3)continue;
         const unsigned long length=getText(candidate,inspectedText,nullptr,0);
-        if(length<2||length>202||length%2)continue;
+        // PDFium's object text extraction can append a generated separator
+        // when the next object lies on the same line. OCR inputs are individual
+        // non-whitespace words, so remove only generated edge whitespace.
+        // Keep exact word matching and the original geometric tolerances.
+        if(length<2||length>220||length%2)continue;
         std::vector<unsigned short> value(length/2+1,0);
         if(getText(candidate,inspectedText,value.data(),length)!=length)continue;
-        const std::wstring actual(reinterpret_cast<const wchar_t*>(value.data()));
+        std::wstring actual(reinterpret_cast<const wchar_t*>(value.data()));
+        const auto first=actual.find_first_not_of(L" \t\r\n");
+        if(first==std::wstring::npos)continue;
+        actual=actual.substr(first,actual.find_last_not_of(L" \t\r\n")-first+1);
         float left=0,bottom=0,right=0,top=0;
         if(!bounds(candidate,&left,&bottom,&right,&top)||!std::isfinite(left)||!std::isfinite(bottom)||!std::isfinite(right)||!std::isfinite(top))continue;
         for(size_t i=0;i<expected.size();i++){
@@ -768,7 +775,11 @@ int wmain(int argc, wchar_t** argv) {
     if(inspected)pdf.ClosePage(inspected);
     if(reopened)pdf.CloseDocument(reopened);
     pdf.DestroyLibrary();
-    if(matchedCount!=words){std::remove(outputPath.c_str());fail("POSITIONED_OCR_GEOMETRY_AUDIT_FAILED");return 72;}
+    if(matchedCount!=words){
+       // Report counts only; do not leak document text into diagnostic logs.
+       std::cerr << "POSITIONED_OCR_AUDIT matched=" << matchedCount << " expected=" << words << " objects=" << objectCount << std::endl;
+       std::remove(outputPath.c_str());fail("POSITIONED_OCR_GEOMETRY_AUDIT_FAILED");return 72;
+     }
     std::cout << "{\"saved\":true,\"page\":" << index << ",\"wordCount\":" << words << ",\"geometryAuditPassed\":true}" << std::endl;
     return 0;
   }
