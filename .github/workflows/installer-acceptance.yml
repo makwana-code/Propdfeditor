@@ -6,7 +6,7 @@ on:
       build_run_id:
         description: Successful offline Windows build run ID
         required: true
-        default: '49526675977'
+        default: '49739117726'
         type: string
       artifact_name:
         description: Package artifact name (candidate or legacy)
@@ -48,12 +48,12 @@ jobs:
         with:
           name: ${{ inputs.artifact_name || 'propdf-studio-offline-windows-xref64-candidate' }}
           path: installer-artifact
-          run-id: ${{ inputs.build_run_id || '49526675977' }}
+          run-id: ${{ inputs.build_run_id || '49739117726' }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Checkout native smoke and renderer test for selected package
         shell: pwsh
         env:
-          BUILD_RUN: ${{ inputs.build_run_id || '49526675977' }}
+          BUILD_RUN: ${{ inputs.build_run_id || '49739117726' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if ($env:BUILD_RUN -notmatch '^\d+$') { throw "Invalid build run ID." }
@@ -67,8 +67,9 @@ jobs:
         shell: pwsh
         env:
           PACKAGE_ARTIFACT: ${{ inputs.artifact_name || 'propdf-studio-offline-windows-xref64-candidate' }}
+          BUILD_RUN: ${{ inputs.build_run_id || '49739117726' }}
         run: |
-          ./scripts/test-windows-installer.ps1 -PackageDirectory installer-artifact -RequirePatchedRuntime:($env:PACKAGE_ARTIFACT -eq 'propdf-studio-offline-windows-xref64-candidate')
+          ./scripts/test-windows-installer.ps1 -PackageDirectory installer-artifact -RequirePatchedRuntime:($env:PACKAGE_ARTIFACT -eq 'propdf-studio-offline-windows-xref64-candidate') -RequireQpdf:($env:BUILD_RUN -eq '49739117726')
       - name: Upload acceptance results
         if: always()
         uses: actions/upload-artifact@v4
