@@ -24,6 +24,8 @@ foreach ($package in $packages) {
 }
 $setup = @($packages | Where-Object Name -Match '(?i)setup')
 if ($setup.Count -ne 1) { throw "Could not identify exactly one NSIS setup executable." }
+$portable = @($packages | Where-Object Name -NotMatch '(?i)setup')
+if ($portable.Count -ne 1) { throw "Could not identify exactly one portable executable." }
 $root = Join-Path $env:RUNNER_TEMP ('propdf-install-' + [guid]::NewGuid().ToString('N'))
 $installDir = Join-Path $root 'app'
 $appExe = Join-Path $installDir 'ProPDF Studio Offline.exe'
@@ -31,7 +33,7 @@ $native = Join-Path $installDir 'resources/app.asar.unpacked/native/bin/propdf-n
 $startupTest = (Resolve-Path 'desktop/electron-startup.test.cjs').Path
 $smokeTest = (Resolve-Path 'desktop/native/smoke-test.cjs').Path
 New-Item -ItemType Directory -Path $root | Out-Null
-$results = [ordered]@{ installer=$setup[0].Name;sha256=$verified[$setup[0].Name];windows=[Environment]::OSVersion.VersionString;freshInstall=$false;rendererStartup=$false;nativeSmoke=$false;reinstall=$false;relaunch=$false;uninstall=$false;patchedRuntimeRequired=[bool]$RequirePatchedRuntime;patchedRuntimeVerified=$false;runtimeSha256=$null;runtimeLicenseCount=0;qpdfRequired=[bool]$RequireQpdf;qpdfVerified=$false;qpdfVersion=$null }
+$results = [ordered]@{ installer=$setup[0].Name;sha256=$verified[$setup[0].Name];windows=[Environment]::OSVersion.VersionString;freshInstall=$false;rendererStartup=$false;nativeSmoke=$false;reinstall=$false;relaunch=$false;uninstall=$false;portableLaunch=$false;portableName=$portable[0].Name;portableSha256=$verified[$portable[0].Name];patchedRuntimeRequired=[bool]$RequirePatchedRuntime;patchedRuntimeVerified=$false;runtimeSha256=$null;runtimeLicenseCount=0;qpdfRequired=[bool]$RequireQpdf;qpdfVerified=$false;qpdfVersion=$null }
 function Test-InstalledRuntime {
   if (!$RequirePatchedRuntime) { return }
   $bin = Split-Path -Parent $native
@@ -103,6 +105,11 @@ try {
   $results.relaunch=$true
   Uninstall-Package
   $results.uninstall=$true
+  # Launch the actual downloaded standalone EXE after removing the installed app.
+  $env:PROPDF_PACKAGED_EXE=$portable[0].FullName
+  node --test $startupTest
+  if ($LASTEXITCODE -ne 0) { throw 'Portable executable startup failed.' }
+  $results.portableLaunch=$true
 } finally {
   # Do not delete the install path to mask an uninstaller failure.
   # On failure, leave the isolated hosted-runner directory for diagnostics.
