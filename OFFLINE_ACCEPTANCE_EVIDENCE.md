@@ -37,12 +37,21 @@ This is an evidence snapshot, not a general production release certificate. The 
 - #400 exposed Gujarati extraction corruption despite successful recognition; #401 failed before runtime due to an incorrect dependency resolution path. #402 passed both the corrected regression and independent extracted-text checks. Historical failed runs remain failed.
 - #403 (443fd0039a7185d79ab9447d626bfa51e0b82192) passed its Electron editing/OCR regression, with packaging active at this snapshot. #404 adds a real scanned-text edit/export/reopen test; #405 extends logical Unicode mapping to visible edited OCR text. These later changes are not included in the #402 candidate.
 
+## Verified Windows candidates #403–#405
+
+- [Build #403](https://github.com/makwana-code/Propdfeditor/actions/runs/49848589108), source 443fd0039a7185d79ab9447d626bfa51e0b82192: 34/34 successful steps. [ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49848589108/artifacts/17026960415), SHA-256 a3bd84df6599a0ed0cd7b80a8f6f2d337012ee93c3caf879c50fff04d28ed45f. Export PDF.js worker cleanup regression passed.
+- [Build #404](https://github.com/makwana-code/Propdfeditor/actions/runs/49850992500), source b5f4ba56e0803ad434d62f7c0bc8dc2ba121b790: 34/34 successful steps. [ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49850992500/artifacts/17025317830), SHA-256 1532675476f93626b385556dc87fbafe07d09c03c1345bf886c434a4c97141d4. Actual English scanned text replacement, removal of obsolete searchable text, visible output change and original preservation passed.
+- [Build #405](https://github.com/makwana-code/Propdfeditor/actions/runs/49851518337), source d1c6896ef06e0d42c2e95ed217ddfe2f8a6d1683, job 153623937458: 34/34 successful steps. [ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49851518337/artifacts/17028210969), 402024552 bytes, SHA-256 4199e257953560e7ee234ea87239d67ef040e8dcbe7d918d68190c450e7ecfdc, expires 2026-12-30T17:16:26Z.
+- #405 job logs confirm the visible Unicode OCR ActualText source regression passed (test 16), actual English replacement passed, and actual Hindi/Gujarati searchable-only exports preserved source scan pixels. Actual visible Hindi/Gujarati text editing remains a separate acceptance gate (#406).
+- #406 actual multilingual edited-text regression, #407 repeated small-fixture export job-peak measurement, #408 synthetic OCR character/word error metrics, and [repeated large-file acceptance](https://github.com/makwana-code/Propdfeditor/actions/runs/49855111876) have no confirmed final results at this snapshot. Large-file acceptance depends on the exact #407 package; its scope is bounded additive text, not full application RAM or GUI acceptance.
+- #405 is the newest verified Windows candidate at this snapshot. These four consecutive successful package builds (#402–#405) do not retroactively change the historical failed run statuses.
+
 ## Still open
 
-- Actual edited-text OCR round-trip including Hindi/Gujarati replacements and removal of obsolete searchable words; #402 already verifies searchable-only export and original scan pixel preservation on the tested Hindi/Gujarati fixtures.
+- Actual Hindi/Gujarati edited-text OCR round-trip and removal of obsolete searchable words; English replacement passed in #404 and #405, and searchable-only Hindi/Gujarati export passed in #402–#405.
 - Full GUI interaction and dense large-file operation matrix, including beta overlay editing, cancellation, concurrent edits, repeated cycles, and measured peak memory on the final candidate. The 30 GiB bounded service success is for additive text only.
 - Broad OCR fidelity benchmarking, complex backgrounds, fonts, tables and actual editable reconstruction.
 - Complete online/offline interaction parity; source similarity alone does not establish runtime parity.
-- Latest release packaging and clean physical Windows 10/11 installer, portable, offline operation, upgrade/uninstall, and declared 16 GB hardware acceptance.
+- Final production release packaging and clean physical Windows 10/11 installer, portable, offline operation, upgrade/uninstall, and declared 16 GB hardware acceptance.
 
 Do not mark remaining release gates passed without corresponding test evidence. This evidence-only file does not change application source or enable any additional editing path.
