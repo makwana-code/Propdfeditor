@@ -5,7 +5,7 @@ on:
       build_run_id:
         description: Build containing the bundled QPDF overlay candidate
         required: true
-        default: '49756275751'
+        default: '49781726299'
         type: string
   push:
     branches:
@@ -23,7 +23,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 150
     env:
-      BUILD_RUN: ${{ inputs.build_run_id || '49756275751' }}
+      BUILD_RUN: ${{ inputs.build_run_id || '49781726299' }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +47,7 @@ jobs:
           } while ($true)
           if ($run.conclusion -ne 'success') { throw 'Candidate build failed; no acceptance claim.' }
           if ($env:BUILD_RUN -eq '49756275751' -and $run.head_sha -ne '6e5110af8c715fc9893b708b2152de930585a48e') { throw 'Unexpected experimental build revision.' }
+          if ($env:BUILD_RUN -eq '49781726299' -and $run.head_sha -ne 'e1ab1227c29ae5a0581d336217a1341a15803a9d') { throw 'Unexpected OCR-corrected candidate revision.' }
           node --check scripts/overlay-capacity-acceptance.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Invalid benchmark syntax.' }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "CANDIDATE_SHA=$($run.head_sha)"
@@ -97,13 +98,13 @@ jobs:
           node scripts/overlay-capacity-acceptance.cjs | Tee-Object -FilePath $smallResult
           $smallExit = $LASTEXITCODE
           $small = Get-Content -LiteralPath $smallResult -Raw | ConvertFrom-Json
-          if ($smallExit -ne 0 -or $small.passed -ne $true -or $small.edit.editPeakPrivateBytesSampled -gt ([long]12*1GB) -or $small.edit.editPeakWorkingSetBytes -gt ([long]12*1GB)) { throw 'Overlay preflight failed.' }
+          if ($smallExit -ne 0 -or $small.passed -ne $true -or $small.edit.geometryVerified -ne $true -or $small.edit.editPeakPrivateBytesSampled -gt ([long]12*1GB) -or $small.edit.editPeakWorkingSetBytes -gt ([long]12*1GB)) { throw 'Overlay preflight failed.' }
           $env:PROPDF_OVERLAY_TEST_GIB = '30'
           node scripts/overlay-capacity-acceptance.cjs | Tee-Object -FilePath $result
           $exit = $LASTEXITCODE
           $report = Get-Content -LiteralPath $result -Raw | ConvertFrom-Json
           $budget = [long]12 * 1GB
-          $correct = $exit -eq 0 -and $report.passed -eq $true -and $report.pageCount -eq 150000 -and $report.sizeBytes -ge ([long]30*1GB) -and $report.edit.passed -eq $true -and $report.edit.saveMode -eq 'experimental-qpdf-overlay' -and $report.edit.sourceHash -eq $report.edit.sourceHashAfter -and @($report.samples).Count -eq 5 -and @($report.edit.unchangedPages).Count -eq 4 -and $report.edit.editMemorySamples -gt 0
+          $correct = $exit -eq 0 -and $report.passed -eq $true -and $report.pageCount -eq 150000 -and $report.sizeBytes -ge ([long]30*1GB) -and $report.edit.passed -eq $true -and $report.edit.saveMode -eq 'experimental-qpdf-overlay' -and $report.edit.geometryVerified -eq $true -and $report.edit.sourceHash -eq $report.edit.sourceHashAfter -and @($report.samples).Count -eq 5 -and @($report.edit.unchangedPages).Count -eq 4 -and $report.edit.editMemorySamples -gt 0
           $memory = $correct -and $report.edit.editPeakWorkingSetBytes -gt 0 -and $report.edit.editPeakPrivateBytesSampled -gt 0 -and $report.edit.editPeakWorkingSetBytes -le $budget -and $report.edit.editPeakPrivateBytesSampled -le $budget
           @{candidateSha=$env:CANDIDATE_SHA;buildRun=$env:BUILD_RUN;nativeProcessMemoryBudgetBytes=$budget;correctnessPassed=[bool]$correct;memoryBudgetPassed=[bool]$memory;physicalWindowsCertified=$false;report=$report} | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $result
           if (!$correct -or !$memory) { throw 'Overlay correctness or 12 GiB native memory acceptance failed; do not enable experimental save.' }
