@@ -1,0 +1,5 @@
+import assert from 'node:assert/strict';
+import {insertionIndex,shiftPage,shiftHitId,shiftItem,shiftRecord} from './page-insertion.mjs';
+const base=['A','B','C'];
+for(const [page,side,expected] of [[1,'above',['X','Y','A','B','C']],[1,'below',['A','X','Y','B','C']],[2,'above',['A','X','Y','B','C']],[3,'below',['A','B','C','X','Y']]]){const pos=insertionIndex(page,side,base.length);const result=[...base];result.splice(pos,0,'X','Y');assert.deepEqual(result,expected);base.forEach((v,i)=>assert.equal(result[shiftPage(i+1,pos,2)-1],v));}
+assert.equal(shiftHitId('2-7-line',1,3),'5-7-line');assert.equal(shiftHitId('ocr-line-2-7',1,3),'ocr-line-5-7');assert.equal(shiftHitId('multi-edit-1-2|2-7-line',1,3),'multi-edit-1-2|5-7-line');assert.deepEqual(shiftItem({page:2,sourceHitId:'2-7',text:'edited'},1,3),{page:5,sourceHitId:'5-7',text:'edited'});assert.deepEqual(shiftRecord({1:'old',2:'next'},1,3),{1:'old',5:'next'});assert.throws(()=>insertionIndex(0,'above',3));console.log('Page insertion position and edit remapping checks passed');

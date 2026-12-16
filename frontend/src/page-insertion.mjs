@@ -1,0 +1,5 @@
+export const insertionIndex=function insertionIndex(page,side,total){if(!Number.isInteger(page)||page<1||page>total||!["above","below"].includes(side))throw new Error("Invalid drop position");return page-(side==="above"?1:0);};
+export const shiftPage=function shiftPage(page,index,count){return page>index?page+count:page;};
+export const shiftHitId=function shiftHitId(id,index,count){if(typeof id!=="string")return id;if(id.startsWith("multi-edit-"))return "multi-edit-"+id.slice(11).split("|").map(v=>shiftHitId(v,index,count)).join("|");return id.replace(/^(ocr-line-|search-native-|search-ocr-)?(\d+)-/,(_,prefix,p)=>(prefix||"")+shiftPage(Number(p),index,count)+"-");};
+export const shiftItem=function shiftItem(item,index,count){const next={...item,page:shiftPage(item.page,index,count)};if(item.sourceHitId!==undefined)next.sourceHitId=shiftHitId(item.sourceHitId,index,count);return next;};
+export const shiftRecord=function shiftRecord(record,index,count){return Object.fromEntries(Object.entries(record).map(([k,v])=>[shiftPage(Number(k),index,count),v]));};

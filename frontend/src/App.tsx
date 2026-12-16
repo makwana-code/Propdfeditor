@@ -4,6 +4,7 @@ import * as pdfjs from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, rgb, degrees, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
+import {insertionIndex,shiftPage,shiftItem,shiftRecord} from './page-insertion.mjs';
 import {DEFAULT_PREFS,readPrefs,writePrefs,normalizePrefs} from './studio-preferences.mjs';
 import type {StudioPrefs} from './studio-preferences.mjs';
 import {groupNativeHits,canNudge,safeMaskRect} from './text-layout.mjs';
@@ -603,6 +604,15 @@ export default function App() {
   const [pageContextMenu, setPageContextMenu] = useState<{x:number;y:number;page:number}|null>(null);
   const [mergeFiles, setMergeFiles] = useState<File[]>([]);
   const pageDragRef = useRef<number | null>(null);
+  const [pdfDropTarget,setPdfDropTarget]=useState<{page:number;side:'above'|'below'}|null>(null);
+  const [insertingPdf,setInsertingPdf]=useState(false);
+  const insertionLockRef=useRef(false);
+  useEffect(()=>{
+    const clear=()=>setPdfDropTarget(null);
+    const outside=(e:DragEvent)=>{if(e.dataTransfer?.types.includes('Files')&&!(e.target instanceof Element&&e.target.closest('.page-mini-wrap')))clear();};
+    window.addEventListener('dragover',outside);window.addEventListener('drop',clear);window.addEventListener('dragend',clear);
+    return()=>{window.removeEventListener('dragover',outside);window.removeEventListener('drop',clear);window.removeEventListener('dragend',clear);};
+  },[]);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('Open a PDF to start editing.');
   const [activePanel, setActivePanel] = useState<'pages'|'bookmarks'|'outline'|'search'|'history'|'ocr'|'comments'|'forms'|'attachments'|'ai'|'settings'>('pages');
@@ -754,6 +764,7 @@ export default function App() {
   }, [annotations, comments, strokes]);
 
   function undoEdit() {
+    if(insertionLockRef.current)return;
     const previous = undoRef.current.pop(); if (!previous) return;
     const current: EditorSnapshot = { annotations, comments, strokes };
     redoRef.current.push(current); applyingHistoryRef.current = true;
@@ -761,6 +772,7 @@ export default function App() {
     lastSnapshotRef.current = previous; setStatus('Last edit undone.');
   }
   function redoEdit() {
+    if(insertionLockRef.current)return;
     const next = redoRef.current.pop(); if (!next) return;
     const current: EditorSnapshot = { annotations, comments, strokes };
     undoRef.current.push(current); applyingHistoryRef.current = true;
@@ -769,6 +781,7 @@ export default function App() {
   }
 
   function restoreHistoryItem(item: EditorHistoryItem) {
+    if(insertionLockRef.current)return;
     const current: EditorSnapshot = { annotations, comments, strokes };
     undoRef.current.push(current); redoRef.current = []; applyingHistoryRef.current = true;
     setAnnotations(item.snapshot.annotations); setComments(item.snapshot.comments); setStrokes(item.snapshot.strokes);
@@ -1850,7 +1863,7 @@ export default function App() {
   }
 
   async function openPdf(file?: File, fileHandle?: any) {
-    if (!file) return;
+    if (!file||insertionLockRef.current) return;
     if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) { setStatus('Please select a PDF file.'); return; }
     if (file.size > MAX_PDF_FILE_BYTES) { setStatus('This PDF is larger than the 1 GB ProPDF limit. Please choose a smaller file.'); return; }
     if (fileHandle) sourceFileHandleRef.current = fileHandle;
@@ -3456,6 +3469,57 @@ export default function App() {
     }
   }
 
+  async function insertDroppedPdfs(files:File[],targetPage:number,side:'above'|'below') {
+    if(!document||busy||insertionLockRef.current)return;
+    if(editingTextId||drawingRef.current||moveRef.current||resizeRef.current){setStatus('Finish the active edit before inserting a PDF.');return;}
+    if(!files.length)return;
+    if(files.length>19||files.some(f=>!(/\.pdf$/i.test(f.name)||f.type==='application/pdf'))){setStatus('Drop up to 19 PDF files only.');return;}
+    if(document.bytes.byteLength+files.reduce((sum,f)=>sum+f.size,0)>MAX_PDF_FILE_BYTES){setStatus('Combined PDF input exceeds the 1 GB browser limit.');return;}
+    insertionLockRef.current=true;setInsertingPdf(true);setBusy(true);setPdfDropTarget(null);
+    try{
+      const position=insertionIndex(targetPage,side,document.pages);
+      // Modify a private copy of the base document; do not recreate it from pages.
+      // Its catalog, existing bookmarks, embedded files and native form references remain intact.
+      const output=await PDFDocument.load(document.bytes.slice(0),{updateMetadata:false});
+      if(output.getPageCount()!==document.pages)throw Error('Document page count changed; retry the insertion.');
+      let inserted=0;
+      for(const file of files){
+        setStatus('Inserting '+file.name+' '+side+' page '+targetPage+'…');
+        const incoming=await PDFDocument.load(await file.arrayBuffer(),{updateMetadata:false,ignoreEncryption:false});
+        const count=incoming.getPageCount();
+        if(count<1)throw Error(file.name+' contains no pages.');
+        if(document.pages+inserted+count>MAX_PDF_PAGES)throw Error('Combined document exceeds the 5,000-page limit.');
+        // copyPages does not import a separate document's AcroForm catalog.
+        if(incoming.getForm().getFields().length)throw Error(file.name+' has interactive form fields. Flatten that PDF before inserting it.');
+        const copied=await output.copyPages(incoming,incoming.getPageIndices());
+        copied.forEach((pageCopy,i)=>output.insertPage(position+inserted+i,pageCopy));
+        inserted+=copied.length;
+      }
+      const bytes=await output.save({useObjectStreams:false});
+      if(bytes.byteLength>MAX_PDF_FILE_BYTES)throw Error('Inserted document exceeds the 1 GB browser limit.');
+      const buffer=new Uint8Array(bytes).buffer;
+      const check=await PDFDocument.load(buffer,{updateMetadata:false});
+      if(check.getPageCount()!==document.pages+inserted)throw Error('Inserted PDF page-count validation failed.');
+      const remap=<T extends {page:number;sourceHitId?:string}>(items:T[])=>items.map(item=>shiftItem(item,position,inserted));
+      const remapSnapshot=(snapshot:EditorSnapshot):EditorSnapshot=>({annotations:remap(snapshot.annotations),comments:remap(snapshot.comments),strokes:remap(snapshot.strokes)});
+      // Only commit after all files and the saved PDF have passed validation.
+      const nextFile=new File([buffer],document.file.name,{type:'application/pdf'});
+      undoRef.current=undoRef.current.map(remapSnapshot);redoRef.current=redoRef.current.map(remapSnapshot);
+      applyingHistoryRef.current=true;
+      if(lastSnapshotRef.current)lastSnapshotRef.current=remapSnapshot(lastSnapshotRef.current);
+      setHistoryItems(old=>old.map(item=>({...item,snapshot:remapSnapshot(item.snapshot)})));
+      setAnnotations(remap);setComments(remap);setStrokes(remap);
+      setBookmarks(remap);setOcrPages(old=>shiftRecord(old,position,inserted));setOcrWords(old=>shiftRecord(old,position,inserted));
+      setSearchResults([]);setSearchHighlights([]);setTextHits([]);setContinuousHits([]);
+      setSelectedId(null);setSelectedCommentId(null);setEditingTextId(null);setContextMenu(null);setPageContextMenu(null);setFormatPainterSourceHit(null);setFormatPainterActive(false);formatPainterArmedRef.current=false;formatPainterSelectionHitsRef.current=[];
+      setOcrCompareMode(false);setOriginalOcrUrl(old=>{if(old)URL.revokeObjectURL(old);return '';});
+      pageMetricsRef.current.clear();copiedPdfTextRef.current=null;
+      setDocument({file:nextFile,bytes:buffer,pages:check.getPageCount()});
+      setPage(position+1);setPageNumberInput(String(position+1));setMoveDestinationInput(String(position+1));setPanOffset({x:0,y:0});
+      setStatus('Inserted '+inserted+' page(s) from '+files.length+' PDF(s) '+side+' page '+targetPage+'. Total: '+check.getPageCount()+' pages. Save or Download to keep the changes.');
+    }catch(error){setStatus('Insertion failed; existing PDF unchanged. '+(error instanceof Error?error.message:'Check the dropped PDFs.'));}
+    finally{insertionLockRef.current=false;setInsertingPdf(false);setBusy(false);}
+  }
   async function movePageToPosition(sourcePage: number, destinationPage: number) {
     if (!document || busy || sourcePage < 1 || destinationPage < 1 || sourcePage > document.pages || destinationPage > document.pages || sourcePage === destinationPage) return;
     setBusy(true);
@@ -3494,7 +3558,8 @@ export default function App() {
     await movePageToPosition(sourcePage, Math.min(document.pages, destinationPage));
   }
 
-  return <main className={'app-shell pdf-studio studio-workspace-'+prefs.workspace+(prefs.compactRibbon?' studio-compact-ribbon':'')}>
+  return <main className={'app-shell pdf-studio studio-workspace-'+prefs.workspace+(prefs.compactRibbon?' studio-compact-ribbon':'')+(insertingPdf?' studio-inserting-pdf':'')}>
+    {insertingPdf&&<div className="studio-insertion-progress" role="status" aria-live="polite"><span>{status}</span></div>}
     <header className="studio-header">
       <div className="brand"><span className="studio-brand-lockup"><img className="studio-header-brand-image" src="/propdf-brand-transparent.webp" alt="ProPDF Studio" width={640} height={139}/><img className="studio-header-brand-contrast" src="/propdf-brand-transparent.webp" alt="" aria-hidden="true" width={640} height={139}/></span></div>
       {document&&<div className="studio-document-tab"><StudioIcon name="pages" size={17}/><span>{document.file.name}</span><button type="button" aria-label="Close PDF" title="Close PDF" disabled={!document||busy} onClick={()=>{if((annotations.length||comments.length||strokes.length)&&!window.confirm('Close this document? Unsaved edits will be discarded.'))return;setDocument(null);setAnnotations([]);setComments([]);setStrokes([]);setSelectedId(null);setSelectedCommentId(null);setEditingTextId(null);setActivePanel('pages');setRibbonTab('Home');setOcrCompareMode(false);sourceFileHandleRef.current=null;setStatus('Open a PDF to start editing.');}}>×</button></div>}
@@ -3576,7 +3641,7 @@ export default function App() {
       </aside>
 
       <aside className="studio-thumbnails" aria-label="PDF navigation panel"><div className="panel-heading-control"><b>{activePanel==='pages'?'Pages ('+(document?.pages||0)+')':activePanel[0].toUpperCase()+activePanel.slice(1)}</b><button className="panel-inline-toggle" type="button" title="Hide left panel" aria-label="Hide left panel" onClick={()=>setShowLeftPanel(false)}>◧</button></div>
-        {activePanel==='pages' && (document ? <div className="page-mini-list"><div style={{display:'flex',flexDirection:'column',gap:6,padding:'9px',borderBottom:'1px solid #e2e8f0',background:'#f8fafc'}}><b style={{fontSize:11,color:'#334155'}}>Move selected page</b><div style={{display:'flex',alignItems:'center',gap:6,fontSize:11}}><span style={{whiteSpace:'nowrap'}}>Page {page} to</span><input aria-label="Move selected page to position" type="number" min={1} max={document.pages} value={moveDestinationInput} onChange={event=>setMoveDestinationInput(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'){const destination=Number(moveDestinationInput);if(Number.isInteger(destination)&&destination>=1&&destination<=document.pages&&destination!==page)void movePageToPosition(page,destination);else setStatus('Enter a different destination page between 1 and '+document.pages+'.');}}} style={{width:58,minWidth:0,padding:'5px',border:'1px solid #cbd5e1',borderRadius:5,fontSize:12}}/><button type="button" disabled={busy||!Number.isInteger(Number(moveDestinationInput))||Number(moveDestinationInput)<1||Number(moveDestinationInput)>document.pages||Number(moveDestinationInput)===page} onClick={()=>void movePageToPosition(page,Number(moveDestinationInput))} style={{flex:1,padding:'6px 8px',border:0,borderRadius:5,background:'#2563eb',color:'#fff',fontSize:11,fontWeight:600,cursor:'pointer'}}>Move page</button></div><small style={{fontSize:10,color:'#64748b'}}>Select a thumbnail, enter its new position, then click Move page. You can also drag a thumbnail.</small></div>{Array.from({length:document.pages},(_,index)=><div key={index+1} className="page-mini-wrap" draggable={!busy} onDragStart={event=>{pageDragRef.current=index+1;event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',String(index+1));}} onDragOver={event=>{event.preventDefault();event.dataTransfer.dropEffect='move';}} onDrop={event=>{event.preventDefault();const from=pageDragRef.current||Number(event.dataTransfer.getData('text/plain'));pageDragRef.current=null;if(from>0&&from!==index+1)void movePageToPosition(from,index+1);}} onDragEnd={()=>{pageDragRef.current=null;}} title="Drag this page to a new position"><button className={page===index+1?'page-mini active':'page-mini'} onContextMenu={event=>{event.preventDefault();setPageContextMenu({x:event.clientX,y:event.clientY,page:index+1});}} onClick={()=>navigateToPage(index+1)}><span className="page-mini-preview"><canvas aria-label={'Preview of PDF page '+(index+1)} ref={node=>{if(node)thumbnailCanvasRefs.current.set(index+1,node);else thumbnailCanvasRefs.current.delete(index+1);}}/></span><b>{index+1}</b></button><div className="page-order-controls"><button type="button" title="Move page up" aria-label={'Move page '+(index+1)+' up'} disabled={busy||index===0} onClick={()=>void movePageToPosition(index+1,index)}>↑</button><button type="button" title="Move page down" aria-label={'Move page '+(index+1)+' down'} disabled={busy||index===document.pages-1} onClick={()=>void movePageToPosition(index+1,index+2)}>↓</button></div></div>)}<small>{document.pages} page(s) · Drag a page onto another thumbnail to move it; right-click for exact page positioning</small></div> : <div className="thumbnail-empty"><StudioIcon name="pages" size={34}/><p>No PDF open</p><small>Page previews appear here.</small></div>)}
+        {activePanel==='pages' && (document ? <div className="page-mini-list"><div style={{display:'flex',flexDirection:'column',gap:6,padding:'9px',borderBottom:'1px solid #e2e8f0',background:'#f8fafc'}}><b style={{fontSize:11,color:'#334155'}}>Move selected page</b><div style={{display:'flex',alignItems:'center',gap:6,fontSize:11}}><span style={{whiteSpace:'nowrap'}}>Page {page} to</span><input aria-label="Move selected page to position" type="number" min={1} max={document.pages} value={moveDestinationInput} onChange={event=>setMoveDestinationInput(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'){const destination=Number(moveDestinationInput);if(Number.isInteger(destination)&&destination>=1&&destination<=document.pages&&destination!==page)void movePageToPosition(page,destination);else setStatus('Enter a different destination page between 1 and '+document.pages+'.');}}} style={{width:58,minWidth:0,padding:'5px',border:'1px solid #cbd5e1',borderRadius:5,fontSize:12}}/><button type="button" disabled={busy||!Number.isInteger(Number(moveDestinationInput))||Number(moveDestinationInput)<1||Number(moveDestinationInput)>document.pages||Number(moveDestinationInput)===page} onClick={()=>void movePageToPosition(page,Number(moveDestinationInput))} style={{flex:1,padding:'6px 8px',border:0,borderRadius:5,background:'#2563eb',color:'#fff',fontSize:11,fontWeight:600,cursor:'pointer'}}>Move page</button></div><small style={{fontSize:10,color:'#64748b'}}>Drop a PDF on a thumbnail’s upper half to insert above, or lower half to insert below. Drag thumbnails to reorder.</small></div>{Array.from({length:document.pages},(_,index)=><div key={index+1} className={'page-mini-wrap'+(pdfDropTarget?.page===index+1?' pdf-insert-'+pdfDropTarget.side:'')} draggable={!busy} onDragStart={event=>{if(busy){event.preventDefault();return;}pageDragRef.current=index+1;event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',String(index+1));}} onDragOver={event=>{const external=Array.from(event.dataTransfer.types).includes('Files');if(!external&&!pageDragRef.current)return;event.preventDefault();event.stopPropagation();if(busy){event.dataTransfer.dropEffect='none';return;}if(external){event.dataTransfer.dropEffect='copy';const rect=event.currentTarget.getBoundingClientRect();const side=event.clientY<rect.top+rect.height/2?'above':'below';setPdfDropTarget(old=>old?.page===index+1&&old.side===side?old:{page:index+1,side});}else event.dataTransfer.dropEffect='move';}} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setPdfDropTarget(old=>old?.page===index+1?null:old);}} onDrop={event=>{event.preventDefault();event.stopPropagation();setPdfDropTarget(null);const files=Array.from(event.dataTransfer.files);if(files.length){pageDragRef.current=null;const rect=event.currentTarget.getBoundingClientRect();void insertDroppedPdfs(files,index+1,event.clientY<rect.top+rect.height/2?'above':'below');return;}const from=pageDragRef.current;pageDragRef.current=null;if(from&&from!==index+1&&!busy)void movePageToPosition(from,index+1);}} onDragEnd={()=>{pageDragRef.current=null;setPdfDropTarget(null);}} title="Drop a PDF on the upper half to insert before this page, or lower half to insert after. Drag a thumbnail to reorder."><button className={page===index+1?'page-mini active':'page-mini'} onContextMenu={event=>{event.preventDefault();setPageContextMenu({x:event.clientX,y:event.clientY,page:index+1});}} onClick={()=>navigateToPage(index+1)}><span className="page-mini-preview"><canvas aria-label={'Preview of PDF page '+(index+1)} ref={node=>{if(node)thumbnailCanvasRefs.current.set(index+1,node);else thumbnailCanvasRefs.current.delete(index+1);}}/></span><b>{index+1}</b></button><div className="page-order-controls"><button type="button" title="Move page up" aria-label={'Move page '+(index+1)+' up'} disabled={busy||index===0} onClick={()=>void movePageToPosition(index+1,index)}>↑</button><button type="button" title="Move page down" aria-label={'Move page '+(index+1)+' down'} disabled={busy||index===document.pages-1} onClick={()=>void movePageToPosition(index+1,index+2)}>↓</button></div></div>)}<small>{document.pages} page(s) · Drop PDF files above/below a thumbnail to insert pages; drag existing thumbnails to reorder.</small></div> : <div className="thumbnail-empty"><StudioIcon name="pages" size={34}/><p>No PDF open</p><small>Page previews appear here.</small></div>)}
         {pageContextMenu && <div style={{position:'fixed',left:Math.min(pageContextMenu.x,window.innerWidth-220),top:Math.min(pageContextMenu.y,window.innerHeight-150),zIndex:1000,background:'#fff',border:'1px solid #cbd5e1',boxShadow:'0 8px 24px rgba(15,23,42,.18)',borderRadius:8,padding:10,width:205}} onContextMenu={e=>e.preventDefault()}>
           <b style={{display:'block',fontSize:12,marginBottom:8}}>Page {pageContextMenu.page}</b>
           <button type="button" style={{width:'100%',padding:7,marginBottom:6}} onClick={()=>{const from=pageContextMenu.page;setPageContextMenu(null);const raw=window.prompt('Place selected page '+from+' BEFORE which page number? Enter 1-'+(document?.pages||1)+'.',''+Math.max(1,from-1));if(raw===null)return;const before=Number(raw);if(!Number.isInteger(before)||before<1||before>(document?.pages||0)){setStatus('Enter a valid page number.');return;}if(from===before){setStatus('The selected page is already that page. Choose another page.');return;}const destination=from<before?before-1:before;void movePageToPosition(from,destination);}}>↑ Move before page number…</button>
