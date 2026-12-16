@@ -18,12 +18,23 @@ This is an evidence snapshot, not a general production release certificate. The 
 - Peak working set 587034624 bytes; sampled peak private memory 602898432 bytes. Both below 12 GiB threshold. Temporary PDF bytes (source plus output) 64529519047.
 - This measures experimental QPDF additive text only. It is not the native editor's default save route, an end-to-end 30 GiB GUI test, an all-operation acceptance result, or a measurement on the user's PC.
 
+## Bounded export service and Windows candidate #395
+
+- [Successful Windows workflow #395](https://github.com/makwana-code/Propdfeditor/actions/runs/49838473451), revision dcdcdc0861379ef736b55fa00a6554b38a512e6f, job 153565267474: 33 successful steps.
+- [Candidate ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49838473451/artifacts/17020365883), 402017206 bytes, SHA-256 ce5294da5139261f7d98798fb88acf7cf051095619512d8f515ed61ac75a7268, expires 2026-12-30T16:00:07Z.
+- [Bounded export service acceptance](https://github.com/makwana-code/Propdfeditor/actions/runs/49840344427), workflow revision cd3a806bbe99ef043dc84404cf9c17650a94ac97, job 153571945213: 11 successful steps. Exact #395 installer verified and installed.
+- [Acceptance evidence](https://github.com/makwana-code/Propdfeditor/actions/runs/49840344427/artifacts/17023236802), SHA-256 8d635712b564088720ec16cc81d395a2f7a006f3132a1c0c16c2a93aa7a37ff0, expires 2027-03-16T16:01:15Z.
+- 1 GiB preflight (1132624187 bytes) and 30 GiB synthetic workload (32263196270 bytes) each contained 150000 pages. The bounded service preserved source hash and geometry and passed five sample-page checks, including four unchanged pages. 30 GiB output 32266322777 bytes; export service elapsed time 397917 ms; source plus output bytes 64529519047.
+- The Windows child job enforced a 12884901888-byte memory budget. This workflow did not measure peak memory usage; the earlier experimental measurements above are not measurements of this bounded service.
+- Native editor optional beta overlay IPC, original preservation and undo/redo passed in #399 and #400. #395 package predates that editor integration. This is not a 30 GiB GUI acceptance test.
+- #400 logs establish actual Hindi Full Editor searchable export and original scan pixel preservation. Gujarati recognition passed, but exported text was incorrect; #401 added ActualText and failed in a dependency-resolution test before runtime. #402 passed the corrected dependency test, with multilingual export runtime verification still active at this snapshot.
+
 ## Still open
 
-- Production overlay integration with fail-closed geometry, external process memory budget, cancellation, disk-space and source identity checks, and packaged GUI regression before enablement.
-- Multilingual searchable export and edited text Unicode round-trip on real PDFs; recognition alone does not prove this.
+- Gujarati searchable export and edited-text Unicode round-trip; verify original raster preservation on every supported language.
+- Full GUI interaction and dense large-file operation matrix, including beta overlay editing, cancellation, concurrent edits, repeated cycles, and measured peak memory on the final candidate. The 30 GiB bounded service success is for additive text only.
 - Broad OCR fidelity benchmarking, complex backgrounds, fonts, tables and actual editable reconstruction.
-- Full online/offline interaction parity, dense large-file operation matrix, repeated cycles and leak measurement.
-- Clean physical Windows 10/11 installer, portable, offline operation, upgrade/uninstall, and declared 16 GB hardware acceptance.
+- Complete online/offline interaction parity; source similarity alone does not establish runtime parity.
+- Latest release packaging and clean physical Windows 10/11 installer, portable, offline operation, upgrade/uninstall, and declared 16 GB hardware acceptance.
 
-Do not mark remaining release gates passed without corresponding test evidence. This evidence-only file does not change application source or enable the experimental path.
+Do not mark remaining release gates passed without corresponding test evidence. This evidence-only file does not change application source or enable any additional editing path.
