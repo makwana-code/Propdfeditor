@@ -696,7 +696,14 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     if(!exportRange||exportRange.disabled)throw new Error('Batch export unavailable');
     exportRange.click();
     await wait(()=>document.body.innerText.includes('Searchable OCR range exported · 2 recognized pages'),'Batch searchable PDF export incomplete');
-    setInput(range,'1-51');button('Run OCR Range').click();
+    // Export adopts a new document revision and can remount the input.
+    // Always resolve the current control and wait for React's update before clicking.
+    const invalidRange=await wait(()=>{const input=document.querySelector('[aria-label="Offline OCR page range"]');return input?.isConnected&&!input.disabled?input:null;},'Current OCR range control missing after export');
+    setInput(invalidRange,'1-51');
+    await wait(()=>{const input=document.querySelector('[aria-label="Offline OCR page range"]');return input?.isConnected&&input.value==='1-51'&&!input.disabled;},'Invalid OCR range did not reach current input');
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const invalidRun=await wait(()=>{const control=button('Run OCR Range');return control&&!control.disabled?control:null;},'Invalid range action unavailable');
+    invalidRun.click();
     await wait(()=>document.querySelector('[role="alert"]')?.textContent.includes('up to 50 pages'),'Invalid range not rejected');
     return {first:true,second:true,invalidRangeRejected:true};
   }.toString()+')()',180000);
