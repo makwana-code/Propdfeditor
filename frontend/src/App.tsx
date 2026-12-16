@@ -751,6 +751,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   const [whiteoutRect, setWhiteoutRect] = useState('20,80,150,40');
   const [imagePlacement, setImagePlacement] = useState('40,40,160,100');
   const [pageOrderInput, setPageOrderInput] = useState('');
+  const [nativeMoveDestination,setNativeMoveDestination]=useState('1');
   const [splitRangeInput, setSplitRangeInput] = useState('1-2');
   const [officeRange, setOfficeRange] = useState('1');
   const [officeExporting, setOfficeExporting] = useState(false);
@@ -1002,6 +1003,22 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
     } finally {
       setBusy(false);
     }
+  }
+  async function moveNativePage(){
+    if(!opened||busy||textBusy||pageCount<2)return;
+    const destination=Number(nativeMoveDestination);
+    if(!Number.isSafeInteger(destination)||destination<1||destination>pageCount){setError('Enter a destination page from 1 to '+pageCount+'.');return;}
+    if(destination===page+1){setStatus('Selected page is already at that position.');return;}
+    const order=Array.from({length:pageCount},(_,index)=>index+1);
+    const [moved]=order.splice(page,1);
+    order.splice(destination-1,0,moved);
+    setBusy(true);setError('');
+    try{
+      const saved=await api.reorderPages(opened.documentId,order);
+      if(!saved)return;
+      markDocumentChanged(saved);setPage(destination-1);
+      setStatus('Moved page '+(page+1)+' to position '+destination+' · '+saved.name+'. Original unchanged.');
+    }catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
   }
   async function exportReorderedPages() {
     if (!opened || pageCount < 2) return;
@@ -1394,6 +1411,8 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
       <button style={buttonStyle} onClick={()=>void deleteCurrentPage()} disabled={!opened||pageCount<=1||busy||textBusy}>Delete Current Page & Export</button>
       <input aria-label="New page order" title="Comma-separated page numbers in new order" placeholder="New order: 3,1,2" value={pageOrderInput} onChange={e=>setPageOrderInput(e.target.value)} disabled={!opened||busy||textBusy} style={{width:125,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
       <button style={buttonStyle} onClick={()=>void exportReorderedPages()} disabled={!opened||pageCount<2||busy||!pageOrderInput.trim()||textBusy}>Reorder Pages & Export</button>
+      <label style={{fontSize:12}}>Move current page to <input aria-label="Native page move destination" type="number" min={1} max={pageCount||1} value={nativeMoveDestination} onChange={e=>setNativeMoveDestination(e.target.value)} disabled={!opened||pageCount<2||busy||textBusy} style={{width:82,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}/></label>
+      <button style={buttonStyle} onClick={()=>void moveNativePage()} disabled={!opened||pageCount<2||busy||textBusy}>Move Page & Export</button>
       <button style={buttonStyle} onClick={()=>void insertNativePdf('above')} disabled={!opened||busy||textBusy}>Insert PDF Above</button>
       <button style={buttonStyle} onClick={()=>void insertNativePdf('below')} disabled={!opened||busy||textBusy}>Insert PDF Below</button>
       <button style={buttonStyle} onClick={()=>void mergePdfFiles()} disabled={busy||textBusy}>Merge PDF Files</button>

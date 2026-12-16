@@ -255,16 +255,39 @@ int wmain(int argc, wchar_t** argv) {
     return 0;
   }
 
-  if (command == L"reorder-pages" && argc >= 5) {
+  if ((command == L"reorder-pages" || command == L"reorder-pages-file") && argc == 5) {
     const int sourceCount = pdf.GetPageCount(document);
-    const std::string orderText = toUtf8(argv[4]);
+    if (sourceCount < 1 || sourceCount > 150000) {
+      fail("INVALID_PAGE_COUNT"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 22;
+    }
+    std::string orderText;
+    if (command == L"reorder-pages-file") {
+      // A 150,000-page permutation cannot fit in the Windows command line.
+      FILE* orderFile = nullptr;
+      if (_wfopen_s(&orderFile, argv[4], L"rb") != 0 || !orderFile) {
+        fail("PAGE_ORDER_FILE_OPEN_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 22;
+      }
+      constexpr size_t maxOrderBytes = 150000u * 7u;
+      char chunk[4096];
+      size_t bytes = 0;
+      bool valid = true;
+      while ((bytes = std::fread(chunk, 1, sizeof(chunk), orderFile)) != 0) {
+        if (orderText.size() + bytes > maxOrderBytes) { valid = false; break; }
+        orderText.append(chunk, bytes);
+      }
+      if (std::ferror(orderFile)) valid = false;
+      std::fclose(orderFile);
+      if (!valid) { fail("INVALID_PAGE_ORDER_FILE"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 22; }
+    } else {
+      orderText = toUtf8(argv[4]);
+    }
     std::vector<int> order;
     std::vector<bool> seen((size_t)sourceCount, false);
     size_t cursor = 0;
     while (cursor < orderText.size()) {
       const size_t comma = orderText.find(',', cursor);
       const std::string token = orderText.substr(cursor, comma == std::string::npos ? std::string::npos : comma - cursor);
-      if (token.empty()) { fail("INVALID_PAGE_ORDER"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 22; }
+      if (token.empty() || token.find_first_not_of("0123456789") != std::string::npos || (comma != std::string::npos && comma + 1 == orderText.size())) { fail("INVALID_PAGE_ORDER"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 22; }
       char* end = nullptr;
       const long pageNumber = std::strtol(token.c_str(), &end, 10);
       if (!end || *end != '\0' || pageNumber < 1 || pageNumber > sourceCount || seen[(size_t)pageNumber - 1]) {
@@ -281,9 +304,14 @@ int wmain(int argc, wchar_t** argv) {
     FPDF_DOCUMENT reordered = pdf.CreateNewDocument();
     if (!reordered) { fail("CREATE_DOCUMENT_FAILED"); pdf.CloseDocument(document); pdf.DestroyLibrary(); return 24; }
     bool imported = true;
-    for (int index = 0; index < sourceCount; ++index) {
-      const std::string pageRange = std::to_string(order[(size_t)index]);
+    // Consecutive ascending runs can be imported together while preserving exact order.
+    for (int index = 0; index < sourceCount;) {
+      int endIndex = index;
+      while (endIndex + 1 < sourceCount && order[(size_t)endIndex + 1] == order[(size_t)endIndex] + 1) ++endIndex;
+      std::string pageRange = std::to_string(order[(size_t)index]);
+      if (endIndex != index) pageRange += "-" + std::to_string(order[(size_t)endIndex]);
       if (!pdf.ImportPages(reordered, document, pageRange.c_str(), index)) { imported = false; break; }
+      index = endIndex + 1;
     }
     if (!imported || pdf.GetPageCount(reordered) != sourceCount) {
       pdf.CloseDocument(reordered); pdf.CloseDocument(document); pdf.DestroyLibrary(); fail("PAGE_REORDER_FAILED"); return 25;

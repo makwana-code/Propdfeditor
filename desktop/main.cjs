@@ -827,7 +827,7 @@ ipcMain.handle('desktop:rotate-page', async (event, documentId, pageIndex, quart
 
 ipcMain.handle('desktop:reorder-pages', async (event, documentId, pageOrder) => {
   const document = getDocument(event, documentId);
-  if (!Array.isArray(pageOrder) || pageOrder.some(n => !Number.isSafeInteger(n))) {
+  if (!Array.isArray(pageOrder) || pageOrder.length < 1 || pageOrder.length > 150000 || pageOrder.some(n => !Number.isSafeInteger(n))) {
     throw new Error('Page order must be a list of page numbers.');
   }
   const selection = await dialog.showSaveDialog(mainWindow, {
@@ -848,7 +848,12 @@ ipcMain.handle('desktop:reorder-pages', async (event, documentId, pageOrder) => 
     if (pageOrder.length !== info.pageCount || pageOrder.some(n => n < 1 || n > info.pageCount) || new Set(pageOrder).size !== info.pageCount) {
       throw new Error('Enter every page number exactly once, from 1 to ' + info.pageCount + '.');
     }
-    await runNativeEngine(['reorder-pages', document.path, temporaryPath, pageOrder.join(',')]);
+    const orderFolder = await fs.mkdtemp(path.join(app.getPath('temp'), 'propdf-order-'));
+    try {
+      const orderFile = path.join(orderFolder, 'page-order.txt');
+      await fs.writeFile(orderFile, pageOrder.join(','), {flag:'wx',mode:0o600});
+      await runNativeEngine(['reorder-pages-file', document.path, temporaryPath, orderFile]);
+    } finally { await fs.rm(orderFolder,{recursive:true,force:true}).catch(()=>{}); }
     const exportedInfo = JSON.parse(await runNativeEngine(['info', temporaryPath]));
     if (exportedInfo.pageCount !== info.pageCount) throw new Error('Export validation failed: page count changed.');
     const sourceAfter = await document.handle.stat();

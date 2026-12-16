@@ -401,6 +401,18 @@ try {
   if (!reorderedFirstText.includes('PAGE TWO') || !reorderedSecondText.includes('PAGE ONE')) {
     throw new Error('Reordered PDF content order was not preserved.');
   }
+  const orderFile = path.join(dir,'page-order.txt');
+  const reorderedFromFile = path.join(dir,'reordered-from-file.pdf');
+  fs.writeFileSync(orderFile,'2,1');
+  execFileSync(exe,['reorder-pages-file',twoPagePdf,reorderedFromFile,orderFile],{encoding:'utf8'});
+  if(!execFileSync(exe,['text',reorderedFromFile,'0'],{encoding:'utf8'}).includes('PAGE TWO')||
+     !execFileSync(exe,['text',reorderedFromFile,'1'],{encoding:'utf8'}).includes('PAGE ONE')) throw new Error('File-backed reorder changed page sequence.');
+  for(const invalid of ['1,1','2,1,','1','2,0','2,1'+String.fromCharCode(0),'1'.repeat(1050001)]){
+    fs.writeFileSync(orderFile,invalid);
+    let rejected=false;
+    try{execFileSync(exe,['reorder-pages-file',twoPagePdf,path.join(dir,'invalid-order-file.pdf'),orderFile],{encoding:'utf8'});}catch{rejected=true;}
+    if(!rejected)throw new Error('Invalid file-backed reorder accepted.');
+  }
   const mergedPdf = path.join(dir, 'merged.pdf');
   execFileSync(exe, ['merge-pdfs', mergedPdf, twoPagePdf, pdf], { encoding: 'utf8' });
   const mergedInfo = JSON.parse(execFileSync(exe, ['info', mergedPdf], { encoding: 'utf8' }).trim());
