@@ -398,3 +398,14 @@ test('full editor reports visual-only native replacement after successful save',
   assert.match(section,/not secure redaction/);
   assert.match(section,/\+visualOnlyNotice\);/);
 });
+
+
+test('invisible Unicode OCR uses a dedicated logical ToUnicode map instead of shaped glyph mappings',async()=>{
+  const source=await fs.readFile(path.join(ROOT,'frontend','src','App.tsx'),'utf8');
+  assert.match(source,/const logical=needsActualText\?await encodeLogicalOcrWord\(text\)/);
+  assert.match(source,/target\.drawText\(logical\.text,\{[\s\S]*?font:logical\.font,[\s\S]*?opacity:0/);
+  assert.match(source,/await bank\.font\.embed\(\)/);
+  assert.match(source,/dictionary\.set\(PDFName\.of\('ToUnicode'\),pdf\.context\.register\(pdf\.context\.flateStream\(cmap\)\)\)/);
+  assert.match(source,/value\.charCodeAt\(i\)\.toString\(16\)\.padStart\(4,'0'\)/);
+  assert.ok(source.includes('beginbfchar'));
+});

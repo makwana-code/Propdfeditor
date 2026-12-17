@@ -4,7 +4,7 @@ import { pageNumberToIndex, resizeImageRect, screenPointToPdfPoint, screenRectTo
 import * as pdfjs from 'pdfjs-dist';
 import { createNativeOcrWorker } from './nativeOcrWorker';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, PDFOperator, PDFOperatorNames, rgb, degrees, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList } from 'pdf-lib';
+import { PDFDocument, StandardFonts, PDFDict, PDFName, PDFString, PDFHexString, PDFOperator, PDFOperatorNames, rgb, degrees, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import {insertionIndex,shiftPage,shiftItem,shiftRecord} from './page-insertion.mjs';
 import {DEFAULT_PREFS,readPrefs,writePrefs,normalizePrefs} from './studio-preferences.mjs';
@@ -4421,6 +4421,24 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       const ocrFont = await pdf.embedFont(StandardFonts.Helvetica);
       const ocrCandidates=[{font:ocrFont,coverage:new Set(ocrFont.getCharacterSet())}];
       if(Object.keys(ocrWords).length)ocrCandidates.push(...await getLocalOcrFonts());
+      // Invisible OCR need not use shaped glyphs. Give each logical scalar a
+      // distinct one-byte code and a ToUnicode mapping. PDF readers which do
+      // not honor ActualText can then recover the same logical Unicode.
+      type LogicalOcrBank={font:Awaited<ReturnType<typeof pdf.embedFont>>;codes:Map<string,string>};
+      const logicalOcrBanks:LogicalOcrBank[]=[];
+      const logicalOcrAlphabet=Array.from({length:94},(_,i)=>String.fromCharCode(33+i));
+      const encodeLogicalOcrWord=async(text:string)=>{
+        const scalars=[...new Set(Array.from(text))];
+        if(scalars.length>logicalOcrAlphabet.length)throw Error('OCR word exceeds logical Unicode mapping capacity.');
+        let bank=logicalOcrBanks.find(item=>item.codes.size+scalars.filter(char=>!item.codes.has(char)).length<=logicalOcrAlphabet.length);
+        if(!bank){
+          if(logicalOcrBanks.length>=512)throw Error('OCR Unicode mapping capacity exceeded. Export a smaller page range.');
+          bank={font:await pdf.embedFont(StandardFonts.Helvetica),codes:new Map()};
+          logicalOcrBanks.push(bank);
+        }
+        for(const char of scalars)if(!bank.codes.has(char))bank.codes.set(char,logicalOcrAlphabet[bank.codes.size]);
+        return {font:bank.font,text:Array.from(text,char=>bank!.codes.get(char)!).join('')};
+      };
       for (const [pageNumber, words] of Object.entries(ocrWords)) {
         const number=Number(pageNumber);
         if(!Number.isSafeInteger(number)||number<1||number>pdf.getPageCount())continue;
@@ -4440,7 +4458,9 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           const top=pdfPointFromNormalized(viewport,word.x,word.y);
           const availableWidth=Math.hypot(right[0]-left[0],right[1]-left[1]);
           const availableHeight=Math.hypot(top[0]-left[0],top[1]-left[1]);
-          const naturalWidth=candidate.font.widthOfTextAtSize(text,1);
+          const needsActualText=/[^\x20-\x7E]/.test(text);
+          const logical=needsActualText?await encodeLogicalOcrWord(text):{font:candidate.font,text};
+          const naturalWidth=logical.font.widthOfTextAtSize(logical.text,1);
           if(!Number.isFinite(naturalWidth)||naturalWidth<=0||availableWidth<=0||availableHeight<=0)continue;
           const size=Math.min(300,availableHeight,availableWidth/naturalWidth);
           if(!Number.isFinite(size)||size<=0)continue;
@@ -4448,16 +4468,26 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           // Indic shaping can reuse glyph IDs with ambiguous ToUnicode mappings.
           // The invisible word carries its exact logical OCR Unicode sequence
           // in a PDF ActualText span, without changing the rendered scan.
-          const needsActualText=/[^\x20-\x7E]/.test(text);
           if(needsActualText)target.pushOperators(PDFOperator.of(PDFOperatorNames.BeginMarkedContentSequence,[
             PDFName.of('Span'),'<< /ActualText '+PDFHexString.fromText(text).toString()+' >>'
           ]));
-          target.drawText(text,{
-            x:left[0],y:left[1],size,font:candidate.font,
+          target.drawText(logical.text,{
+            x:left[0],y:left[1],size,font:logical.font,
             rotate:degrees(angle),opacity:0
           });
           if(needsActualText)target.pushOperators(PDFOperator.of(PDFOperatorNames.EndMarkedContent));
         }
+      }
+      // Embed after the final encodeText call; pdf-lib will not overwrite an
+      // already embedded unmodified font during save. CMap destinations are
+      // UTF-16BE without a BOM, including surrogate pairs for astral scalars.
+      for(const bank of logicalOcrBanks){
+        await bank.font.embed();
+        const hex=(value:string)=>Array.from({length:value.length},(_,i)=>value.charCodeAt(i).toString(16).padStart(4,'0')).join('').toUpperCase();
+        const mappings=[...bank.codes.entries()].map(([char,code])=>'<'+code.charCodeAt(0).toString(16).padStart(2,'0').toUpperCase()+'> <'+hex(char)+'>').join('\n');
+        const cmap='/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /ProPDFLogicalOCR def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n'+bank.codes.size+' beginbfchar\n'+mappings+'\nendbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n';
+        const dictionary=pdf.context.lookup(bank.font.ref,PDFDict);
+        dictionary.set(PDFName.of('ToUnicode'),pdf.context.register(pdf.context.flateStream(cmap)));
       }
       const commentFont = await pdf.embedFont(StandardFonts.Helvetica);
       for (const comment of comments) {
