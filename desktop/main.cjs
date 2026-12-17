@@ -847,6 +847,34 @@ ipcMain.handle('desktop:inspect-text-style', async (event,documentId,pageIndex,o
   if(after.size!==before.size||after.mtimeMs!==before.mtimeMs)throw new Error('Source PDF changed during inspection.');
   return style;
 });
+// Full Editor has an in-memory source rather than a native open-document
+// session. Restrict this bridge to one unique, ordinary printable text object.
+ipcMain.handle('desktop:replace-text-bytes', async (event,bytes,pageIndex,original,text) => {
+  assertTrustedSender(event);
+  const limit=100*1024*1024;
+  if(!(bytes instanceof Uint8Array)||bytes.byteLength<100||bytes.byteLength>limit||Buffer.from(bytes.subarray(0,5)).toString('ascii')!=='%PDF-')throw Error('Native Full Editor replacement requires a PDF up to 100 MiB.');
+  if(!Number.isSafeInteger(pageIndex)||pageIndex<0)throw Error('Invalid page index.');
+  for(const value of [original,text])if(typeof value!=='string'||!value.trim()||value.length>1000||/[^\x20-\x7E]/.test(value))throw Error('Native Full Editor replacement requires printable English text.');
+  if(original===text)throw Error('Replacement must differ from original.');
+  const folder=await fs.mkdtemp(path.join(app.getPath('temp'),'propdf-replace-'));
+  const input=path.join(folder,'input.pdf'),output=path.join(folder,'output.pdf');
+  try{
+    await fs.writeFile(input,bytes,{flag:'wx',mode:0o600});
+    const info=JSON.parse(await runNativeEngine(['info',input]));
+    if(pageIndex>=info.pageCount)throw Error('Page index outside PDF.');
+    // Reject unsupported style or ambiguous objects instead of silently
+    // changing another object. Native engine verifies output after reopening.
+    await runNativeEngine(['inspect-text-style',input,String(pageIndex),original]);
+    const result=JSON.parse(await runNativeEngine(['replace-text-object',input,output,String(pageIndex),original,text]));
+    if(!result.saved||!result.styleAuditPassed||!result.reopenAuditPassed)throw Error('Native replacement audit failed.');
+    const stat=await fs.stat(output);
+    if(!stat.isFile()||stat.size<100||stat.size>limit)throw Error('Native replacement output exceeds safe transfer limits.');
+    const out=await fs.readFile(output);
+    if(out.subarray(0,5).toString('ascii')!=='%PDF-')throw Error('Invalid native output.');
+    return new Uint8Array(out);
+  }finally{await fs.rm(folder,{recursive:true,force:true}).catch(()=>{});}
+});
+
 ipcMain.handle('desktop:replace-text-object', async (event, documentId, pageIndex, original, text) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');

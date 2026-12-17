@@ -357,7 +357,7 @@ function fontStyleFor(annotation: TextAnnotation) {
   return annotation.bold && annotation.italic ? style.boldItalic : annotation.bold ? style.bold : annotation.italic ? style.italic : style.regular;
 };
 
-type TextAnnotation = { sourceBaselineOffset?:number; sourceMaskPatches?:Array<{x0:number;y0:number;x1:number;y1:number;image:string}>; opacity?: number; strikeout?: boolean; lineSpacing?: number; id: string; page: number; sourceFontName?: string; sourceFontFamily?: string; sourceFontSize?: number; formatChanged?: boolean; ocrRebuilt?: boolean; deletedOriginal?: boolean; kind?: 'whiteout'|'image'; imageData?: string; text: string; x: number; y: number; w: number; h: number; maskColor?: string; font: string; size: number; color: string; styleId?: string; bold?: boolean; italic?: boolean; underline?: boolean; align?: 'left'|'center'|'right'; coverOriginal?: boolean; sourceHitId?: string; originalText?: string; sourceRect?: {x0:number;y0:number;x1:number;y1:number}; sourceRects?: Array<{x0:number;y0:number;x1:number;y1:number}> };
+type TextAnnotation = { nativeEditOrigin?:{x:number;y:number;w:number;h:number}; sourceBaselineOffset?:number; sourceMaskPatches?:Array<{x0:number;y0:number;x1:number;y1:number;image:string}>; opacity?: number; strikeout?: boolean; lineSpacing?: number; id: string; page: number; sourceFontName?: string; sourceFontFamily?: string; sourceFontSize?: number; formatChanged?: boolean; ocrRebuilt?: boolean; deletedOriginal?: boolean; kind?: 'whiteout'|'image'; imageData?: string; text: string; x: number; y: number; w: number; h: number; maskColor?: string; font: string; size: number; color: string; styleId?: string; bold?: boolean; italic?: boolean; underline?: boolean; align?: 'left'|'center'|'right'; coverOriginal?: boolean; sourceHitId?: string; originalText?: string; sourceRect?: {x0:number;y0:number;x1:number;y1:number}; sourceRects?: Array<{x0:number;y0:number;x1:number;y1:number}> };
 type PdfTextHit = { baseline?:number; id: string; page: number; text: string; x: number; y: number; w: number; h: number; sourceRects?: Array<{x0:number;y0:number;x1:number;y1:number}>; fontSize: number; fontName?: string; fontFamily?: string; bold?: boolean; italic?: boolean; underline?: boolean; align?: 'left'|'center'|'right'; color?: string; cleanBackground?: boolean };
 type PdfComment = { id: string; page: number; x: number; y: number; boxX?: number; boxY?: number; text: string; boxColor?: string; textColor?: string; fontSize?: number; fontFamily?: string; bold?: boolean; italic?: boolean };
 type OcrWord = { text: string; x: number; y: number; w: number; h: number; cleanBackground?: boolean };
@@ -3241,6 +3241,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       color: appearance.color, styleId: 'body', bold:!!hit.bold, italic:!!hit.italic, align: 'left', sourceFontName:hit.fontName, sourceFontFamily:hit.fontFamily, coverOriginal: true, sourceHitId: hit.id,
       ocrRebuilt: hit.id.startsWith('ocr-')
     };
+    annotation.nativeEditOrigin={x:annotation.x,y:annotation.y,w:annotation.w,h:annotation.h};
     annotation.sourceMaskPatches=captureSourceMaskPatches(annotation,targetCanvas);
     setAnnotations(old => [...old, annotation]);
     setSelectedId(id);
@@ -3980,6 +3981,28 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       let sourceBytes = document.bytes.slice(0);
       let nativeEditsApplied = false;
       const originalEdits = annotations.filter(item => item.coverOriginal && item.sourceRect && item.originalText && !item.ocrRebuilt);
+      // Only use the audited native byte route for a single unchanged-style,
+      // unmoved source object. Other edits retain the existing visual fallback.
+      const nativeByteBridge=(window as any).proPdfDesktop?.replaceTextBytes;
+      const soleEdit=originalEdits.length===1?originalEdits[0]:null;
+      const origin=soleEdit?.nativeEditOrigin;
+      if(isDesktopOffline&&nativeByteBridge&&soleEdit&&origin&&
+        sourceBytes.byteLength<=100*1024*1024&&!soleEdit.formatChanged&&!soleEdit.deletedOriginal&&
+        !soleEdit.kind&&!soleEdit.strikeout&&soleEdit.lineSpacing===undefined&&soleEdit.opacity===undefined&&
+        /^\d+-\d+$/.test(soleEdit.sourceHitId||'')&&
+        soleEdit.text!==soleEdit.originalText&&
+        [soleEdit.originalText||'',soleEdit.text].every(value=>value.trim()&&value.length<=1000&&/^[\x20-\x7E]+$/.test(value))&&
+        (['x','y','w','h'] as const).every(key=>Math.abs(soleEdit[key]-origin[key])<1e-8)){
+        try{
+          setStatus('Preparing audited local original text replacement…');
+          const nativeBytes=await nativeByteBridge(new Uint8Array(sourceBytes),soleEdit.page-1,soleEdit.originalText,soleEdit.text);
+          if(!(nativeBytes instanceof Uint8Array)||nativeBytes.byteLength<100||nativeBytes.byteLength>100*1024*1024||new TextDecoder().decode(nativeBytes.subarray(0,5))!=='%PDF-')throw Error('Invalid native replacement output.');
+          sourceBytes=new Uint8Array(nativeBytes).buffer;
+          nativeEditsApplied=true;
+        }catch{
+          setStatus('Native replacement unavailable for this object; using visual replacement.');
+        }
+      }
       if (originalEdits.length && !isDesktopOffline && !originalEdits.some(item=>item.strikeout||item.lineSpacing!==undefined||item.opacity!==undefined||item.sourceHitId?.startsWith('multi-edit-'))) {
         // Try the optional native-text endpoint when it is deployed. On the
         // static Vercel frontend this route may be rewritten to index.html;
@@ -4194,7 +4217,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         if (annotation.sourceHitId && !annotation.coverOriginal) continue;
         // Skip drawing only when the native endpoint really returned a valid PDF.
         // Otherwise the client-side mask and replacement below handle this edit.
-        if (annotation.coverOriginal && !annotation.ocrRebuilt && nativeEditsApplied) continue;
+        if (nativeEditsApplied && originalEdits.some(edit=>edit.id===annotation.id)) continue;
         const target = pdf.getPage(annotation.page - 1);
         const viewport = await getExportViewport(annotation.page);
         const fontKey = annotation.font + ':' + (annotation.bold ? 'b' : '') + (annotation.italic ? 'i' : '');

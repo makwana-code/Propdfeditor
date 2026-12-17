@@ -844,6 +844,24 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     }
     throw new Error('Full editor PDF file input not mounted');
   }.toString()+')()',30000);
+  // Verify the in-memory native bridge independently of save dialogs.
+  const bridgeSource=await fs.readFile(fixture);
+  const bridgeResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(encoded){
+    const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+    const copy=await window.proPdfDesktop.replaceTextBytes(bytes,0,'PAGE ONE','PAGE NEW');
+    let rejected=false;
+    try{await window.proPdfDesktop.replaceTextBytes(bytes,0,'MISSING TOKEN','PAGE NEW');}catch{rejected=true;}
+    let binary='';for(let i=0;i<copy.length;i+=16384)binary+=String.fromCharCode(...copy.subarray(i,i+16384));
+    return {encoded:btoa(binary),rejected};
+  }.toString()+')('+JSON.stringify(bridgeSource.toString('base64'))+')',90000);
+  assert.ok(bridgeResult.rejected,'Missing native object must reject');
+  const bridgeOutput=save('full-editor-native-byte-bridge.pdf');
+  await fs.writeFile(bridgeOutput,Buffer.from(bridgeResult.encoded,'base64'));
+  const bridgeText=execFileSync(nativeExe,['text',bridgeOutput,'0'],{encoding:'utf8'});
+  assert.match(bridgeText,/PAGE NEW/);assert.doesNotMatch(bridgeText,/PAGE ONE/);
+  assert.match(execFileSync(nativeExe,['text',bridgeOutput,'1'],{encoding:'utf8'}),/PAGE TWO/);
+  assert.deepEqual(await fs.readFile(fixture),bridgeSource);
+  console.log('Full Editor native byte bridge unique English replacement, missing-object rejection and source preservation passed.');
   await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',scanPdf);
   const fullEditorResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
     const delay=()=>new Promise(r=>setTimeout(r,100));
