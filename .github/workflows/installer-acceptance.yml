@@ -51,7 +51,23 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:BUILD_RUN -notmatch '^\d+
+          if ($env:BUILD_RUN -notmatch '^\d+$') { throw 'Invalid build run ID.' }
+          $deadline = (Get-Date).AddMinutes(50)
+          do {
+            $run = gh api "repos/${{ github.repository }}/actions/runs/$env:BUILD_RUN" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $run.name -ne 'ProPDF Studio Offline Windows Build' -or $run.head_branch -ne 'feature/offline-30gb-150k-pages') { throw 'Unexpected candidate build.' }
+            if ($env:BUILD_RUN -eq '49988982262' -and $run.head_sha -ne '03a6413bce4dab21b517ee9e64d7b3c49706ea2e') { throw 'Unexpected #422 candidate revision.' }
+            if ($run.status -eq 'completed') {
+              if ($run.conclusion -ne 'success') { throw 'Candidate build failed; no installer acceptance claim.' }
+              $artifacts = gh api "repos/${{ github.repository }}/actions/runs/$env:BUILD_RUN/artifacts" | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0) { throw 'Could not inspect candidate artifacts.' }
+              $available = @($artifacts.artifacts | Where-Object { $_.name -eq $env:PACKAGE_ARTIFACT -and !$_.expired })
+              if ($available.Count -eq 1) { break }
+            }
+            if ((Get-Date) -ge $deadline) { throw 'Successful package not available within acceptance deadline.' }
+            Start-Sleep -Seconds 30
+          } while ($true)
+      - name: Download existing successful Windows package
         uses: actions/download-artifact@v4
         with:
           name: ${{ inputs.artifact_name || 'propdf-studio-offline-windows-xref64-candidate' }}
@@ -85,62 +101,6 @@ jobs:
           BUILD_RUN: ${{ inputs.build_run_id || '49988982262' }}
         run: |
           ./scripts/test-windows-installer.ps1 -PackageDirectory installer-artifact -RequirePatchedRuntime:($env:PACKAGE_ARTIFACT -eq 'propdf-studio-offline-windows-xref64-candidate') -RequireQpdf:($env:BUILD_RUN -eq '49988982262' -or $env:BUILD_RUN -eq '49982518600' -or $env:BUILD_RUN -eq '49979136527' -or $env:BUILD_RUN -eq '49978927561' -or $env:BUILD_RUN -eq '49972050344' -or $env:BUILD_RUN -eq '49969208428' -or $env:BUILD_RUN -eq '49851518337' -or $env:BUILD_RUN -eq '49739117726')
-      - name: Upload acceptance results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: installer-acceptance-result
-          path: installer-acceptance-result.json
-          if-no-files-found: warn
-) { throw 'Invalid build run ID.' }
-          $deadline = (Get-Date).AddMinutes(50)
-          do {
-            $run = gh api "repos/${{ github.repository }}/actions/runs/$env:BUILD_RUN" | ConvertFrom-Json
-            if ($LASTEXITCODE -ne 0 -or $run.name -ne 'ProPDF Studio Offline Windows Build' -or $run.head_branch -ne 'feature/offline-30gb-150k-pages') { throw 'Unexpected candidate build.' }
-            if ($env:BUILD_RUN -eq '49988982262' -and $run.head_sha -ne '03a6413bce4dab21b517ee9e64d7b3c49706ea2e') { throw 'Unexpected #422 candidate revision.' }
-            if ($run.status -eq 'completed') {
-              if ($run.conclusion -ne 'success') { throw 'Candidate build failed; no installer acceptance claim.' }
-              $artifacts = gh api "repos/${{ github.repository }}/actions/runs/$env:BUILD_RUN/artifacts" | ConvertFrom-Json
-              if ($LASTEXITCODE -ne 0) { throw 'Could not inspect candidate artifacts.' }
-              $matches = @($artifacts.artifacts | Where-Object { $_.name -eq $env:PACKAGE_ARTIFACT -and !$_.expired })
-              if ($matches.Count -eq 1) { break }
-            }
-            if ((Get-Date) -ge $deadline) { throw 'Successful package not available within acceptance deadline.' }
-            Start-Sleep -Seconds 30
-          } while ($true)
-      - name: Download existing successful Windows package
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ inputs.artifact_name || 'propdf-studio-offline-windows-xref64-candidate' }}
-          path: installer-artifact
-          run-id: ${{ inputs.build_run_id || '49988982262' }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Checkout native smoke and renderer test for selected package
-        shell: pwsh
-        env:
-          BUILD_RUN: ${{ inputs.build_run_id || '49988982262' }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if ($env:BUILD_RUN -notmatch '^\d+$') { throw "Invalid build run ID." }
-          $run = gh api "repos/${{ github.repository }}/actions/runs/$env:BUILD_RUN" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $run.conclusion -ne 'success' -or $run.name -ne 'ProPDF Studio Offline Windows Build') { throw "Selected run must be a successful desktop package build." }
-          if ($env:BUILD_RUN -eq '49851518337' -and $run.head_sha -ne 'd1c6896ef06e0d42c2e95ed217ddfe2f8a6d1683') { throw 'Unexpected verified #405 source revision.' }
-          if ($env:BUILD_RUN -eq '49969208428' -and $run.head_sha -ne '4bcddf6d5527336cd62c6f56a21bd014da1d827f') { throw 'Unexpected verified #410 source revision.' }
-          if ($env:BUILD_RUN -eq '49972050344' -and $run.head_sha -ne 'f60b0f368f896b3735fb32b426663517d96726da') { throw 'Unexpected verified #413 source revision.' }
-          if ($env:BUILD_RUN -eq '49978927561' -and $run.head_sha -ne '94726dcb32d9c2abe76702c05ac1ced6bd428767') { throw 'Unexpected verified #414 source revision.' }
-          if ($env:BUILD_RUN -eq '49979136527' -and $run.head_sha -ne '80ba2185eabbea2ffddc5f2a42df4ec5957fa559') { throw 'Unexpected verified #415 source revision.' }
-          if ($env:BUILD_RUN -eq '49982518600' -and $run.head_sha -ne '72f8ca9b500edb1b578d76eef24913adc4f95a1c') { throw 'Unexpected verified #418 source revision.' }
-          git fetch --no-tags origin $run.head_sha
-          if ($LASTEXITCODE -ne 0) { throw "Could not fetch package source revision." }
-          git checkout $run.head_sha -- desktop/native/smoke-test.cjs desktop/electron-startup.test.cjs
-          if ($LASTEXITCODE -ne 0) { throw "Could not restore matching acceptance tests." }
-      - name: Test clean installation, launch, reinstall, uninstall and portable launch
-        shell: pwsh
-        env:
-          PACKAGE_ARTIFACT: ${{ inputs.artifact_name || 'propdf-studio-offline-windows-xref64-candidate' }}
-          BUILD_RUN: ${{ inputs.build_run_id || '49988982262' }}
-        run: |
-          ./scripts/test-windows-installer.ps1 -PackageDirectory installer-artifact -RequirePatchedRuntime:($env:PACKAGE_ARTIFACT -eq 'propdf-studio-offline-windows-xref64-candidate') -RequireQpdf:($env:BUILD_RUN -eq '49982518600' -or $env:BUILD_RUN -eq '49979136527' -or $env:BUILD_RUN -eq '49978927561' -or $env:BUILD_RUN -eq '49972050344' -or $env:BUILD_RUN -eq '49969208428' -or $env:BUILD_RUN -eq '49851518337' -or $env:BUILD_RUN -eq '49739117726')
       - name: Upload acceptance results
         if: always()
         uses: actions/upload-artifact@v4
