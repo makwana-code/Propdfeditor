@@ -1102,8 +1102,17 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     await wait(()=>status().includes('OCR page range must be between 1 and 2.'),'Invalid range did not reject');
     await setRange('1');
     await wait(()=>status().includes('OCR complete: 1 pages recognized.')&&status().includes('Selected pages 1–1 processed'),'First OCR batch not complete');
+    const layout=await wait(()=>document.querySelector('[aria-label="Full editor OCR page layout"]'),'OCR layout selector missing');
+    if(layout.value!=='11')throw Error('Default sparse OCR layout changed');
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(layout,'6');
+    layout.dispatchEvent(new Event('change',{bubbles:true}));
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    if(layout.value!=='6')throw Error('Single-block OCR mode not selected');
     await setRange('2');
     await wait(()=>status().includes('OCR complete: 1 pages recognized.')&&status().includes('Selected pages 2–2 processed'),'Second OCR batch not complete');
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(layout,'11');
+    layout.dispatchEvent(new Event('change',{bubbles:true}));
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
     const convert=await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Convert'),'Convert tab unavailable');convert.click();
     const download=await wait(()=>{const b=document.querySelector('[data-tool="Download"] button');return b&&!b.disabled?b:null;},'Batch download unavailable');
     const prior=document.querySelector('.download-retry-link')?.href;download.click();
@@ -1122,7 +1131,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     assert.deepEqual(await fs.readFile(after),await fs.readFile(before),'Selected OCR batch changed scan pixels');
   }
   assert.deepEqual(await fs.readFile(batchScan),batchSourceBefore);
-  console.log('Actual Full Editor selected OCR batches retain both pages, reject invalid ranges and preserve source pixels.');
+  console.log('Actual Full Editor selected sparse/single-block OCR batches retain both pages, reject invalid ranges and preserve source pixels.');
 
   // Actual multilingual searchable export with no user-selected fonts.
   // Visible edits later in this test still load locally installed Unicode fonts.
