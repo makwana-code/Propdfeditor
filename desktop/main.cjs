@@ -162,6 +162,8 @@ function createWindow() {
     minHeight: 700,
     show: false,
     backgroundColor: '#f5f7fb',
+    title: 'ProPDF Studio',
+    icon: app.isPackaged ? path.join(process.resourcesPath, 'app-icon.png') : path.join(__dirname, 'build', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -1377,6 +1379,7 @@ ipcMain.handle('desktop:check-path', async (event, selectedPath) => {
 });
 
 app.whenReady().then(async () => {
+  app.setAppUserModelId('com.propdfstudio.offline');
   const rendererRoot = path.resolve(__dirname, 'renderer');
   await protocol.handle('app', (request) => {
     const requestUrl = new URL(request.url);

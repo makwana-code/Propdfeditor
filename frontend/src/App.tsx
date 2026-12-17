@@ -1499,7 +1499,7 @@ function DesktopPdfWorkspace({ onBack }: { onBack: () => void }) {
   return <main data-native-document-name={opened?.name||''} data-native-preview-ready={previewReady?'true':'false'} style={{height:'100vh',display:'flex',flexDirection:'column',background:'#eef2f7',color:'#17243b',fontFamily:'Segoe UI,Arial,sans-serif'}}>
     <header className="studio-header native-studio-header" style={{height:'auto',minHeight:48,flex:'0 0 auto',display:'flex',flexWrap:'wrap',alignContent:'flex-start',alignItems:'center',justifyContent:'flex-start',gap:8,padding:'5px 12px',background:'#0b2144',borderBottom:'1px solid #dbe3ed'}}>
       <span className="studio-brand-lockup"><img className="studio-header-brand-image" src="./propdf-brand-transparent.webp" alt="ProPDF Studio" width={640} height={139}/><img className="studio-header-brand-contrast" src="./propdf-brand-transparent.webp" alt="" aria-hidden="true" width={640} height={139}/></span>
-      <span style={{color:'#64748b',fontSize:12}}>Local native page workspace</span><button style={buttonStyle} onClick={onBack} disabled={busy||textBusy}>Full editor</button><span style={{flex:1}}/>
+      <button style={buttonStyle} onClick={onBack} disabled={busy||textBusy}>Full editor</button><span style={{flex:1}}/>
       <button style={buttonStyle} onClick={()=>void openPdf()} disabled={busy||textBusy}>Open PDF</button>
       <button style={buttonStyle} onClick={()=>void saveCopy()} disabled={!opened||busy||textBusy}>Save a Copy</button>
       <button style={buttonStyle} onClick={()=>void saveCopy(true)} disabled={!opened||busy||textBusy}>Print PDF</button>
@@ -5226,7 +5226,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
     <header className="studio-header">
       <div className="brand"><span className="studio-brand-lockup"><img className="studio-header-brand-image" src="./propdf-brand-transparent.webp" alt="ProPDF Studio" width={640} height={139}/><img className="studio-header-brand-contrast" src="./propdf-brand-transparent.webp" alt="" aria-hidden="true" width={640} height={139}/></span></div>
       {document&&<div className="studio-document-tab"><StudioIcon name="pages" size={17}/><span>{document.file.name}</span><button type="button" aria-label="Close PDF" title="Close PDF" disabled={!document||busy} onClick={()=>{if((annotations.length||comments.length||strokes.length)&&!window.confirm('Close this document? Unsaved edits will be discarded.'))return;setDocument(null);setAnnotations([]);setComments([]);setStrokes([]);setSelectedId(null);setSelectedCommentId(null);setEditingTextId(null);setActivePanel('pages');setRibbonTab('Home');setOcrCompareMode(false);sourceFileHandleRef.current=null;setStatus('Open a PDF to start editing.');}}>×</button></div>}
-      {isDesktopOffline&&onOpenLargePdf&&<button className="sign-in" type="button" disabled={!!document||busy} onClick={onOpenLargePdf} title="Close the current PDF before switching to the native large-file workspace.">Large PDF workspace</button>}
+      
       {!isDesktopOffline&&<div className="cloud-account">{cloudUser ? <><span>{cloudUser.email || "Signed in"}</span><button className="sign-in" type="button" onClick={()=>void openFromCloud()}>My cloud files</button><button className="sign-in" type="button" onClick={()=>void signOutCloud()}>Sign out</button></> : <button className="sign-in" type="button" onClick={()=>void signInOrUp()}>Sign in</button>}</div>}
     </header>
 
@@ -5241,6 +5241,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       {showRibbonTool("Open",["Home","Edit","Annotate","Convert","OCR","Pages","Protect"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Open"><StudioIcon name="open"/><button className="toolbar-button open-file" type="button" onClick={()=>void openPdfFromPicker()}>Open</button></div>}
       {showRibbonTool("Save",["Home","Edit","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Save"><StudioIcon name="save"/><button className="toolbar-button" disabled={!document||busy} onClick={()=>void confirmAndSavePdf()}>Save</button></div>}
       {showRibbonTool("Save As",["Home","Edit","Convert"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Save As"><StudioIcon name="save"/><button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>void saveAsStudio()} >Save As</button></div>}
+      {isDesktopOffline&&onOpenLargePdf&&showRibbonTool("Open large PDF",["Tools"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Open large PDF"><StudioIcon name="open"/><button className="toolbar-button" type="button" disabled={!!document||busy} onClick={onOpenLargePdf} title="Open very large PDF files using the local native engine. Close the current document first.">Open large PDF</button></div>}
       {showRibbonTool("Print",["Home","Tools"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Print"><StudioIcon name="print"/><button type="button" className="toolbar-button" disabled={!document||busy} onClick={printStudio} >Print</button></div>}
       {showRibbonTool("Download",["Convert","Edit","Annotate","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Download"><StudioIcon name="download"/><button className="toolbar-button primary-toolbar" disabled={!document||busy} onClick={startPdfDownload}>{busy?'Preparing…':'⬇ Download'}</button></div>}
       {showRibbonTool("Select Text",["Home","Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Select Text"><StudioIcon name="select"/><button className={tool==='select-text'?'toolbar-button active':'toolbar-button'} type="button" disabled={!document} title="Select text: hold the left mouse button and drag over text, then press Ctrl+C to copy and paste anywhere." onClick={()=>{setTool('select-text');setEditingTextId(null);setSelectedId(null);setStatus('Select Text mode: hold the left mouse button and drag across the text. Release, then press Ctrl+C to copy the selected text and paste it wherever you need.')}}>Select Text</button></div>}
@@ -5425,7 +5426,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         </div>
       </section>
     </div>}
-    <footer className="studio-footer"><span role="status">{status}</span><span>ProPDF Studio · {isDesktopOffline?'Offline Edition':'Web Edition'}</span></footer>
+    <footer className="studio-footer"><span role="status">{status}</span><span>ProPDF Studio</span></footer>
   </main>;
 }
 export default function App() {

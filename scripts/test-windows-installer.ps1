@@ -28,7 +28,8 @@ $portable = @($packages | Where-Object Name -NotMatch '(?i)setup')
 if ($portable.Count -ne 1) { throw "Could not identify exactly one portable executable." }
 $root = Join-Path $env:RUNNER_TEMP ('propdf-install-' + [guid]::NewGuid().ToString('N'))
 $installDir = Join-Path $root 'app'
-$appExe = Join-Path $installDir 'ProPDF Studio Offline.exe'
+$appExe = Join-Path $installDir 'ProPDF Studio.exe'
+if (!(Test-Path -LiteralPath $appExe)) { $appExe = Join-Path $installDir 'ProPDF Studio Offline.exe' }
 $native = Join-Path $installDir 'resources/app.asar.unpacked/native/bin/propdf-native.exe'
 $startupTest = (Resolve-Path 'desktop/electron-startup.test.cjs').Path
 $smokeTest = (Resolve-Path 'desktop/native/smoke-test.cjs').Path

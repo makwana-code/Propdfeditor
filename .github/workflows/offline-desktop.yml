@@ -160,8 +160,11 @@ jobs:
       - name: Smoke-test packaged Windows application and bundled PDFium
         shell: pwsh
         run: |
-          $appExe = Join-Path (Resolve-Path desktop/release/win-unpacked) 'ProPDF Studio Offline.exe'
+          $appExe = Join-Path (Resolve-Path desktop/release/win-unpacked) 'ProPDF Studio.exe'
           if (!(Test-Path -LiteralPath $appExe)) { throw "Packaged executable missing: $appExe" }
+          $brandIcon = Join-Path (Split-Path $appExe) 'resources/app-icon.png'
+          if (!(Test-Path -LiteralPath $brandIcon)) { throw 'Packaged frontend brand icon missing.' }
+          if ((Get-FileHash -LiteralPath $brandIcon).Hash -ne (Get-FileHash -LiteralPath desktop/build/icon.png).Hash) { throw 'Packaged brand icon differs from frontend-derived icon.' }
           $env:PROPDF_PACKAGED_EXE = $appExe
           node --test desktop/electron-startup.test.cjs
           if ($LASTEXITCODE -ne 0) { throw "Packaged Electron startup failed." }

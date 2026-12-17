@@ -2,10 +2,10 @@
   "name": "propdf-studio-offline",
   "version": "1.0.0",
   "private": true,
-  "description": "ProPDF Studio offline Windows desktop application",
+  "description": "ProPDF Studio Windows desktop application",
   "main": "main.cjs",
   "scripts": {
-    "build:web": "npm --prefix ../frontend run build && node scripts/copy-renderer.cjs",
+    "build:web": "node scripts/generate-brand-icon.cjs && npm --prefix ../frontend run build && node scripts/copy-renderer.cjs",
     "dev": "npm run build:web && electron .",
     "start": "electron .",
     "dist:win": "npm run build:web && electron-builder --win nsis portable",
@@ -13,11 +13,12 @@
   },
   "devDependencies": {
     "electron": "^35.0.0",
-    "electron-builder": "^26.0.12"
+    "electron-builder": "^26.0.12",
+    "sharp": "0.33.5"
   },
   "build": {
     "appId": "com.propdfstudio.offline",
-    "productName": "ProPDF Studio Offline",
+    "productName": "ProPDF Studio",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -43,16 +44,24 @@
       "target": [
         "nsis",
         "portable"
-      ]
+      ],
+      "icon": "build/icon.png"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "shortcutName": "ProPDF Studio"
     },
     "asarUnpack": [
       "native/bin/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "build/icon.png",
+        "to": "app-icon.png"
+      }
     ]
   }
 }
