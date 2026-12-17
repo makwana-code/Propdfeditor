@@ -51,7 +51,7 @@ test('offline renderer contains every local Tesseract worker, core and language 
   assert.match(appSource, /worker\.recognize\(processed\.toDataURL\('image\/png'\),\s*\{\},\s*\{text:true,blocks:true\}\)/, 'Full editor must opt in to Tesseract v6 block geometry.');
   assert.match(appSource, /blockLines\.flatMap\(\(line:any\)=>line\.words\|\|\[\]\)/, 'Full editor must use nested OCR word geometry.');
   assert.match(appSource, /setOcrWords\(positionedWords\)/, 'A full OCR rerun must replace old word geometry.');
-  assert.match(appSource,/ocrCandidates\.find\(item=>coversOcrText\(item\.coverage,text\)\)/, 'OCR export must check font coverage.');
+  assert.match(appSource,/const logical=needsActualText\?await encodeLogicalOcrWord\(text\):\{font:ocrFont,text\}/, 'Searchable OCR uses a font-independent logical Unicode map.');
   assert.match(appSource,/const coversOcrText=\(coverage:Set<number>,text:string\)=>Array\.from\(text\)\.every/, 'Shared coverage helper must check every Unicode code point.');
   assert.match(appSource,/pdfPointFromNormalized\(viewport,word\.x,word\.y\+word\.h\*0\.92\)/, 'OCR export must respect the source viewport.');
   assert.match(appSource,/rotate:degrees\(angle\),opacity:0/, 'OCR export must place invisible rotated text.');
@@ -318,7 +318,7 @@ test('full editor OCR clamps geometry and enforces the actual raster budget',asy
   assert.doesNotMatch(full,/Math\.max\(0\.01, safeScale\)/);
 });
 
-test('OCR export shares local Unicode fonts between edited visible text and searchable text',async()=>{
+test('Visible OCR edits require Unicode font coverage but searchable-only export does not',async()=>{
   const source=await fs.readFile(path.join(ROOT,'frontend','src','App.tsx'),'utf8');
   assert.match(source,/const getLocalOcrFonts=async\(\)=>/);
   assert.match(source,/coversOcrText\(new Set\(embedded\.getCharacterSet\(\)\),annotation\.text\)/);
@@ -329,7 +329,10 @@ test('OCR export shares local Unicode fonts between edited visible text and sear
   assert.match(fontFallback,/if\(!candidate\)throw new Error\(/,'Missing coverage must reject export rather than silently corrupt Unicode.');
   assert.match(fontFallback,/embedded=candidate\.font;/,'The verified Unicode font must be used for visible text.');
   assert.match(fontFallback,/requires a local Unicode TTF\/OTF font/);
-  assert.match(source,/ocrCandidates\.push\(\.\.\.await getLocalOcrFonts\(\)\)/);
+  const invisible=source.slice(source.indexOf('type LogicalOcrBank='),source.indexOf('const commentFont = await pdf.embedFont'));
+  assert.ok(invisible.length>0);
+  assert.doesNotMatch(invisible,/getLocalOcrFonts|ocrCandidates|requires a local Unicode TTF/);
+  assert.match(invisible,/const logical=needsActualText\?await encodeLogicalOcrWord\(text\):\{font:ocrFont,text\}/);
 });
 
 test('shared OCR coverage helper checks Unicode scalar values and ignores line breaks',async()=>{

@@ -981,9 +981,9 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.deepEqual(await fs.readFile(scanPdf),scanBeforeEdit,'Original image-only PDF must remain unchanged');
   console.log('Full editor actual scanned text replacement, searchable export and original preservation passed.');
 
-  // Actual multilingual searchable export: use the runner's locally installed
-  // Unicode fonts (never upload or redistribute font files), then independently
-  // reopen the downloaded PDF and compare both recognized text and page pixels.
+  // Actual multilingual searchable export with no user-selected fonts.
+  // Visible edits later in this test still load locally installed Unicode fonts.
+  // Independently reopen searchable output and compare text and page pixels.
   for(const {language,expected,scanned} of scriptScans){
     const sourceBefore=await fs.readFile(scanned);
     const fontDir=process.env.PROPDF_INDIC_TEST_FONT_DIR;
@@ -997,13 +997,15 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
       const tab=await wait(()=>[...document.querySelectorAll('.side-tab')].find(b=>b.textContent.trim()==='OCR'&&!b.disabled),'OCR tab unavailable');
       tab.click();
       await wait(()=>document.querySelector('.ocr-panel input[accept=".ttf,.otf"]'),'OCR font picker unavailable');
+      const clear=[...document.querySelectorAll('.ocr-panel button')].find(b=>b.textContent.trim()==='Clear OCR fonts');
+      if(clear)clear.click();
+      await wait(()=>!Array.from(document.querySelectorAll('.ocr-panel button')).some(b=>b.textContent.trim()==='Clear OCR fonts'),'User-selected OCR fonts were not cleared');
       return true;
     }.toString()+')('+JSON.stringify(language)+')',90000);
-    await setBrowserFile(page.webSocketDebuggerUrl,'.ocr-panel input[accept=".ttf,.otf"]',localFont);
     const exported=await evaluate(page.webSocketDebuggerUrl,'('+async function(language){
       const wait=async(check,label)=>{for(let i=0;i<1200;i++){const result=check();if(result)return result;const status=document.querySelector('.studio-statusbar')?.textContent||'';if(/OCR failed:|requires a local Unicode TTF|PDF export failed|regeneratorRuntime is not defined/i.test(status))throw Error(status);await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};
       if(typeof globalThis.regeneratorRuntime?.wrap!=='function')throw Error('Offline fontkit generator runtime is missing');
-      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('Loaded 1 local OCR export font(s).'),'Unicode font not loaded');
+      if(Array.from(document.querySelectorAll('.ocr-panel button')).some(b=>b.textContent.trim()==='Clear OCR fonts'))throw Error('Searchable-only export must run without selected fonts');
       const select=document.querySelector('.ocr-panel select');
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,language);select.dispatchEvent(new Event('change',{bubbles:true}));
       await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
