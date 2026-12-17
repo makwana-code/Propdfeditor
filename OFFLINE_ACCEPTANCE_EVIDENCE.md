@@ -115,6 +115,13 @@ This is an evidence snapshot, not a general production release certificate. The 
 - [Memory acceptance #5](https://github.com/makwana-code/Propdfeditor/actions/runs/49990553829) remains in progress on exact #422; do not change the candidate or infer completion.
 - The next development revision addresses mixed native/OCR search result snippet selection and per-page resource cleanup. This does not change the already packaged #422 or its pinned acceptance workflow.
 
+## Verified #423 and pending native removal gates — 17 December 2026
+
+- [Build #423](https://github.com/makwana-code/Propdfeditor/actions/runs/49991851987), source 4e718dcff0a429def3be39ea3241ec63f7d4fb1e, job 154097150546: all 34 steps passed. Mixed native/OCR search matching-layer and per-page cleanup regression (test 24) passed, along with actual selected-page OCR batches. [ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49991851987/artifacts/17087827377), 402026492 bytes, SHA-256 85855277a34ff354211fbc8ee56bf8418f5f24e01f846b0eb3e1880fc64d96cc, expires 2026-12-31T06:35:09Z. Separate clean installer acceptance remains verified on #422, not #423.
+- [#424](https://github.com/makwana-code/Propdfeditor/actions/runs/49992179939), source 204cb41d12db6635f63b8de17676ea2be097f75a, job 154101857220: native compilation, native smoke, independent parser and dense 1 GiB incremental-save profiling steps passed; remaining Electron and package steps are not yet complete. Adds exact unique top-level text-object removal and rejection of missing/duplicate matches. Not a general redaction guarantee and not yet connected to Full Editor.
+- [#425](https://github.com/makwana-code/Propdfeditor/actions/runs/49992767982), source 802a3c8259146f88b99923b693abd976b085f483: queued Windows native Hindi/Gujarati logical OCR removal fixtures. No Windows multilingual removal pass claim until execution logs are available.
+- Latest [memory acceptance #5](https://github.com/makwana-code/Propdfeditor/actions/runs/49990553829) is still running on exact #422. Avoid further duplicate candidate builds or repinning the benchmark while the current tests are active.
+
 ## Still open
 
 - Broader OCR reconstruction and permanent multilingual/unsupported native original-text removal in Full Editor. Unique supported English replacement passed in #415; multilingual visual fallback is not permanent removal.
