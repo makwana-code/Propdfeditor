@@ -101,6 +101,12 @@ This is an evidence snapshot, not a general production release certificate. The 
 - [#421](https://github.com/makwana-code/Propdfeditor/actions/runs/49986819759) adds selected Full Editor OCR page ranges and page resource cleanup. At this snapshot, 27 steps passed and packaging active; full selected-range UI verification is distinct.
 - [#422](https://github.com/makwana-code/Propdfeditor/actions/runs/49988982262) adds actual independent selected-page batch OCR, invalid range and source pixel preservation test plus Office conversion worker cleanup. Queued. Avoid duplicate builds while existing acceptance gates are active.
 
+## Verified #421 and #422 acceptance gate — 17 December 2026
+
+- [#421](https://github.com/makwana-code/Propdfeditor/actions/runs/49986819759), job 154086110105, passed all 34 steps, including selected-range OCR validation and preservation of prior OCR outside the batch source regression. [ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49986819759/artifacts/17085324415), 402030104 bytes, SHA-256 b989df63a9a0be44350a8d9d5ac2142330cb9f28b5fc28d116a269882fa15ef7.
+- #422 (source 03a6413bce4dab21b517ee9e64d7b3c49706ea2e, run 49988982262) has passed 27 steps including Electron regression and is packaging at this snapshot. Actual selected-range test detailed logs await completion.
+- Revalidate the repeated bounded 1 GiB and 30 GiB additive-text export service on exact #422 using the existing memory acceptance workflow; wait for successful candidate packaging and reject failed candidate or mismatched source. Do not infer a pass from #410. Whole GUI memory and physical Windows acceptance remain separate.
+
 ## Still open
 
 - Broader OCR reconstruction and permanent multilingual/unsupported native original-text removal in Full Editor. Unique supported English replacement passed in #415; multilingual visual fallback is not permanent removal.
