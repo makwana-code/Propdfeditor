@@ -87,6 +87,13 @@ This is an evidence snapshot, not a general production release certificate. The 
 - Reopened Hindi and Gujarati visual replacements also passed, with original searchable words retained (four before and four after); permanent multilingual original-text removal remains open.
 - [Exact #415 installer acceptance #10](https://github.com/makwana-code/Propdfeditor/actions/runs/49981732064) passed all 11 steps (job 154064155775): freshInstall, rendererStartup, nativeSmoke, reinstall, relaunch, uninstall, portableLaunch, patchedRuntimeVerified and qpdfVerified all true. [Evidence ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49981732064/artifacts/17082368756), SHA-256 e0279463af23403c82466289d7e851eb82afabb7db7d40cc45050f30af45bf0c. Hosted Windows only. #416 and #417 runtime verification remains pending. Repeated 30 GiB service memory acceptance remains specific to #410.
 
+## Verified builds #416–#418 — 17 December 2026
+
+- [Build #416](https://github.com/makwana-code/Propdfeditor/actions/runs/49979419055) and [#417](https://github.com/makwana-code/Propdfeditor/actions/runs/49979732312) passed all 34 steps each. #417 logs show worker lifecycle source regression and Indic combining-mark normalization tests passed, alongside actual English native replacement and Hindi/Gujarati OCR editing. This does not measure full renderer RAM.
+- [Build #418](https://github.com/makwana-code/Propdfeditor/actions/runs/49982518600), source 72f8ca9b500edb1b578d76eef24913adc4f95a1c, job 154072569991: 34 steps passed. [ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49982518600/artifacts/17084552444), 402031571 bytes, SHA-256 d979f02435a4c32e60e6cb1069bdc0007880bf161b34a58b555b988026110009, expires 2026-12-31T05:41:20Z.
+- Actual Hindi and Gujarati searchable-only exports without user-selected fonts passed independent native extraction and exact rendered scan pixel preservation. Visible Unicode edits with local fonts also passed. Reopened Indic native visual edits retain the original searchable words (4 before and 4 after); no permanent multilingual removal claim.
+- #419 adds actual reopened Indic search and highlights, #420 preserves independently detected OCR lines. Both await final verification. Exact #418 installation acceptance triggered separately.
+
 ## Still open
 
 - Broader OCR reconstruction and permanent multilingual/unsupported native original-text removal in Full Editor. Unique supported English replacement passed in #415; multilingual visual fallback is not permanent removal.
