@@ -122,6 +122,12 @@ This is an evidence snapshot, not a general production release certificate. The 
 - [#425](https://github.com/makwana-code/Propdfeditor/actions/runs/49992767982), source 802a3c8259146f88b99923b693abd976b085f483: queued Windows native Hindi/Gujarati logical OCR removal fixtures. No Windows multilingual removal pass claim until execution logs are available.
 - Latest [memory acceptance #5](https://github.com/makwana-code/Propdfeditor/actions/runs/49990553829) is still running on exact #422. Avoid further duplicate candidate builds or repinning the benchmark while the current tests are active.
 
+## Verified builds #424–#425 — 17 December 2026
+
+- [#424](https://github.com/makwana-code/Propdfeditor/actions/runs/49992179939), source 204cb41d12db6635f63b8de17676ea2be097f75a, job 154101857220: 34/34 successful. Actual native unique top-level object removal, unchanged neighboring render, duplicate/missing rejection, and source preservation passed in both initial and packaged native smoke tests. [ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49992179939/artifacts/17088521125), 402031684 bytes, SHA-256 cd3740ac53d2446200b0d5d216ace688d43ad5cfc95ee7aae12bf5261f0b6f84.
+- [#425](https://github.com/makwana-code/Propdfeditor/actions/runs/49992767982), source 802a3c8259146f88b99923b693abd976b085f483, job 154105806250: 34/34 successful. Actual Hindi and Gujarati logical Unicode OCR unique object removal, unchanged visible pixels, retained neighboring text, original source bytes, and duplicate/missing rejection passed in both initial and packaged native smoke tests. [ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49992767982/artifacts/17088522465), 402036218 bytes, SHA-256 774b14baca88d4199874cb014fad79f98d499a9f7c79936cfaf6dd6ed06063d5, expires 2026-12-31T06:54:01Z.
+- These are exact uniquely decoded top-level native object tests, not all-font/all-layout removal or secure redaction. Full Editor bounded native removal integration and IPC regression are pending on [#426](https://github.com/makwana-code/Propdfeditor/actions/runs/49995469005), source cd17a69a6b33d88cfe45bbd33e82e516b991d424. Latest independent clean installation evidence remains exact #422. Memory acceptance #5 remains pinned to #422.
+
 ## Still open
 
 - Broader OCR reconstruction and permanent multilingual/unsupported native original-text removal in Full Editor. Unique supported English replacement passed in #415; multilingual visual fallback is not permanent removal.
