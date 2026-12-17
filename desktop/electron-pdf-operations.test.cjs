@@ -666,6 +666,34 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.equal(largeUi.pageCount, true);
   assert.equal(largeUi.finalPageRendered, true);
   assert.ok(largeUi.imageWidth > 0);
+
+  // Sample the actual renderer heap and live DOM during repeated distant
+  // navigation. This fixture has 150,000 lightweight pages, not 30 GiB.
+  // performance.memory measures JS heap only, not Electron/native total RAM.
+  const largeNavigation=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-1000));};
+    const pages=[1,75000,150000,2,149999,150000,1,75000,150000];
+    const samples=[];
+    for(const target of pages){
+      const input=await wait(()=>{const el=document.querySelector('[aria-label="Page number"]');return el&&!el.disabled&&el.max==='150000'?el:null;},'Large viewer page input unavailable');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,String(target));
+      input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));
+      await wait(()=>{const image=document.querySelector('img[alt="PDF page '+target+'"]');return image?.complete&&image.naturalWidth>0?image:null;},'Distant page '+target+' did not render');
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const memory=performance.memory;
+      if(!memory||!Number.isFinite(memory.usedJSHeapSize)||memory.usedJSHeapSize<=0)throw Error('Chromium renderer heap telemetry unavailable');
+      samples.push({page:target,usedJsHeapBytes:memory.usedJSHeapSize,totalJsHeapBytes:memory.totalJSHeapSize,domElements:document.getElementsByTagName('*').length,renderedPageImages:document.querySelectorAll('img[alt^="PDF page "]').length});
+    }
+    return samples;
+  }.toString()+')()',240000);
+  assert.equal(largeNavigation.length,9);
+  for(const sample of largeNavigation){
+    assert.ok(sample.usedJsHeapBytes>0&&sample.usedJsHeapBytes<=512*1024*1024,'Sampled renderer JS heap exceeded 512 MiB navigation budget');
+    assert.ok(sample.domElements<10000,'Large viewer constructed an unbounded DOM');
+    assert.ok(sample.renderedPageImages>=1&&sample.renderedPageImages<=8,'Large viewer retained an unbounded number of page images');
+  }
+  console.log('150,000-page lightweight viewer repeated distant navigation: '+JSON.stringify({samples:largeNavigation,peakSampledJsHeapBytes:Math.max(...largeNavigation.map(s=>s.usedJsHeapBytes)),peakDomElements:Math.max(...largeNavigation.map(s=>s.domElements)),wholeAppMemoryCertified:false,dense30GiBGuiCertified:false}));
+
   // Real renderer OCR on a scan with no existing text, then export positioned
   // invisible text and independently verify the result with the native engine.
   const recognized=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
