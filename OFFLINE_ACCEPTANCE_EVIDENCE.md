@@ -80,9 +80,16 @@ This is an evidence snapshot, not a general production release certificate. The 
 - 30 GiB fixture: 32263196270 bytes, 150000 pages; two exports each peaked at 604196864 bytes, elapsed 686684 and 587713 ms. Enforced budget 12884901888 bytes; source hash, geometry, output page count and four unchanged sample pages verified. Both reports passed.
 - These measurements cover bounded additive-text QPDF service job commit, not entire Electron application RAM, arbitrary edits, GUI workloads, or physical Windows hardware. No claim of repeated large-file acceptance on #414 or later; revalidate final release candidate.
 
+## Verified Build #415 — 17 December 2026
+
+- [Build #415](https://github.com/makwana-code/Propdfeditor/actions/runs/49979136527), source 80ba2185eabbea2ffddc5f2a42df4ec5957fa559, job 154059120291: all 34 steps passed. [ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49979136527/artifacts/17083360515), 402031825 bytes, SHA-256 352512aa2c022131fa6a7579e32985f013c251b4da6a28a6ccf943a1ec868d36, expires 2026-12-31T05:10:54Z.
+- Actual Full Editor UI selected and replaced one unique supported English object. Independent native extraction confirmed PAGE NEW present and PAGE ONE absent; page count, second-page pixels and original source bytes preserved. The native byte bridge missing-object rejection also passed. This is genuine object replacement on the tested fixture, not general secure redaction certification.
+- Reopened Hindi and Gujarati visual replacements also passed, with original searchable words retained (four before and four after); permanent multilingual original-text removal remains open.
+- #415 exact installer acceptance is separately triggered by this revision. #416 and #417 runtime verification remains pending. Repeated 30 GiB service memory acceptance remains specific to #410.
+
 ## Still open
 
-- Broader OCR document reconstruction and permanent native original-text removal in Full Editor; fresh image-only multilingual edited-text and reopened visual Unicode replacement passed in #413.
+- Broader OCR reconstruction and permanent multilingual/unsupported native original-text removal in Full Editor. Unique supported English replacement passed in #415; multilingual visual fallback is not permanent removal.
 - Full GUI interaction and dense large-file operation matrix, including beta overlay editing, cancellation, concurrent edits, repeated cycles, and measured peak memory on the final candidate. The 30 GiB bounded service success is for additive text only.
 - Broad OCR fidelity benchmarking, complex backgrounds, fonts, tables and actual editable reconstruction.
 - Complete online/offline interaction parity; source similarity alone does not establish runtime parity.
