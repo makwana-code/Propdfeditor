@@ -369,6 +369,59 @@ try {
   }
   console.log('Unique native text removal, neighboring render preservation and duplicate/missing rejection passed.');
 
+  // Exercise the actual logical Unicode OCR encoding, rather than assuming
+  // that a Windows native object-removal test with ASCII proves Indic support.
+  function makeLogicalOcrRemovalFixture(filePath, words) {
+    const chars=[...new Set(Array.from(words.join('')))];
+    const codes=new Map(chars.map((char,i)=>[char,String.fromCharCode(33+i)]));
+    const utf16hex=value=>Array.from({length:value.length},(_,i)=>value.charCodeAt(i).toString(16).padStart(4,'0')).join('').toUpperCase();
+    const cmap='/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /ProPDFLogicalOCR def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n'+chars.length+' beginbfchar\n'+chars.map(char=>'<'+codes.get(char).charCodeAt(0).toString(16).padStart(2,'0')+'> <'+utf16hex(char)+'>').join('\n')+'\nendbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n';
+    let content='BT /F2 14 Tf 30 40 Td (KEEP NEIGHBOR) Tj ET\n';
+    words.forEach((word,i)=>{
+      const encoded=Buffer.from(Array.from(word,char=>codes.get(char)).join(''),'ascii').toString('hex');
+      content+='/Span << /ActualText <FEFF'+utf16hex(word)+'> >> BDC\nq /GS0 gs BT /F1 12 Tf 1 0 0 1 30 '+(150-i*20)+' Tm <'+encoded+'> Tj ET Q\nEMC\n';
+    });
+    const stream=value=>'<< /Length '+Buffer.byteLength(value,'ascii')+' >>\nstream\n'+value+'endstream';
+    const objects=[
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R /F2 7 0 R >> /ExtGState << /GS0 8 0 R >> >> /Contents 5 0 R >>',
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>',
+      stream(content),stream(cmap),
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+      '<< /Type /ExtGState /ca 0 /CA 0 >>'
+    ];
+    let body='%PDF-1.4\n';const offsets=[];
+    objects.forEach((obj,i)=>{offsets.push(Buffer.byteLength(body,'ascii'));body+=(i+1)+' 0 obj\n'+obj+'\nendobj\n';});
+    const xref=Buffer.byteLength(body,'ascii');
+    body+='xref\n0 '+(objects.length+1)+'\n0000000000 65535 f \n'+offsets.map(offset=>String(offset).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size '+(objects.length+1)+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n';
+    fs.writeFileSync(filePath,body,'ascii');
+  }
+  for(const [language,target,retained] of [['hin','भारत','सरकार'],['guj','ગુજરાત','માહિતી']]){
+    const input=path.join(dir,language+'-logical-removal-source.pdf'),output=path.join(dir,language+'-logical-removal-output.pdf');
+    makeLogicalOcrRemovalFixture(input,[target,retained]);
+    const before=fs.readFileSync(input);
+    const extractedBefore=execFileSync(exe,['text',input,'0'],{encoding:'utf8'});
+    if(!extractedBefore.includes(target)||!extractedBefore.includes(retained))throw Error(language+' logical OCR fixture extraction failed.');
+    const audit=JSON.parse(execFileSync(exe,['remove-unique-text-object',input,output,'0',target],{encoding:'utf8'}).trim());
+    if(!audit.saved||!audit.uniqueObjectRemoved||!audit.reopenAuditPassed)throw Error(language+' native removal audit failed.');
+    const extractedAfter=execFileSync(exe,['text',output,'0'],{encoding:'utf8'});
+    if(extractedAfter.includes(target)||!extractedAfter.includes(retained)||!extractedAfter.includes('KEEP NEIGHBOR')||!fs.readFileSync(input).equals(before))throw Error(language+' removal did not preserve the remaining objects and source.');
+    const beforePpm=path.join(dir,language+'-logical-before.ppm'),afterPpm=path.join(dir,language+'-logical-after.ppm');
+    execFileSync(exe,['render',input,'0',beforePpm]);execFileSync(exe,['render',output,'0',afterPpm]);
+    if(!fs.readFileSync(beforePpm).equals(fs.readFileSync(afterPpm)))throw Error(language+' invisible OCR removal changed visible pixels.');
+    for(const [kind,words] of [['duplicate',[target,target]],['missing',[retained]]]){
+      const rejectedSource=path.join(dir,language+'-'+kind+'-removal-source.pdf'),rejectedOutput=path.join(dir,language+'-'+kind+'-removal-output.pdf');
+      makeLogicalOcrRemovalFixture(rejectedSource,words);
+      const rejectedBefore=fs.readFileSync(rejectedSource);let rejected=false;
+      try{execFileSync(exe,['remove-unique-text-object',rejectedSource,rejectedOutput,'0',target],{encoding:'utf8'});}
+      catch(error){rejected=String(error.stderr||'').includes('TEXT_REMOVAL_NOT_UNIQUE');}
+      if(!rejected||fs.existsSync(rejectedOutput)||!fs.readFileSync(rejectedSource).equals(rejectedBefore))throw Error(language+' '+kind+' removal not safely rejected.');
+    }
+    console.log(language+' exact logical Unicode OCR removal, pixel preservation and duplicate/missing rejection passed.');
+  }
+
+
   const noOpOutput=path.join(dir,'no-op-text-replacement.pdf');
   const noOpResult=JSON.parse(execFileSync(exe,['replace-text-object',styledSource,noOpOutput,'0','OLD TEXT','OLD TEXT'],{encoding:'utf8'}).trim());
   if(!noOpResult.saved||!noOpResult.styleAuditPassed||!noOpResult.reopenAuditPassed)throw Error('No-op native replacement failed its audit.');
