@@ -5,7 +5,7 @@ on:
       build_run_id:
         description: Build containing the bundled QPDF overlay candidate
         required: true
-        default: '49988982262'
+        default: '49996575601'
         type: string
   push:
     branches:
@@ -23,7 +23,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 240
     env:
-      BUILD_RUN: ${{ inputs.build_run_id || '49988982262' }}
+      BUILD_RUN: ${{ inputs.build_run_id || '49996575601' }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -49,6 +49,7 @@ jobs:
           if ($env:BUILD_RUN -eq '49756275751' -and $run.head_sha -ne '6e5110af8c715fc9893b708b2152de930585a48e') { throw 'Unexpected experimental build revision.' }
           if ($env:BUILD_RUN -eq '49969208428' -and $run.head_sha -ne '4bcddf6d5527336cd62c6f56a21bd014da1d827f') { throw 'Unexpected bounded service candidate revision.' }
           if ($env:BUILD_RUN -eq '49988982262' -and $run.head_sha -ne '03a6413bce4dab21b517ee9e64d7b3c49706ea2e') { throw 'Unexpected #422 candidate revision.' }
+          if ($env:BUILD_RUN -eq '49996575601' -and $run.head_sha -ne '244b329e6d2b68a5bb96e33195b377d4f5790cf6') { throw 'Unexpected #427 candidate revision.' }
           node --check scripts/overlay-capacity-acceptance.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Invalid benchmark syntax.' }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "CANDIDATE_SHA=$($run.head_sha)"
