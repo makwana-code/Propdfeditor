@@ -6,7 +6,7 @@ on:
       build_run_id:
         description: Successful offline Windows build run ID
         required: true
-        default: '49972050344'
+        default: '49978927561'
         type: string
       artifact_name:
         description: Package artifact name (candidate or legacy)
@@ -48,12 +48,12 @@ jobs:
         with:
           name: ${{ inputs.artifact_name || 'propdf-studio-offline-windows-xref64-candidate' }}
           path: installer-artifact
-          run-id: ${{ inputs.build_run_id || '49972050344' }}
+          run-id: ${{ inputs.build_run_id || '49978927561' }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Checkout native smoke and renderer test for selected package
         shell: pwsh
         env:
-          BUILD_RUN: ${{ inputs.build_run_id || '49972050344' }}
+          BUILD_RUN: ${{ inputs.build_run_id || '49978927561' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if ($env:BUILD_RUN -notmatch '^\d+$') { throw "Invalid build run ID." }
@@ -62,6 +62,7 @@ jobs:
           if ($env:BUILD_RUN -eq '49851518337' -and $run.head_sha -ne 'd1c6896ef06e0d42c2e95ed217ddfe2f8a6d1683') { throw 'Unexpected verified #405 source revision.' }
           if ($env:BUILD_RUN -eq '49969208428' -and $run.head_sha -ne '4bcddf6d5527336cd62c6f56a21bd014da1d827f') { throw 'Unexpected verified #410 source revision.' }
           if ($env:BUILD_RUN -eq '49972050344' -and $run.head_sha -ne 'f60b0f368f896b3735fb32b426663517d96726da') { throw 'Unexpected verified #413 source revision.' }
+          if ($env:BUILD_RUN -eq '49978927561' -and $run.head_sha -ne '94726dcb32d9c2abe76702c05ac1ced6bd428767') { throw 'Unexpected verified #414 source revision.' }
           git fetch --no-tags origin $run.head_sha
           if ($LASTEXITCODE -ne 0) { throw "Could not fetch package source revision." }
           git checkout $run.head_sha -- desktop/native/smoke-test.cjs desktop/electron-startup.test.cjs
@@ -70,9 +71,9 @@ jobs:
         shell: pwsh
         env:
           PACKAGE_ARTIFACT: ${{ inputs.artifact_name || 'propdf-studio-offline-windows-xref64-candidate' }}
-          BUILD_RUN: ${{ inputs.build_run_id || '49972050344' }}
+          BUILD_RUN: ${{ inputs.build_run_id || '49978927561' }}
         run: |
-          ./scripts/test-windows-installer.ps1 -PackageDirectory installer-artifact -RequirePatchedRuntime:($env:PACKAGE_ARTIFACT -eq 'propdf-studio-offline-windows-xref64-candidate') -RequireQpdf:($env:BUILD_RUN -eq '49972050344' -or $env:BUILD_RUN -eq '49969208428' -or $env:BUILD_RUN -eq '49851518337' -or $env:BUILD_RUN -eq '49739117726')
+          ./scripts/test-windows-installer.ps1 -PackageDirectory installer-artifact -RequirePatchedRuntime:($env:PACKAGE_ARTIFACT -eq 'propdf-studio-offline-windows-xref64-candidate') -RequireQpdf:($env:BUILD_RUN -eq '49978927561' -or $env:BUILD_RUN -eq '49972050344' -or $env:BUILD_RUN -eq '49969208428' -or $env:BUILD_RUN -eq '49851518337' -or $env:BUILD_RUN -eq '49739117726')
       - name: Upload acceptance results
         if: always()
         uses: actions/upload-artifact@v4

@@ -72,6 +72,14 @@ This is an evidence snapshot, not a general production release certificate. The 
 - [#417](https://github.com/makwana-code/Propdfeditor/actions/runs/49979732312) adds Indic search combining-mark preservation and search/bookmark worker cleanup. Pending runtime acceptance.
 - Native memory acceptance #4 is still executing on #410. No peak job commit values for the large workloads have been verified yet.
 
+## Verified build #414 and repeated large-file acceptance — 17 December 2026
+
+- [Build #414](https://github.com/makwana-code/Propdfeditor/actions/runs/49978927561), source 94726dcb32d9c2abe76702c05ac1ced6bd428767, job 154055042558: all 34 steps successful. [ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49978927561/artifacts/17082641223), 402029371 bytes, SHA-256 0daef01f6b96f029235fccad7373a2f17bde1f0c15d480bc6fc3251ca2532009, expires 2026-12-31T05:00:27Z. Native byte IPC unique English replacement, missing-object rejection, unchanged source and both reopened Indic visual replacement tests passed. Actual Full Editor selection/export gate remains #415. Exact #414 installer acceptance triggered separately.
+- [Memory acceptance #4](https://github.com/makwana-code/Propdfeditor/actions/runs/49969239469), job 154023119097: all 11 steps passed using exact Build #410 (4bcddf6d5527336cd62c6f56a21bd014da1d827f). [Evidence ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49969239469/artifacts/17083090848), SHA-256 ac1ca9ecbcbd260fdd75282488499bf1043947eb72840c77bfd5afeece9415c8.
+- 1 GiB fixture: 1132624187 bytes, 150000 pages; measured QPDF peak job committed bytes 596799488, 596811776, 596783104 across three exports. Elapsed milliseconds 44167, 47081, 46599 respectively.
+- 30 GiB fixture: 32263196270 bytes, 150000 pages; two exports each peaked at 604196864 bytes, elapsed 686684 and 587713 ms. Enforced budget 12884901888 bytes; source hash, geometry, output page count and four unchanged sample pages verified. Both reports passed.
+- These measurements cover bounded additive-text QPDF service job commit, not entire Electron application RAM, arbitrary edits, GUI workloads, or physical Windows hardware. No claim of repeated large-file acceptance on #414 or later; revalidate final release candidate.
+
 ## Still open
 
 - Broader OCR document reconstruction and permanent native original-text removal in Full Editor; fresh image-only multilingual edited-text and reopened visual Unicode replacement passed in #413.
