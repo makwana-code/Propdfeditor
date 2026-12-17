@@ -862,6 +862,54 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.match(execFileSync(nativeExe,['text',bridgeOutput,'1'],{encoding:'utf8'}),/PAGE TWO/);
   assert.deepEqual(await fs.readFile(fixture),bridgeSource);
   console.log('Full Editor native byte bridge unique English replacement, missing-object rejection and source preservation passed.');
+
+  // Exercise the Full Editor's real UI route, not just the IPC method.
+  // A visual overlay would still leave PAGE ONE searchable and must fail.
+  const nativeUiSource=save('native-full-editor-source.pdf');
+  await fs.copyFile(fixture,nativeUiSource);
+  await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',nativeUiSource);
+  const nativeUiExport=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};
+    await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('native-full-editor-source.pdf · 2 pages.'),'Native UI source not ready');
+    const home=await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Home'),'Home tab unavailable');
+    home.click();
+    const edit=await wait(()=>{const b=document.querySelector('[data-tool="Edit Text"] button');return b&&!b.disabled?b:null;},'Edit Text unavailable');
+    edit.click();
+    const hit=await wait(()=>[...document.querySelectorAll('.source-text-hit')].find(el=>/^Original text:\s*PAGE ONE\b/.test(el.title)&&el.getBoundingClientRect().width>0),'Native source text unavailable');
+    hit.click();
+    const area=await wait(()=>document.querySelector('.pdf-annotation textarea'),'Native UI text area unavailable');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(area,'PAGE NEW');
+    area.dispatchEvent(new Event('input',{bubbles:true}));
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const done=await wait(()=>area.closest('.pdf-annotation')?.querySelector('.text-edit-done'),'Native UI Done unavailable');
+    done.click();
+    await wait(()=>!document.querySelector('.pdf-annotation textarea')&&[...document.querySelectorAll('.committed-text')].some(el=>el.textContent==='PAGE NEW'),'Native UI replacement not committed');
+    const convert=await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Convert'),'Convert tab unavailable');
+    convert.click();
+    const download=await wait(()=>{const b=document.querySelector('[data-tool="Download"] button');return b&&!b.disabled?b:null;},'Native UI download unavailable');
+    const previousUrl=document.querySelector('.download-retry-link')?.href;
+    download.click();
+    const url=await wait(()=>{const a=document.querySelector('.download-retry-link');return a?.download==='native-full-editor-source-edited.pdf'&&a.href!==previousUrl?a.href:null;},'Native UI fresh export unavailable');
+    const status=document.querySelector('.studio-statusbar')?.textContent||'';
+    if(/original native text may remain searchable/i.test(status))throw Error('Supported unique English object fell back to visual masking: '+status);
+    const bytes=new Uint8Array(await (await fetch(url)).arrayBuffer());
+    if(bytes.length<100||bytes.length>25*1024*1024)throw Error('Unexpected native UI PDF size');
+    let binary='';for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
+    return btoa(binary);
+  }.toString()+')()',180000);
+  const nativeUiOutput=save('native-full-editor-result.pdf');
+  await fs.writeFile(nativeUiOutput,Buffer.from(nativeUiExport,'base64'));
+  assert.equal(JSON.parse(execFileSync(nativeExe,['info',nativeUiOutput],{encoding:'utf8'})).pageCount,2);
+  const nativeUiText=execFileSync(nativeExe,['text',nativeUiOutput,'0'],{encoding:'utf8'});
+  assert.match(nativeUiText,/PAGE NEW/);assert.doesNotMatch(nativeUiText,/PAGE ONE/,'Visual masking is not native original-text replacement');
+  assert.match(execFileSync(nativeExe,['text',nativeUiOutput,'1'],{encoding:'utf8'}),/PAGE TWO/);
+  const nativeUiBeforePpm=save('native-ui-before.ppm'),nativeUiAfterPpm=save('native-ui-after.ppm');
+  execFileSync(nativeExe,['render',nativeUiSource,'1',nativeUiBeforePpm]);
+  execFileSync(nativeExe,['render',nativeUiOutput,'1',nativeUiAfterPpm]);
+  assert.deepEqual(await fs.readFile(nativeUiAfterPpm),await fs.readFile(nativeUiBeforePpm),'Unedited page pixels changed');
+  assert.deepEqual(await fs.readFile(nativeUiSource),bridgeSource,'Full Editor source file changed');
+  console.log('Full Editor real UI native original-text removal, unchanged second page pixels, and source preservation passed.');
+
   await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',scanPdf);
   const fullEditorResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
     const delay=()=>new Promise(r=>setTimeout(r,100));
