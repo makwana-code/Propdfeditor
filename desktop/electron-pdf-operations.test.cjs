@@ -1489,11 +1489,8 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   for(const ext of ['docx','xlsx']){
     const output=save('verified-office.'+ext);
     await fs.writeFile(output,Buffer.from(officeFiles[ext],'base64'));
-    const reader=String.raw`$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip=[IO.Compression.ZipFile]::OpenRead($env:PROPDF_OFFICE_TEST_PATH); try { $parts=@{}; foreach($entry in $zip.Entries){$stream=$entry.Open();$reader=[IO.StreamReader]::new($stream);try{$raw=$reader.ReadToEnd();if($entry.FullName -match '\.(xml|rels)
-
-});
-){$null=[xml]$raw};$parts[$entry.FullName]=$raw}finally{$reader.Dispose()}}; $parts | ConvertTo-Json -Compress -Depth 4 } finally {$zip.Dispose()}`;
-    const parts=JSON.parse(execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',reader],{encoding:'utf8',env:{...process.env,PROPDF_OFFICE_TEST_PATH:output}}));
+    const reader=String.raw`$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip=[IO.Compression.ZipFile]::OpenRead($env:PROPDF_OFFICE_TEST_PATH); try { $parts=@{}; foreach($entry in $zip.Entries){$stream=$entry.Open();$reader=[IO.StreamReader]::new($stream);try{$raw=$reader.ReadToEnd();if($entry.FullName.EndsWith('.xml') -or $entry.FullName.EndsWith('.rels')){$null=[xml]$raw};$parts[$entry.FullName]=$raw}finally{$reader.Dispose()}}; $parts | ConvertTo-Json -Compress -Depth 4 } finally {$zip.Dispose()}`;
+    const parts=JSON.parse(execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(reader,'utf16le').toString('base64')],{encoding:'utf8',env:{...process.env,PROPDF_OFFICE_TEST_PATH:output}}));
     assert.ok(parts['[Content_Types].xml']&&parts['_rels/.rels'],'Missing OOXML package metadata');
     const content=parts[ext==='docx'?'word/document.xml':'xl/worksheets/sheet1.xml'];
     assert.ok(content,ext+' missing main document/worksheet');
