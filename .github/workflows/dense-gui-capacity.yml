@@ -1,0 +1,103 @@
+name: ProPDF Studio Dense GUI Capacity Acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Build containing the bundled QPDF overlay candidate
+        required: true
+        default: '50015618619'
+        type: string
+  push:
+    branches:
+      - feature/offline-30gb-150k-pages
+    paths:
+      - '.github/workflows/dense-gui-capacity.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dense-gui-capacity-acceptance
+  cancel-in-progress: false
+jobs:
+  gui-capacity:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    env:
+      BUILD_RUN: ${{ inputs.build_run_id || '50015618619' }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify exact candidate build and wait for successful packaging
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:BUILD_RUN -notmatch '^\d+$') { throw 'Invalid build run ID.' }
+          $deadline = (Get-Date).AddMinutes(120)
+          do {
+            $run = gh api "repos/${{ github.repository }}/actions/runs/$env:BUILD_RUN" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $run.name -ne 'ProPDF Studio Offline Windows Build' -or $run.head_branch -ne 'feature/offline-30gb-150k-pages') { throw 'Unexpected package build.' }
+            if ($run.status -eq 'completed') { break }
+            if ((Get-Date) -ge $deadline) { throw 'Candidate build has not finished; no acceptance claim.' }
+            Start-Sleep -Seconds 30
+          } while ($true)
+          if ($run.conclusion -ne 'success') { throw 'Candidate build failed; no acceptance claim.' }
+          if ($env:BUILD_RUN -eq '49756275751' -and $run.head_sha -ne '6e5110af8c715fc9893b708b2152de930585a48e') { throw 'Unexpected experimental build revision.' }
+          if ($env:BUILD_RUN -eq '49969208428' -and $run.head_sha -ne '4bcddf6d5527336cd62c6f56a21bd014da1d827f') { throw 'Unexpected bounded service candidate revision.' }
+          if ($env:BUILD_RUN -eq '49988982262' -and $run.head_sha -ne '03a6413bce4dab21b517ee9e64d7b3c49706ea2e') { throw 'Unexpected #422 candidate revision.' }
+          if ($env:BUILD_RUN -eq '50015618619' -and $run.head_sha -ne 'b4ec08cc0227d9a5fd1104a2695021911c51ec3c') { throw 'Unexpected #432 candidate revision.' }
+          node --check scripts/dense-gui-acceptance.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid benchmark syntax.' }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "CANDIDATE_SHA=$($run.head_sha)"
+      - name: Download verified candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: propdf-studio-offline-windows-xref64-candidate
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: candidate
+      - name: Verify manifest and install exact candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = @(Get-ChildItem -LiteralPath candidate -File -Filter '*Setup*.exe')
+          if ($setup.Count -ne 1) { throw 'Expected one installer.' }
+          $manifest = @(Get-Content -LiteralPath candidate/SHA256SUMS.txt | Where-Object { $_.EndsWith('  ' + $setup[0].Name) })
+          if ($manifest.Count -ne 1 -or $manifest[0] -notmatch '^([0-9a-fA-F]{64})  ') { throw 'Missing checksum entry.' }
+          $expected = $Matches[1]
+          if ((Get-FileHash -LiteralPath $setup[0].FullName -Algorithm SHA256).Hash -ne $expected) { throw 'Installer checksum mismatch.' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'propdf-gui-installed'
+          $p = Start-Process -FilePath $setup[0].FullName -ArgumentList "/S /D=$installDir" -PassThru
+          if (!$p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; throw 'Install timeout.' }
+          if ($p.ExitCode -ne 0) { throw 'Install failed.' }
+          $bin = Join-Path $installDir 'resources/app.asar.unpacked/native/bin'
+          $native = Join-Path $bin 'propdf-native.exe'
+          $dll = Join-Path $bin 'pdfium.dll'
+          $provenance = Get-Content -LiteralPath candidate/runtime-provenance.json -Raw | ConvertFrom-Json
+          if (!(Test-Path -LiteralPath $native) -or $provenance.validationRun -ne 49521763941 -or (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ne $provenance.dllSha256) { throw 'Native runtime identity mismatch.' }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PROPDF_NATIVE_EXE=$native"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PROPDF_PACKAGED_EXE=$(Join-Path $installDir 'ProPDF Studio Offline.exe')"
+      - name: Exercise installed GUI on combined dense fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scratch = $null
+          foreach ($dir in (@($env:RUNNER_TEMP,$env:GITHUB_WORKSPACE) | Select-Object -Unique)) {
+            $drive = (Get-Item -LiteralPath $dir).PSDrive
+            if ($null -ne $drive.Free -and $drive.Free -ge ([long]32 * 1GB)) { $scratch = $dir; break }
+          }
+          if (!$scratch) { throw 'Insufficient disk space for dense GUI fixture.' }
+          $env:PROPDF_BENCHMARK_DIR = $scratch
+          node scripts/dense-gui-acceptance.cjs | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'dense-gui-result.log')
+          if ($LASTEXITCODE -ne 0) { throw 'Dense GUI acceptance failed.' }
+      - name: Upload GUI acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dense-gui-capacity-evidence
+          path: ${{ runner.temp }}/dense-gui-result.log
+          if-no-files-found: warn
