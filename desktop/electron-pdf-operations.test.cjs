@@ -1445,4 +1445,94 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.deepEqual(closed,{concurrent:[true,true],again:true,rejected:true});
   console.log('Duplicate and concurrent PDF session close passed; closed sessions cannot be read.');
 
+  // Independently exercise actual full-editor Office downloads and timed
+  // IndexedDB autosave, using a clean profile and an unchanged local source.
+  await killTree(child);
+  const officeProfile=save('office-autosave-profile');
+  const officeSource=save('office-autosave-source.pdf');
+  await fs.copyFile(fixture,officeSource);
+  const originalOfficeSource=await fs.readFile(officeSource);
+  child=launchElectron(officeProfile,officeSource,[]);
+  page=await waitForPage(child);
+  const sourcePicker='input[type="file"][accept="application/pdf,.pdf"]:not([multiple])';
+  await setBrowserFile(page.webSocketDebuggerUrl,sourcePicker,officeSource);
+  const officeFiles=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const wait=async(fn,label)=>{for(let i=0;i<600;i++){const result=fn();if(result)return result;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-1000));};
+    await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('office-autosave-source.pdf · 2 pages.'),'Office source not ready');
+    const convert=await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Convert'),'Convert tab missing');
+    convert.click();
+    const files={};
+    const originalClick=HTMLAnchorElement.prototype.click;
+    try{
+      for(const [tool,ext] of [['PDF to Word','docx'],['PDF to Excel','xlsx']]){
+        let pending;
+        HTMLAnchorElement.prototype.click=function(){
+          if(this.download==='office-autosave-source.'+ext&&this.href.startsWith('blob:')){
+            pending=fetch(this.href).then(r=>r.arrayBuffer());return;
+          }
+          return originalClick.call(this);
+        };
+        const button=await wait(()=>{const b=document.querySelector('[data-tool="'+tool+'"] button');return b&&!b.disabled?b:null;},tool+' button unavailable');
+        button.click();
+        await wait(()=>pending,tool+' did not produce a downloadable blob');
+        const bytes=new Uint8Array(await pending);
+        await wait(()=>!button.disabled,tool+' did not finish');
+        if(bytes.length<200||bytes.length>5*1024*1024)throw Error(tool+' unexpected output size '+bytes.length);
+        let raw='';for(let i=0;i<bytes.length;i+=16384)raw+=String.fromCharCode(...bytes.subarray(i,i+16384));
+        files[ext]=btoa(raw);
+      }
+    }finally{HTMLAnchorElement.prototype.click=originalClick;}
+    return files;
+  }.toString()+')()',180000);
+  // Use Windows/.NET ZIP and XML readers, independently of the application's
+  // OOXML generator, to check actual exported content and package relationships.
+  for(const ext of ['docx','xlsx']){
+    const output=save('verified-office.'+ext);
+    await fs.writeFile(output,Buffer.from(officeFiles[ext],'base64'));
+    const reader=String.raw`$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip=[IO.Compression.ZipFile]::OpenRead($env:PROPDF_OFFICE_TEST_PATH); try { $parts=@{}; foreach($entry in $zip.Entries){$stream=$entry.Open();$reader=[IO.StreamReader]::new($stream);try{$raw=$reader.ReadToEnd();if($entry.FullName -match '\.(xml|rels)
+
+});
+){$null=[xml]$raw};$parts[$entry.FullName]=$raw}finally{$reader.Dispose()}}; $parts | ConvertTo-Json -Compress -Depth 4 } finally {$zip.Dispose()}`;
+    const parts=JSON.parse(execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',reader],{encoding:'utf8',env:{...process.env,PROPDF_OFFICE_TEST_PATH:output}}));
+    assert.ok(parts['[Content_Types].xml']&&parts['_rels/.rels'],'Missing OOXML package metadata');
+    const content=parts[ext==='docx'?'word/document.xml':'xl/worksheets/sheet1.xml'];
+    assert.ok(content,ext+' missing main document/worksheet');
+    assert.match(content,/PAGE ONE/);assert.match(content,/PAGE TWO/);
+    assert.ok(content.indexOf('PAGE ONE')<content.indexOf('PAGE TWO'),ext+' page order incorrect');
+    if(ext==='docx'){assert.match(content,/<w:t\b/);assert.match(parts['_rels/.rels'],/word\/document.xml/);}
+    else{assert.match(content,/<c\b[^>]*t="inlineStr"/);assert.ok(parts['xl/workbook.xml']&&parts['xl/_rels/workbook.xml.rels']);assert.match(parts['xl/_rels/workbook.xml.rels'],/worksheets\/sheet1.xml/);}
+    console.log(ext+' actual UI conversion output ZIP/XML structure, source text and page order passed.');
+  }
+  const savedJournal=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const wait=async(fn,label)=>{for(let i=0;i<600;i++){const result=await fn();if(result)return result;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-1000));};
+    const home=await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Home'),'Home tab unavailable');home.click();
+    const edit=await wait(()=>{const b=document.querySelector('[data-tool="Edit Text"] button');return b&&!b.disabled?b:null;},'Edit Text unavailable');edit.click();
+    const hit=await wait(()=>[...document.querySelectorAll('.source-text-hit')].find(el=>/^Original text:\s*PAGE ONE\b/.test(el.title)&&el.getBoundingClientRect().width>0),'Autosave source text missing');hit.click();
+    const area=await wait(()=>document.querySelector('.pdf-annotation textarea'),'Autosave edit field missing');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(area,'AUTOSAVE RECOVERY TOKEN');
+    area.dispatchEvent(new Event('input',{bubbles:true}));
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const done=await wait(()=>area.closest('.pdf-annotation')?.querySelector('.text-edit-done'),'Autosave edit Done missing');done.click();
+    await wait(()=>!document.querySelector('.pdf-annotation textarea')&&[...document.querySelectorAll('.committed-text')].some(el=>el.textContent==='AUTOSAVE RECOVERY TOKEN'),'Autosave edit did not commit');
+    const read=()=>new Promise((resolve,reject)=>{const req=indexedDB.open('propdf-offline-journal-v1',1);req.onerror=()=>reject(req.error);req.onsuccess=()=>{const db=req.result;const tx=db.transaction('journals','readonly');const query=tx.objectStore('journals').getAll();query.onsuccess=()=>resolve(query.result);query.onerror=()=>reject(query.error);tx.oncomplete=()=>db.close();};});
+    const record=await wait(async()=>{const records=await read();return records.find(r=>r.key.startsWith('office-autosave-source.pdf|')&&JSON.stringify(r.snapshot.annotations).includes('AUTOSAVE RECOVERY TOKEN'));},'Timed autosave did not persist edit');
+    return {key:record.key,annotations:record.snapshot.annotations.length};
+  }.toString()+')()',120000);
+  assert.ok(savedJournal.annotations>0);
+  assert.deepEqual(await fs.readFile(officeSource),originalOfficeSource,'Autosave must not overwrite source');
+  await killTree(child);
+  child=launchElectron(officeProfile,officeSource,[]);
+  page=await waitForPage(child);
+  // Accept the real recovery prompt without blocking the automated CDP session.
+  await evaluate(page.webSocketDebuggerUrl,'(()=>{window.__autosavePrompt="";window.confirm=message=>{window.__autosavePrompt=String(message);return true;};return true;})()');
+  await setBrowserFile(page.webSocketDebuggerUrl,sourcePicker,officeSource);
+  const restored=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    for(let i=0;i<600;i++){if(String(window.__autosavePrompt).includes('A local autosave was found')&&[...document.querySelectorAll('.committed-text')].some(el=>el.textContent==='AUTOSAVE RECOVERY TOKEN'))return true;await new Promise(r=>setTimeout(r,100));}
+    throw Error('Autosave recovery after abrupt restart failed: '+document.body.innerText.slice(-1000));
+  }.toString()+')()',90000);
+  assert.equal(restored,true);
+  assert.deepEqual(await fs.readFile(officeSource),originalOfficeSource);
+  console.log('Full Editor timed IndexedDB autosave, abrupt restart, recovery prompt and recovered edit/source preservation passed.');
+
+
 });
