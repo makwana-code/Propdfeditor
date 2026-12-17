@@ -1593,6 +1593,74 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.deepEqual(await fs.readFile(nativeFeaturesSource),nativeFeaturesBefore);
   console.log('Native merge output page count, selected input order, text and source preservation passed; UI merge dialog not covered.');
 
+  await killTree(child);
+  const uiSource=save('remaining-ui-source.pdf');
+  await fs.copyFile(fixture,uiSource);
+  const uiBefore=await fs.readFile(uiSource);
+  child=launchElectron(save('remaining-ui-profile'),uiSource,[]);
+  page=await waitForPage(child);
+  await setBrowserFile(page.webSocketDebuggerUrl,sourcePicker,uiSource);
+  const uiResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const wait=async(fn,label)=>{for(let i=0;i<300;i++){const result=fn();if(result)return result;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-1200));};
+    const frame=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const tab=async(name)=>{const b=await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()===name),'Missing '+name+' tab');b.click();await frame();};
+    const tool=async(name)=>{const b=await wait(()=>{const b=document.querySelector('[data-tool="'+name+'"] button');return b&&!b.disabled?b:null;},'Missing '+name);b.click();await frame();};
+    const stage=()=>document.querySelector('.continuous-page-stage[data-page="1"],.pdf-page-stage');
+    const clickPage=(x,y)=>{const s=stage(),r=s.getBoundingClientRect();s.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.left+x*r.width,clientY:r.top+y*r.height}));};
+    const keys=(key,ctrlKey=true)=>{document.activeElement?.blur();document.body.dispatchEvent(new KeyboardEvent('keydown',{key,ctrlKey,bubbles:true,cancelable:true}));};
+    const boxes=()=>[...stage().querySelectorAll('.pdf-annotation')].filter(el=>!el.classList.contains('pdf-whiteout'));
+    const selected=()=>stage().querySelector('.pdf-annotation.selected');
+    await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('remaining-ui-source.pdf · 2 pages.')&&stage()?.querySelector('canvas')?.width,'UI source unavailable');
+    await tab('Home');await tool('Add Text');clickPage(.12,.12);
+    await wait(()=>selected()?.textContent.includes('Type here'),'Text object was not created');
+    const id=selected().dataset.annotationId;
+    selected().querySelector('.committed-text').click();
+    const input=await wait(()=>selected()?.querySelector('textarea'),'Text editing unavailable');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'UI FEATURE TOKEN');
+    input.dispatchEvent(new Event('input',{bubbles:true}));await frame();
+    selected().querySelector('.text-edit-done').click();
+    await wait(()=>selected()?.querySelector('.committed-text')?.textContent==='UI FEATURE TOKEN','Text not committed');
+    const boldBefore=selected().style.fontWeight;
+    keys('b');
+    await wait(()=>selected()?.style.fontWeight!==boldBefore,'Ctrl+B did not toggle bold');
+    for(const [title,prop,expected] of [['italic','fontStyle','italic'],['underline','textDecoration','underline']]){
+      const b=await wait(()=>{const e=document.querySelector('.studio-font-buttons button[title="'+title+'"]');return e&&!e.disabled?e:null;},title+' unavailable');
+      if(b.getAttribute('aria-pressed')!=='true')b.click();
+      await wait(()=>selected()?.style[prop].includes(expected),title+' did not reach rendered text');
+    }
+    window.getSelection()?.removeAllRanges();
+    keys('c');await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('Text box copied'),'Ctrl+C did not copy object');
+    keys('v');await wait(()=>boxes().length===2&&selected()?.dataset.annotationId!==id,'Ctrl+V did not create a distinct object');
+    const clone=selected().dataset.annotationId;
+    if(selected().querySelector('.committed-text')?.textContent!=='UI FEATURE TOKEN')throw Error('Copied text differs');
+    if(selected().style.fontStyle!=='italic'||!selected().style.textDecoration.includes('underline'))throw Error('Copied formatting differs');
+    const layer=async(label)=>{const b=await wait(()=>[...document.querySelectorAll('.studio-layer-actions button')].find(e=>e.textContent.includes(label)&&!e.disabled),label+' unavailable');b.click();await frame();};
+    await layer('Send to Back');await wait(()=>boxes()[0]?.dataset.annotationId===clone,'Back layer order incorrect');
+    await layer('Bring to Front');await wait(()=>boxes().at(-1)?.dataset.annotationId===clone,'Front layer order incorrect');
+    keys('Delete',false);await wait(()=>boxes().length===1,'Delete shortcut failed');
+    keys('z');await wait(()=>boxes().length===2,'Ctrl+Z did not restore deleted object');
+    await tab('Home');await tool('Comment');
+    const prompt=window.prompt;window.prompt=()=> 'UI CONNECTOR TEST';
+    try{clickPage(.72,.25);}finally{window.prompt=prompt;}
+    await wait(()=>stage()?.querySelector('.comment-note')?.textContent.includes('UI CONNECTOR TEST'),'Comment not created');
+    await wait(()=>stage()?.querySelector('.comment-connectors path[stroke-dasharray]')||stage()?.querySelector('[aria-label="Drag dotted comment connector"]'),'Connector not rendered');
+    await tab('Edit');await tool('Hand / Move');
+    const surface=stage().querySelector('canvas'),scroll=stage().closest('.studio-scroll');
+    const r=surface.getBoundingClientRect(),x=r.left+r.width*.8,y=r.top+r.height*.8;
+    const transformTarget=stage().closest('.continuous-pages')||stage();
+    const before=transformTarget.style.transform;
+    surface.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerId:91,button:0,buttons:1,clientX:x,clientY:y}));
+    await frame();
+    scroll.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:91,buttons:1,clientX:x+35,clientY:y+22}));
+    await wait(()=>transformTarget.style.transform!==before,'Pan did not move page view');
+    scroll.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerId:91,button:0,clientX:x+35,clientY:y+22}));
+    return true;
+  }.toString()+')()',180000);
+  assert.equal(uiResult,true);
+  console.log('Full Editor formatting UI, object clipboard shortcuts, layer ordering, Delete/undo, comment connector and pan acceptance passed.');
+  assert.deepEqual(await fs.readFile(uiSource),uiBefore);
+
+
 
 
 });
