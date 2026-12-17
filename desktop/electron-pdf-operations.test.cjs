@@ -1133,6 +1133,76 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.deepEqual(await fs.readFile(batchScan),batchSourceBefore);
   console.log('Actual Full Editor selected sparse/single-block OCR batches retain both pages, reject invalid ranges and preserve source pixels.');
 
+  // Automatic page layout must handle actual image-only columns, not merely
+  // pass a line grouping helper. Use distinct tokens in separate columns.
+  const columnReference=[['ALPHA PUMP','BRAVO VALVE','CHARLIE MOTOR','DELTA SENSOR'],['OMEGA TANK','SIGMA FILTER','GAMMA FLOW','KAPPA LEVEL']];
+  const columnRaster=await evaluate(page.webSocketDebuggerUrl,'('+async function(columns){
+    await document.fonts.ready;
+    const canvas=document.createElement('canvas');canvas.width=1200;canvas.height=800;
+    const ctx=canvas.getContext('2d',{willReadFrequently:true});
+    ctx.fillStyle='#ffffff';ctx.fillRect(0,0,1200,800);
+    ctx.fillStyle='#000000';ctx.font='48px Arial, sans-serif';ctx.textBaseline='alphabetic';
+    for(let c=0;c<columns.length;c++)for(let r=0;r<columns[c].length;r++)ctx.fillText(columns[c][r],c?680:40,130+r*130);
+    const rgba=ctx.getImageData(0,0,1200,800).data,rgb=new Uint8Array(1200*800*3);
+    for(let a=0,b=0;a<rgba.length;a+=4){rgb[b++]=rgba[a];rgb[b++]=rgba[a+1];rgb[b++]=rgba[a+2];}
+    let binary='';for(let i=0;i<rgb.length;i+=16384)binary+=String.fromCharCode(...rgb.subarray(i,i+16384));
+    return btoa(binary);
+  }.toString()+')('+JSON.stringify(columnReference)+')',30000);
+  const columnScan=save('automatic-column-scan.pdf');
+  makeScannedPdf(Buffer.concat([Buffer.from('P6\n1200 800\n255\n','ascii'),Buffer.from(columnRaster,'base64')]),columnScan);
+  const columnOriginal=await fs.readFile(columnScan);
+  assert.equal(execFileSync(nativeExe,['text',columnScan,'0'],{encoding:'utf8'}).trim(),'','Column fixture must be image-only');
+  await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',columnScan);
+  const columnResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(columns){
+    const wait=async(check,label)=>{for(let i=0;i<900;i++){const v=check();if(v)return v;const status=document.querySelector('.studio-statusbar')?.textContent||'';if(/OCR failed:/i.test(status))throw Error(status);await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};
+    const status=()=>document.querySelector('.studio-statusbar')?.textContent||'';
+    await wait(()=>status().includes('automatic-column-scan.pdf · 1 pages.'),'Column scan not ready');
+    const tab=await wait(()=>[...document.querySelectorAll('.side-tab')].find(b=>b.textContent.trim()==='OCR'&&!b.disabled),'OCR tab unavailable');tab.click();
+    const setSelect=(element,value)=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(element,value);element.dispatchEvent(new Event('change',{bubbles:true}));};
+    setSelect(await wait(()=>document.querySelector('.ocr-panel select'),'Language missing'),'eng');
+    const layout=await wait(()=>document.querySelector('[aria-label="Full editor OCR page layout"]'),'Layout selector missing');
+    setSelect(layout,'3');
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    if(layout.value!=='3')throw Error('Automatic layout not selected');
+    const run=await wait(()=>{const b=document.querySelector('.ocr-run-button');return b&&!b.disabled?b:null;},'OCR run unavailable');run.click();
+    await wait(()=>/OCR complete: 1 pages recognized\. [1-9]\d* words/.test(status()),'Column OCR failed');
+    const close=await wait(()=>[...document.querySelectorAll('.ocr-original-pane button')].find(b=>b.textContent.trim()==='Close comparison'),'Comparison close unavailable');
+    close.click();
+    const hits=await wait(()=>{
+      const values=[...document.querySelectorAll('.source-text-hit')].map(el=>({text:el.textContent.trim().toUpperCase(),x:parseFloat(el.style.left)/100,w:parseFloat(el.style.width)/100})).filter(v=>v.text&&Number.isFinite(v.x)&&Number.isFinite(v.w));
+      return values.some(v=>v.text.includes('ALPHA'))&&values.some(v=>v.text.includes('OMEGA'))?values:null;
+    },'Column OCR geometry unavailable');
+    for(let c=0;c<columns.length;c++){
+      const other=columns[1-c].map(line=>line.split(' ')[0]);
+      for(const line of columns[c]){
+        const token=line.split(' ')[0],hit=hits.find(v=>v.text.includes(token));
+        if(!hit)throw Error('Missing positioned token '+token);
+        if(c===0?(hit.x>=.50||hit.x+hit.w>.56):hit.x<.50)throw Error('Wrong column position '+JSON.stringify(hit));
+        if(other.some(t=>hit.text.includes(t)))throw Error('Cross-column merged region '+hit.text);
+      }
+    }
+    setSelect(layout,'11');await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const convert=await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Convert'),'Convert unavailable');convert.click();
+    const download=await wait(()=>{const b=document.querySelector('[data-tool="Download"] button');return b&&!b.disabled?b:null;},'Download unavailable');
+    const prior=document.querySelector('.download-retry-link')?.href;download.click();
+    const url=await wait(()=>{const a=document.querySelector('.download-retry-link');return a?.download==='automatic-column-scan-edited.pdf'&&a.href!==prior?a.href:null;},'Column export unavailable');
+    const bytes=new Uint8Array(await(await fetch(url)).arrayBuffer());let binary='';
+    for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
+    return {encoded:btoa(binary),hits};
+  }.toString()+')('+JSON.stringify(columnReference)+')',240000);
+  const columnOutput=save('automatic-column-searchable.pdf');
+  await fs.writeFile(columnOutput,Buffer.from(columnResult.encoded,'base64'));
+  assert.equal(JSON.parse(execFileSync(nativeExe,['info',columnOutput],{encoding:'utf8'})).pageCount,1);
+  const columnText=execFileSync(nativeExe,['text',columnOutput,'0'],{encoding:'utf8'}).toUpperCase().replace(/\s+/g,' ');
+  const expectedTokens=columnReference.flat().flatMap(line=>line.split(' '));
+  for(const token of expectedTokens)assert.ok(columnText.includes(token),'Searchable column export missing '+token+': '+columnText);
+  const columnBefore=save('column-before.ppm'),columnAfter=save('column-after.ppm');
+  execFileSync(nativeExe,['render',columnScan,'0',columnBefore]);execFileSync(nativeExe,['render',columnOutput,'0',columnAfter]);
+  assert.deepEqual(await fs.readFile(columnBefore),await fs.readFile(columnAfter),'Searchable column OCR changed source artwork');
+  assert.deepEqual(await fs.readFile(columnScan),columnOriginal,'Column OCR modified the original PDF');
+  console.log('Actual automatic-layout image-only OCR: all '+expectedTokens.length+' reference tokens searchable, separate positioned columns and original pixels preserved.');
+
+
   // Actual multilingual searchable export with no user-selected fonts.
   // Visible edits later in this test still load locally installed Unicode fonts.
   // Independently reopen searchable output and compare text and page pixels.
