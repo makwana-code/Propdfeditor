@@ -875,6 +875,30 @@ ipcMain.handle('desktop:replace-text-bytes', async (event,bytes,pageIndex,origin
   }finally{await fs.rm(folder,{recursive:true,force:true}).catch(()=>{});}
 });
 
+// Remove one exact, uniquely decoded top-level object from an isolated copy.
+// No general redaction guarantee: hidden images and other PDF objects remain.
+ipcMain.handle('desktop:remove-unique-text-bytes', async(event,bytes,pageIndex,original)=>{
+  assertTrustedSender(event);
+  const limit=100*1024*1024;
+  if(!(bytes instanceof Uint8Array)||bytes.byteLength<100||bytes.byteLength>limit||Buffer.from(bytes.subarray(0,5)).toString('ascii')!=='%PDF-')throw Error('Native removal requires a PDF up to 100 MiB.');
+  if(!Number.isSafeInteger(pageIndex)||pageIndex<0)throw Error('Invalid page index.');
+  if(typeof original!=='string'||!original.trim()||original.length>1000||/[\p{Cc}\p{Cs}]/u.test(original))throw Error('Invalid original Unicode text.');
+  const folder=await fs.mkdtemp(path.join(app.getPath('temp'),'propdf-remove-'));
+  const input=path.join(folder,'input.pdf'),output=path.join(folder,'output.pdf');
+  try{
+    await fs.writeFile(input,bytes,{flag:'wx',mode:0o600});
+    const info=JSON.parse(await runNativeEngine(['info',input]));
+    if(pageIndex>=info.pageCount)throw Error('Page index outside PDF.');
+    const audit=JSON.parse(await runNativeEngine(['remove-unique-text-object',input,output,String(pageIndex),original]));
+    if(!audit.saved||!audit.uniqueObjectRemoved||!audit.reopenAuditPassed)throw Error('Native object removal audit failed.');
+    const stat=await fs.stat(output);
+    if(!stat.isFile()||stat.size<100||stat.size>limit)throw Error('Native removal output exceeds transfer limits.');
+    const out=await fs.readFile(output);
+    if(out.subarray(0,5).toString('ascii')!=='%PDF-')throw Error('Invalid native removal output.');
+    return new Uint8Array(out);
+  }finally{await fs.rm(folder,{recursive:true,force:true}).catch(()=>{});}
+});
+
 ipcMain.handle('desktop:replace-text-object', async (event, documentId, pageIndex, original, text) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');

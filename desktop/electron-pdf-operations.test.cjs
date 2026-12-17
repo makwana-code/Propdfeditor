@@ -863,6 +863,27 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.deepEqual(await fs.readFile(fixture),bridgeSource);
   console.log('Full Editor native byte bridge unique English replacement, missing-object rejection and source preservation passed.');
 
+  const removalBridgeResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(encoded){
+    const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+    const result=await window.proPdfDesktop.removeUniqueTextBytes(bytes,0,'PAGE ONE');
+    let missing=false,invalid=false;
+    try{await window.proPdfDesktop.removeUniqueTextBytes(bytes,0,'MISSING TOKEN');}catch{missing=true;}
+    try{await window.proPdfDesktop.removeUniqueTextBytes(bytes,-1,'PAGE ONE');}catch{invalid=true;}
+    let binary='';for(let i=0;i<result.length;i+=16384)binary+=String.fromCharCode(...result.subarray(i,i+16384));
+    return {encoded:btoa(binary),missing,invalid};
+  }.toString()+')('+JSON.stringify(bridgeSource.toString('base64'))+')',90000);
+  assert.ok(removalBridgeResult.missing&&removalBridgeResult.invalid);
+  const removalBridgeOutput=save('full-editor-native-removal-bridge.pdf');
+  await fs.writeFile(removalBridgeOutput,Buffer.from(removalBridgeResult.encoded,'base64'));
+  assert.doesNotMatch(execFileSync(nativeExe,['text',removalBridgeOutput,'0'],{encoding:'utf8'}),/PAGE ONE/);
+  assert.match(execFileSync(nativeExe,['text',removalBridgeOutput,'1'],{encoding:'utf8'}),/PAGE TWO/);
+  const removalBridgeBefore=save('removal-bridge-before.ppm'),removalBridgeAfter=save('removal-bridge-after.ppm');
+  execFileSync(nativeExe,['render',fixture,'1',removalBridgeBefore]);
+  execFileSync(nativeExe,['render',removalBridgeOutput,'1',removalBridgeAfter]);
+  assert.deepEqual(await fs.readFile(removalBridgeAfter),await fs.readFile(removalBridgeBefore));
+  assert.deepEqual(await fs.readFile(fixture),bridgeSource);
+  console.log('Full Editor native removal IPC rejects missing/invalid targets and preserves untouched page pixels and source.');
+
   // Exercise the Full Editor's real UI route, not just the IPC method.
   // A visual overlay would still leave PAGE ONE searchable and must fail.
   const nativeUiSource=save('native-full-editor-source.pdf');

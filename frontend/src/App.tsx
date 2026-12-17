@@ -4080,6 +4080,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
     try {
       let sourceBytes = document.bytes.slice(0);
       let nativeEditsApplied = false;
+      let nativeObjectRemoved=false;
       const originalEdits = annotations.filter(item => item.coverOriginal && item.sourceRect && item.originalText && !item.ocrRebuilt);
       // Only use the audited native byte route for a single unchanged-style,
       // unmoved source object. Other edits retain the existing visual fallback.
@@ -4101,6 +4102,25 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           nativeEditsApplied=true;
         }catch{
           setStatus('Native replacement unavailable for this object; using visual replacement.');
+        }
+      }
+      // An explicit deletion (or unique non-ASCII source replacement) may
+      // remove the decoded original object first. Keep the existing visual
+      // masking path for underlying scan pixels and draw the replacement.
+      // Never report this as general secure redaction.
+      const removeBridge=(window as any).proPdfDesktop?.removeUniqueTextBytes;
+      if(isDesktopOffline&&!nativeEditsApplied&&removeBridge&&soleEdit&&
+        sourceBytes.byteLength<=100*1024*1024&&/^\d+-\d+$/.test(soleEdit.sourceHitId||'')&&
+        !soleEdit.kind&&soleEdit.originalText&&soleEdit.originalText.length<=1000&&
+        (soleEdit.deletedOriginal||(/[^\x20-\x7E]/.test(soleEdit.originalText)&&soleEdit.text!==soleEdit.originalText))){
+        try{
+          setStatus('Removing the uniquely identified original PDF text object…');
+          const removed=await removeBridge(new Uint8Array(sourceBytes),soleEdit.page-1,soleEdit.originalText);
+          if(!(removed instanceof Uint8Array)||removed.byteLength<100||removed.byteLength>100*1024*1024||new TextDecoder().decode(removed.subarray(0,5))!=='%PDF-')throw Error('Invalid native removal output.');
+          sourceBytes=new Uint8Array(removed).buffer;
+          nativeObjectRemoved=true;
+        }catch{
+          setStatus('Unique native removal unavailable; using visual replacement.');
         }
       }
       if (originalEdits.length && !isDesktopOffline && !originalEdits.some(item=>item.strikeout||item.lineSpacing!==undefined||item.opacity!==undefined||item.sourceHitId?.startsWith('multi-edit-'))) {
@@ -4763,7 +4783,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       // was removed. Full Editor uses a visual mask if the native rewrite
       // was unavailable. Keep that distinction visible after export.
       const visualOnlyNotice=originalEdits.length&&!nativeEditsApplied
-        ? ' Warning: original native text may remain searchable underneath the visual replacement; this is not secure redaction.'
+        ? (nativeObjectRemoved?' One unique native text object was removed; other PDF content may remain. This is not secure redaction.':' Warning: original native text may remain searchable underneath the visual replacement; this is not secure redaction.')
         : '';
       setStatus((savedToFile
         ? 'Edited PDF saved successfully as ' + downloadName + ' (' + Math.round(pdfBlob.size / 1024) + ' KB).'

@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
   addPositionedOcr: (documentId, pageIndex, words) => ipcRenderer.invoke('desktop:add-positioned-ocr', documentId, pageIndex, words),
   exportPositionedOcrRange: (documentId,pages)=>ipcRenderer.invoke('desktop:export-positioned-ocr-range',documentId,pages),
   inspectTextStyle: (documentId,pageIndex,original) => ipcRenderer.invoke('desktop:inspect-text-style',documentId,pageIndex,original),
+  removeUniqueTextBytes: (bytes,pageIndex,original) => ipcRenderer.invoke('desktop:remove-unique-text-bytes',bytes,pageIndex,original),
   replaceTextBytes: (bytes,pageIndex,original,text) => ipcRenderer.invoke('desktop:replace-text-bytes',bytes,pageIndex,original,text),
   replaceTextObject: (documentId, pageIndex, original, text) => ipcRenderer.invoke('desktop:replace-text-object', documentId, pageIndex, original, text),
   secureRedactRect: (documentId, pageIndex, x, y, width, height) => ipcRenderer.invoke('desktop:secure-redact-rect', documentId, pageIndex, x, y, width, height),
