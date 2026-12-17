@@ -505,3 +505,23 @@ test('Full Editor Word and Excel conversion destroys its owned PDF.js loading ta
   assert.match(section,/loadingTask=pdfjs\.getDocument/);
   assert.match(section,/finally\{\s*await loadingTask\?\.destroy\(\)\.catch\(\(\)=>undefined\)/);
 });
+
+
+test('Mixed native and OCR search chooses the matching text layer and releases each page',async()=>{
+  const {stripTypeScriptTypes}=require('node:module');
+  const vm=require('node:vm');
+  const source=await fs.readFile(path.join(ROOT,'frontend','src','App.tsx'),'utf8');
+  const start=source.indexOf('function chooseMixedSearchSource('),end=source.indexOf('function parseFullOcrRange(',start);
+  assert.ok(start>=0&&end>start);
+  const choose=vm.runInNewContext(stripTypeScriptTypes(source.slice(start,end))+'\nchooseMixedSearchSource;');
+  const normalize=value=>value.toLocaleLowerCase().normalize('NFKC').replace(/[^\p{L}\p{M}\p{N}']+/gu,' ').trim();
+  assert.equal(choose('Native header','PAGE TWO',['page','two'],normalize),'PAGE TWO');
+  assert.equal(choose('Native header','नई सूचना',['नई','सूचना'],normalize),'नई सूचना');
+  assert.equal(choose('Native header','ગુજરાત સરકાર',['ગુજરાત','સરકાર'],normalize),'ગુજરાત સરકાર');
+  assert.equal(choose('PAGE ONE','PAGE TWO',['one'],normalize),'PAGE ONE');
+  assert.equal(choose('Native header','नई सूचना',['header','सूचना'],normalize),'Native header\nनई सूचना');
+  assert.equal(choose('','ગુજરાત સરકાર',['ગુજરાત'],normalize),'ગુજરાત સરકાર');
+  const section=source.slice(source.indexOf('async function runSearch()'),source.indexOf('function updateAnnotation('));
+  assert.match(section,/chooseMixedSearchSource\(nativeText,ocrText,tokens,normalizeSearch\)/);
+  assert.match(section,/finally \{ pdfPage\.cleanup\(\); \}/);
+});

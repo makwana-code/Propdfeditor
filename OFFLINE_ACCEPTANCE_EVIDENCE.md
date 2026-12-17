@@ -107,6 +107,14 @@ This is an evidence snapshot, not a general production release certificate. The 
 - #422 (source 03a6413bce4dab21b517ee9e64d7b3c49706ea2e, run 49988982262) has passed 27 steps including Electron regression and is packaging at this snapshot. Actual selected-range test detailed logs await completion.
 - Revalidate the repeated bounded 1 GiB and 30 GiB additive-text export service on exact #422 using the existing memory acceptance workflow; wait for successful candidate packaging and reject failed candidate or mismatched source. Do not infer a pass from #410. Whole GUI memory and physical Windows acceptance remain separate.
 
+## Verified Build #422 and installer workflow correction — 17 December 2026
+
+- [#422](https://github.com/makwana-code/Propdfeditor/actions/runs/49988982262), job 154091162025, all 34 steps passed. [ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49988982262/artifacts/17087382149), 402029612 bytes, SHA-256 0749fb69c8d6ed2482d3c26a3d96505864405dc341488b613d2e70bc68aedb0b, expires 2026-12-31T06:21:36Z. Actual selected OCR batches retained both pages, rejected invalid ranges and preserved source pixels; Office conversion loading-task cleanup regression passed.
+- Installer #12 failed before any job due to generated duplicate YAML; corrected commit 50c6dfc02a43a41c0c0bfc3bbb89b2b5b6390a4f restored valid YAML and preserved package readiness validation.
+- [Installer #13](https://github.com/makwana-code/Propdfeditor/actions/runs/49990964994), job 154094258224, all 12 steps passed on exact #422. Fresh installation, renderer startup, native smoke, reinstall, relaunch, uninstall, portable launch, patched runtime and QPDF verification all true. [Evidence ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49990964994/artifacts/17087730716), SHA-256 ebc592e2f516dde45dc50c54ee5aff0d92211e6dbc52e62131aa72bad889a75b. Hosted Windows only.
+- [Memory acceptance #5](https://github.com/makwana-code/Propdfeditor/actions/runs/49990553829) remains in progress on exact #422; do not change the candidate or infer completion.
+- The next development revision addresses mixed native/OCR search result snippet selection and per-page resource cleanup. This does not change the already packaged #422 or its pinned acceptance workflow.
+
 ## Still open
 
 - Broader OCR reconstruction and permanent multilingual/unsupported native original-text removal in Full Editor. Unique supported English replacement passed in #415; multilingual visual fallback is not permanent removal.

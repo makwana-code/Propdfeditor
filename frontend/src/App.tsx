@@ -364,6 +364,17 @@ type OcrWord = { text: string; x: number; y: number; w: number; h: number; clean
 
 // OCR returns individual word boxes. Group nearby words into line-sized
 // targets so a phrase or complete line can be replaced in one editing action.
+// Prefer original text from the layer which actually matched. When search
+// tokens span both layers, retain both sources rather than hiding OCR hits.
+function chooseMixedSearchSource(nativeText:string,ocrText:string,tokens:string[],normalize:(value:string)=>string):string{
+  const native=normalize(nativeText),ocr=normalize(ocrText);
+  if(tokens.every(token=>native.includes(token)))return nativeText;
+  if(tokens.every(token=>ocr.includes(token)))return ocrText;
+  const nativeMatches=tokens.some(token=>native.includes(token));
+  const ocrMatches=tokens.some(token=>ocr.includes(token));
+  if(nativeMatches&&ocrMatches)return [nativeText,ocrText].filter(Boolean).join('\n');
+  return nativeMatches?nativeText:ocrMatches?ocrText:nativeText||ocrText;
+}
 function parseFullOcrRange(value:string,pageCount:number):{first:number;last:number;partial:boolean}{
   if(!Number.isSafeInteger(pageCount)||pageCount<1)throw Error('No PDF pages available.');
   const text=value.trim();
@@ -3542,6 +3553,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
     }
   }
   async function runSearch() {
+    if(busy)return;
     if (!document || !searchQuery.trim()) {
       setSearchResults([]);
       setSearchHighlights([]);
@@ -3561,6 +3573,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       const pdf = await searchTask.promise;
       for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
         const pdfPage = await pdf.getPage(pageNumber);
+        try {
         const content = await pdfPage.getTextContent();
         const nativeItems = (content.items as any[]).filter(item => typeof item.str === 'string' && item.str.trim() && Array.isArray(item.transform));
         const nativeText = nativeItems.map(item => item.str).join(' ');
@@ -3572,7 +3585,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         // word receives its own positioned highlight box below.
         const pageHasMatch = tokens.every(token => searchable.includes(token));
         if (!pageHasMatch) continue;
-        const source = nativeText || ocrText;
+        const source = chooseMixedSearchSource(nativeText,ocrText,tokens,normalizeSearch);
         const at = source.toLocaleLowerCase().indexOf(query);
         const tokenAt = tokens.map(token => source.toLocaleLowerCase().indexOf(token)).filter(index => index >= 0);
         const snippetAt = at >= 0 ? at : (tokenAt.length ? Math.min(...tokenAt) : 0);
@@ -3607,6 +3620,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
             fontSize:Math.max(7,word.h*viewport.height*.72)
           });
         });
+        } finally { pdfPage.cleanup(); }
       }
       setSearchResults(results);
       setSearchHighlights(highlights);
