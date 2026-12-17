@@ -160,7 +160,7 @@ try{
 generate();
 const size=fs.statSync(pdf).size;
 assert.ok(size>=30*GiB);
-child=spawn(exe,['--headless=new','--disable-gpu','--remote-debugging-port='+PORT,'--remote-allow-origins=*','--user-data-dir='+path.join(dir,'profile')],{windowsHide:true,stdio:'ignore',env:{...process.env,PROPDF_E2E:'1',PROPDF_E2E_OPEN_PATH:pdf,PROPDF_E2E_OPEN_PATHS:JSON.stringify([pdf])}});
+child=spawn(exe,['--disable-gpu','--remote-debugging-port='+PORT,'--remote-allow-origins=*','--user-data-dir='+path.join(dir,'profile')],{windowsHide:true,stdio:'ignore',env:{...process.env,PROPDF_E2E:'1',PROPDF_E2E_OPEN_PATH:pdf,PROPDF_E2E_OPEN_PATHS:JSON.stringify([pdf])}});
 const page=await waitForPage(child);
   const memorySamples=[];
   const sampleTree=async()=>{
@@ -177,7 +177,13 @@ const page=await waitForPage(child);
   const sampleDuring=(async()=>{try{while(sampling){memorySamples.push({phase:'during-navigation',...await sampleTree()});if(sampling)await new Promise(r=>setTimeout(r,500));}}catch(error){samplingError=error;}})();
   let largeNavigation;
   try {
-  await evaluate(page.webSocketDebuggerUrl, `(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Open PDF');if(!b)throw Error('Open PDF missing');b.click();return true;})()`);
+  await evaluate(page.webSocketDebuggerUrl, `(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Large PDF workspace');if(!b||b.disabled)throw Error('Native workspace switch missing');b.click();return true;})()`);
+  // Packaged applications deliberately disable E2E dialog overrides. Drive the
+  // real Windows Open dialog instead of bypassing the trusted IPC boundary.
+  const dialogDriver=spawn('powershell.exe',['-NoProfile','-NonInteractive','-Command',`$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; $shell=New-Object -ComObject WScript.Shell; $deadline=(Get-Date).AddSeconds(45); do { if ($shell.AppActivate('Open PDF')) { Start-Sleep -Milliseconds 300; $shell.SendKeys('%n'); Start-Sleep -Milliseconds 200; $shell.SendKeys($env:PROPDF_GUI_FIXTURE); $shell.SendKeys('{ENTER}'); exit 0 }; Start-Sleep -Milliseconds 300 } while ((Get-Date) -lt $deadline); throw 'Native Open PDF dialog not found'`],{windowsHide:true,env:{...process.env,PROPDF_GUI_FIXTURE:pdf},stdio:'inherit'});
+  const dialogDone=new Promise((resolve,reject)=>{dialogDriver.once('error',reject);dialogDriver.once('exit',code=>code===0?resolve():reject(Error('Native dialog driver failed: '+code)));});
+  const openClick=evaluate(page.webSocketDebuggerUrl,`(async()=>{for(let i=0;i<100;i++){const b=document.querySelector('.native-studio-header button:nth-of-type(2)');if(b&&b.textContent.trim()==='Open PDF'&&!b.disabled){b.click();return true;}await new Promise(r=>setTimeout(r,100));}throw Error('Native Open PDF button missing');})()`,60000);
+  await Promise.all([openClick,dialogDone]);
   largeNavigation=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
     const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-1000));};
     const pages=[1,75000,150000,2,149999,150000,1,75000,150000];
