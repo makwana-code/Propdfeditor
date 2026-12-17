@@ -1793,7 +1793,6 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
   const [ocrCompareMode, setOcrCompareMode] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
-  const pdfRef = useRef<any>(null);
   const autoOcrOutputFileRef = useRef<File | null>(null);
   const autoOcrStartedFileRef = useRef<File | null>(null);
   const resizeRef = useRef<ResizeSession | null>(null);
@@ -2403,13 +2402,20 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
 
   useEffect(() => {
     let cancelled = false;
+    let loadingTask:ReturnType<typeof pdfjs.getDocument>|null=null;
+    let activeRender:ReturnType<Awaited<ReturnType<Awaited<ReturnType<typeof pdfjs.getDocument>['promise']>['getPage']>>['render']>|null=null;
+    const releaseLoadingTask=async()=>{
+      const task=loadingTask;
+      loadingTask=null;
+      try{await task?.destroy();}catch{/* cancellation must not mask render errors */}
+    };
     async function renderPage() {      if (!document) return;
       try {
-        const task = pdfjs.getDocument({ data: new Uint8Array(document.bytes.slice(0)) });
-        const pdf = await task.promise;
+        loadingTask = pdfjs.getDocument({ data: new Uint8Array(document.bytes.slice(0)) });
+        const pdf = await loadingTask.promise;
         if (cancelled) return;
-        pdfRef.current = pdf;
         const pdfPage = await pdf.getPage(page);
+        if(cancelled)return;
         const base = pdfPage.getViewport({ scale: 1 });
         const width = Math.min(900, Math.max(300, (stageRef.current?.clientWidth || 760) - 40));
         const fit = width / base.width;
@@ -2427,7 +2433,10 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         canvas.style.width = viewport.width + 'px';
         canvas.style.height = viewport.height + 'px';
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        await pdfPage.render({ canvasContext: ctx, viewport }).promise;
+        activeRender=pdfPage.render({ canvasContext: ctx, viewport });
+        await activeRender.promise;
+        activeRender=null;
+        if(cancelled)return;
         const content = await pdfPage.getTextContent();
         const rawHits: PdfTextHit[] = (content.items as any[])
           .filter(item => typeof item.str === 'string' && item.str.trim() && Array.isArray(item.transform))
@@ -2473,20 +2482,34 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
 
         }
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : 'Unable to render PDF page.');
+        if(!cancelled)setStatus(error instanceof Error ? error.message : 'Unable to render PDF page.');
+      }finally{
+        activeRender=null;
+        await releaseLoadingTask();
       }
     }
     void renderPage();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled=true;
+      activeRender?.cancel();
+      void releaseLoadingTask();
+    };
   }, [document, page, zoom, ocrWords]);
 
   useEffect(() => {
     if (!document) return;
     let cancelled = false;
+    let loadingTask:ReturnType<typeof pdfjs.getDocument>|null=null;
+    let activeRender:ReturnType<Awaited<ReturnType<Awaited<ReturnType<typeof pdfjs.getDocument>['promise']>['getPage']>>['render']>|null=null;
+    const releaseLoadingTask=async()=>{
+      const task=loadingTask;
+      loadingTask=null;
+      try{await task?.destroy();}catch{/* cancellation must not mask render errors */}
+    };
     async function renderPageThumbnails() {
       try {
-        const loading = pdfjs.getDocument({ data: new Uint8Array(document!.bytes.slice(0)) });
-        const pdf = await loading.promise;
+        loadingTask = pdfjs.getDocument({ data: new Uint8Array(document!.bytes.slice(0)) });
+        const pdf = await loadingTask.promise;
         for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
           if (cancelled) return;
           let canvas = thumbnailCanvasRefs.current.get(pageNumber);
@@ -2497,6 +2520,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           if (cancelled) return;
           if (!canvas) continue;
           const pdfPage = await pdf.getPage(pageNumber);
+          if(cancelled)return;
           const base = pdfPage.getViewport({ scale: 1 });
           const scale = Math.min(104 / base.width, 118 / base.height);
           const viewport = pdfPage.getViewport({ scale });
@@ -2508,24 +2532,41 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           const context = canvas.getContext('2d');
           if (!context) continue;
           context.setTransform(dpr, 0, 0, dpr, 0, 0);
-          await pdfPage.render({ canvasContext: context, viewport }).promise;
+          activeRender=pdfPage.render({ canvasContext: context, viewport });
+          await activeRender.promise;
+          activeRender=null;
+          if(cancelled)return;
         }
       } catch (error) {
         if (!cancelled) setStatus(error instanceof Error ? 'Page thumbnails could not be rendered: ' + error.message : 'Page thumbnails could not be rendered.');
+      }finally{
+        activeRender=null;
+        await releaseLoadingTask();
       }
     }
     void renderPageThumbnails();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled=true;
+      activeRender?.cancel();
+      void releaseLoadingTask();
+    };
   }, [document]);
 
   useEffect(() => {
     if (!continuousView || !document) return;
     const currentDocument = document;
     let cancelled = false;
+    let loadingTask:ReturnType<typeof pdfjs.getDocument>|null=null;
+    let activeRender:ReturnType<Awaited<ReturnType<Awaited<ReturnType<typeof pdfjs.getDocument>['promise']>['getPage']>>['render']>|null=null;
+    const releaseLoadingTask=async()=>{
+      const task=loadingTask;
+      loadingTask=null;
+      try{await task?.destroy();}catch{/* cancellation must not mask render errors */}
+    };
     async function renderAllPages() {
       try {
-        const loading = pdfjs.getDocument({ data: new Uint8Array(currentDocument.bytes.slice(0)) });
-        const pdf = await loading.promise;
+        loadingTask = pdfjs.getDocument({ data: new Uint8Array(currentDocument.bytes.slice(0)) });
+        const pdf = await loadingTask.promise;
         const allHits: PdfTextHit[] = [];
         for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
           if (cancelled) return;
@@ -2539,6 +2580,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           if (cancelled) return;
           if (!canvas) throw new Error('Continuous Scroll could not initialize page ' + pageNumber + ' of ' + pdf.numPages + '. Please switch Continuous Scroll off and on, then retry.');
           const pdfPage = await pdf.getPage(pageNumber);
+          if(cancelled)return;
           const base = pdfPage.getViewport({ scale: 1 });
           const availableWidth = Math.min(900, Math.max(300, (stageRef.current?.clientWidth || 760) - 40));
           const fitScale = availableWidth / base.width;
@@ -2554,7 +2596,10 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           const ctx = canvas.getContext('2d');
           if (!ctx) throw new Error('Could not create canvas context for page ' + pageNumber + '.');
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          await pdfPage.render({ canvasContext: ctx, viewport }).promise;
+          activeRender=pdfPage.render({ canvasContext: ctx, viewport });
+          await activeRender.promise;
+          activeRender=null;
+          if(cancelled)return;
           const content = await pdfPage.getTextContent();
           const pageHits:PdfTextHit[]=[];
           (content.items as any[]).filter(item => typeof item.str === 'string' && item.str.trim() && Array.isArray(item.transform)).forEach((item:any,index:number) => {
@@ -2583,10 +2628,17 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         }
       } catch (error) {
         if (!cancelled) setStatus(error instanceof Error ? error.message : 'Unable to render continuous PDF pages.');
+      }finally{
+        activeRender=null;
+        await releaseLoadingTask();
       }
     }
     void renderAllPages();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled=true;
+      activeRender?.cancel();
+      void releaseLoadingTask();
+    };
   }, [continuousView, document, zoom, ocrWords]);
 
   useEffect(() => {
@@ -4103,10 +4155,9 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       const restoredLinesByAnnotation = new Map<string, Array<{x0:number;y0:number;x1:number;y1:number;thickness:number;color:any}>>();
       if (originalEdits.length && !nativeEditsApplied) {
         try {
-          const sourcePdf = pdfRef.current || await (async () => {
-            const task = pdfjs.getDocument({ data: new Uint8Array(document.bytes.slice(0)) });
-            return await task.promise;
-          })();
+          // The export owns this independent loading task until its finally.
+          // Never reuse a viewer worker which navigation may cancel.
+          const sourcePdf = exportPdfJs;
           const pageIds = [...new Set(originalEdits.map(item => item.page))];
           for (const pageId of pageIds) {
             const sourcePage = await sourcePdf.getPage(pageId);

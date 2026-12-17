@@ -409,3 +409,21 @@ test('invisible Unicode OCR uses a dedicated logical ToUnicode map instead of sh
   assert.match(source,/value\.charCodeAt\(i\)\.toString\(16\)\.padStart\(4,'0'\)/);
   assert.ok(source.includes('beginbfchar'));
 });
+
+
+test('viewer navigation, thumbnails and continuous scroll dispose their owned PDF.js workers',async()=>{
+  const source=await fs.readFile(path.join(ROOT,'frontend','src','App.tsx'),'utf8');
+  for(const name of ['renderPage','renderPageThumbnails','renderAllPages']){
+    const fn=source.indexOf('async function '+name+'()');
+    assert.ok(fn>0,name+' effect missing');
+    const start=source.lastIndexOf('useEffect(() => {',fn);
+    const end=source.indexOf('}, [',source.indexOf('void '+name+'();',fn));
+    const section=source.slice(start,end);
+    assert.match(section,/loadingTask\s*=\s*pdfjs\.getDocument/);
+    assert.match(section,/await task\?\.destroy\(\)/);
+    assert.match(section,/finally\{[\s\S]*?await releaseLoadingTask\(\)/);
+    assert.match(section,/activeRender\?\.cancel\(\);[\s\S]*?void releaseLoadingTask\(\)/);
+  }
+  assert.ok(source.includes('const sourcePdf = exportPdfJs;'));
+  assert.ok(!source.includes('pdfRef.current'));
+});
