@@ -4210,9 +4210,9 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
             : await pdf.embedFont(fontStyleFor(annotation));
           embeddedFonts.set(fontKey, embedded);
         }
-        if((annotation.ocrRebuilt||annotation.sourceHitId?.startsWith('ocr-'))&&annotation.text&&!coversOcrText(new Set(embedded.getCharacterSet()),annotation.text)){
+        if(annotation.text&&!coversOcrText(new Set(embedded.getCharacterSet()),annotation.text)){
           const candidate=(await getLocalOcrFonts()).find(item=>coversOcrText(item.coverage,annotation.text));
-          if(!candidate)throw new Error('Edited OCR text on page '+annotation.page+' requires a local Unicode TTF/OTF font covering the complete replacement. Select suitable fonts in the OCR panel and retry.');
+          if(!candidate)throw new Error('Edited text on page '+annotation.page+' requires a local Unicode TTF/OTF font covering the complete replacement. Select suitable fonts in the OCR panel and retry.');
           embedded=candidate.font;
         }
         const topLeft = pdfPointFromNormalized(viewport, annotation.x, annotation.y);
@@ -4309,7 +4309,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           const baseline = pdfPointFromNormalized(viewport, annotation.x + displayOffset / viewport.width, annotation.y + (annotation.sourceBaselineOffset??size/viewport.height) + index * lineHeight / viewport.height);
           // Preserve logical Unicode for visible OCR replacements, too: the
           // same Indic font shaping ambiguity affects the extracted glyph text.
-          const editedOcrActualText=(annotation.ocrRebuilt||annotation.sourceHitId?.startsWith('ocr-'))&&/[^\x20-\x7E]/.test(line);
+          const editedOcrActualText=/[^\x20-\x7E]/.test(line);
           if(editedOcrActualText)target.pushOperators(PDFOperator.of(PDFOperatorNames.BeginMarkedContentSequence,[
             PDFName.of('Span'),'<< /ActualText '+PDFHexString.fromText(line).toString()+' >>'
           ]));

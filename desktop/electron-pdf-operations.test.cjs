@@ -964,14 +964,40 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     assert.deepEqual(await fs.readFile(after),await fs.readFile(before),language+' searchable export changed scan pixels');
     assert.deepEqual(await fs.readFile(scanned),sourceBefore,language+' source scan changed');
     console.log('Actual '+language+' full editor Unicode searchable export and scan pixel preservation passed.');
-    // The unchanged export above is the baseline; now edit an actual recognized
-    // line, export again and independently verify logical text and changed pixels.
+    // Download commits the searchable PDF as the next source and clears OCR
+    // regions. Reopen a distinct byte-identical image-only source for the
+    // actual OCR replacement test, not the newly exported native text layer.
+    const editSource=save(language+'-edit-image-only.pdf');
+    await fs.copyFile(scanned,editSource);
+    assert.equal(execFileSync(nativeExe,['text',editSource,'0'],{encoding:'utf8'}).trim(),'');
+    await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',editSource);
+    await evaluate(page.webSocketDebuggerUrl,'('+async function(language){
+      const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label);};
+      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes(language+'-edit-image-only.pdf · 1 pages.'),'Fresh image-only source not ready');
+      const tab=await wait(()=>[...document.querySelectorAll('.side-tab')].find(b=>b.textContent.trim()==='OCR'&&!b.disabled),'Fresh OCR tab unavailable');
+      tab.click();
+      await wait(()=>document.querySelector('.ocr-panel input[accept=".ttf,.otf"]'),'Fresh OCR font picker unavailable');
+      return true;
+    }.toString()+')('+JSON.stringify(language)+')',90000);
+    await setBrowserFile(page.webSocketDebuggerUrl,'.ocr-panel input[accept=".ttf,.otf"]',localFont);
+    await evaluate(page.webSocketDebuggerUrl,'('+async function(language){
+      const wait=async(check,label)=>{for(let i=0;i<1200;i++){const v=check();if(v)return v;const status=document.querySelector('.studio-statusbar')?.textContent||'';if(/OCR failed:/i.test(status))throw Error(status);await new Promise(r=>setTimeout(r,100));}throw Error(label);};
+      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('Loaded 1 local OCR export font(s).'),'Fresh OCR font not loaded');
+      const select=document.querySelector('.ocr-panel select');
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,language);
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const run=await wait(()=>{const b=document.querySelector('.ocr-run-button');return b&&!b.disabled?b:null;},'Fresh OCR action unavailable');
+      run.click();
+      await wait(()=>/OCR complete: 1 pages recognized\. [1-9]\d* words grouped/.test(document.querySelector('.studio-statusbar')?.textContent||''),'Fresh OCR regions unavailable');
+      return true;
+    }.toString()+')('+JSON.stringify(language)+')',180000);
     const replacementText=language==='hin'?'नई सूचना':'નવી માહિતી';
     const editedBytes=await evaluate(page.webSocketDebuggerUrl,'('+async function({language,expected,replacementText}){
-      const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;const status=document.querySelector('.studio-statusbar')?.textContent||'';if(/OCR failed:|PDF export failed|requires a local Unicode TTF/i.test(status))throw Error(status);await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};
+      const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;const status=document.querySelector('.studio-statusbar')?.textContent||'';if(/OCR failed:|PDF export failed|requires a local Unicode TTF|WinAnsi cannot encode|cannot encode/i.test(status))throw Error(status);await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};
       const close=[...document.querySelectorAll('.ocr-original-pane button')].find(b=>b.textContent.trim()==='Close comparison');
       if(close)close.click();
-      const hit=await wait(()=>[...document.querySelectorAll('.source-text-hit')].find(el=>el.title.startsWith('Original text:')&&el.title.normalize('NFC').includes(expected.normalize('NFC'))&&el.getBoundingClientRect().width>0),'Indic recognized line unavailable');
+      const hit=await wait(()=>[...document.querySelectorAll('.source-text-hit')].find(el=>el.title.startsWith('Original text:')&&el.title.includes('OCR – font not embedded in scan')&&el.title.normalize('NFC').includes(expected.normalize('NFC'))&&el.getBoundingClientRect().width>0),'Indic recognized line unavailable');
       hit.click();
       const area=await wait(()=>document.querySelector('.pdf-annotation textarea'),'Indic OCR editor unavailable');
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(area,replacementText);
@@ -985,7 +1011,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
       const download=await wait(()=>{const b=document.querySelector('[data-tool="Download"] button');return b&&!b.disabled?b:null;},'Indic edited download unavailable');
       const previousUrl=document.querySelector('.download-retry-link')?.href;
       download.click();
-      const url=await wait(()=>{const a=document.querySelector('.download-retry-link');return a?.download===language+'-image-only-edited.pdf'&&a.href!==previousUrl?a.href:null;},'Fresh Indic edited export unavailable');
+      const url=await wait(()=>{const a=document.querySelector('.download-retry-link');return a?.download===language+'-edit-image-only-edited.pdf'&&a.href!==previousUrl?a.href:null;},'Fresh Indic edited export unavailable');
       const bytes=new Uint8Array(await (await fetch(url)).arrayBuffer());
       if(bytes.length<100||bytes.length>25*1024*1024)throw Error('Unexpected Indic edited export size');
       let binary='';for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
@@ -1002,6 +1028,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     execFileSync(nativeExe,['render',editedOutput,'0',editedPixels]);
     assert.notDeepEqual(await fs.readFile(editedPixels),await fs.readFile(before),language+' edit did not visibly change scan');
     assert.deepEqual(await fs.readFile(scanned),sourceBefore,language+' edited export changed original source');
+    assert.deepEqual(await fs.readFile(editSource),sourceBefore,language+' edit source changed');
     console.log('Actual '+language+' visible OCR edit, Unicode round-trip and source preservation passed.');
 
   }
