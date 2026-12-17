@@ -671,16 +671,20 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   // navigation. This fixture has 150,000 lightweight pages, not 30 GiB.
   // performance.memory measures JS heap only, not Electron/native total RAM.
   const memorySamples=[];
-  const sampleTree=()=>{
+  const sampleTree=async()=>{
     // Capture the Electron root and descendants, including native helper processes
     // present at sampling time. Private bytes and working set are distinct metrics.
     const ps=`$ErrorActionPreference='Stop'; $all=@(Get-CimInstance Win32_Process); $ids=@(${child.pid}); do { $before=$ids.Count; $ids=@($ids + @($all | Where-Object { $ids -contains $_.ParentProcessId } | ForEach-Object { $_.ProcessId }) | Sort-Object -Unique) } while ($ids.Count -gt $before); $rows=@(Get-Process -Id $ids -ErrorAction SilentlyContinue); if (!($rows | Where-Object Id -eq ${child.pid})) { throw 'Electron root missing' }; [pscustomobject]@{processCount=$rows.Count; privateBytes=[long](($rows | Measure-Object PrivateMemorySize64 -Sum).Sum); workingSetBytes=[long](($rows | Measure-Object WorkingSet64 -Sum).Sum)} | ConvertTo-Json -Compress`;
-    const v=JSON.parse(execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',ps],{encoding:'utf8',timeout:30000,windowsHide:true}));
+    const output=await new Promise((resolve,reject)=>require('node:child_process').execFile('powershell.exe',['-NoProfile','-NonInteractive','-Command',ps],{encoding:'utf8',timeout:30000,windowsHide:true},(error,stdout)=>error?reject(error):resolve(stdout)));
+    const v=JSON.parse(output);
     assert.ok(v.processCount>=1&&v.privateBytes>0&&v.workingSetBytes>0,'Invalid Electron process-tree memory sample');
     return v;
   };
-  memorySamples.push({phase:'before-navigation',...sampleTree()});
-  const largeNavigation=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+  memorySamples.push({phase:'before-navigation',...await sampleTree()});
+  let sampling=true,samplingError;
+  const sampleDuring=(async()=>{try{while(sampling){memorySamples.push({phase:'during-navigation',...await sampleTree()});if(sampling)await new Promise(r=>setTimeout(r,500));}}catch(error){samplingError=error;}})();
+  let largeNavigation;
+  try { largeNavigation=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
     const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-1000));};
     const pages=[1,75000,150000,2,149999,150000,1,75000,150000];
     const samples=[];
@@ -696,8 +700,13 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     }
     return samples;
   }.toString()+')()',240000);
-  memorySamples.push({phase:'after-navigation',...sampleTree()});
-  console.log('150,000-page Electron process-tree endpoint samples (not continuous peak): '+JSON.stringify(memorySamples));
+  } finally { sampling=false; await sampleDuring; }
+  if(samplingError)throw samplingError;
+  memorySamples.push({phase:'after-navigation',...await sampleTree()});
+  assert.ok(memorySamples.some(s=>s.phase==='during-navigation'),'No in-navigation process-tree memory samples');
+  const peakPrivateBytes=Math.max(...memorySamples.map(s=>s.privateBytes));
+  const peakWorkingSetBytes=Math.max(...memorySamples.map(s=>s.workingSetBytes));
+  console.log('150,000-page Electron process-tree periodic sampled peaks (not OS high-water mark): '+JSON.stringify({samples:memorySamples,peakPrivateBytes,peakWorkingSetBytes,dense30GiBGuiCertified:false}));
   assert.equal(largeNavigation.length,9);
   for(const sample of largeNavigation){
     assert.ok(sample.usedJsHeapBytes>0&&sample.usedJsHeapBytes<=512*1024*1024,'Sampled renderer JS heap exceeded 512 MiB navigation budget');
