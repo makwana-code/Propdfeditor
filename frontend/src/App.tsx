@@ -1938,6 +1938,14 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
     if (!lastSnapshotRef.current) { lastSnapshotRef.current = current; setHistoryItems([{id:crypto.randomUUID(),label:'Document opened',createdAt:Date.now(),snapshot:current}]); return; }
     if (applyingHistoryRef.current) { applyingHistoryRef.current = false; lastSnapshotRef.current = current; return; }
     if (drawingRef.current) return;
+    // Ignore array copies that contain exactly the same immutable objects.
+    // React handlers (including text Done/blur) can create a new array even
+    // when no document content changed. Such snapshots are not undo actions.
+    const previous = lastSnapshotRef.current;
+    const sameItems = <T,>(left: T[], right: T[]) => left.length === right.length && left.every((item, i) => item === right[i]);
+    if (sameItems(previous.annotations, current.annotations) &&
+        sameItems(previous.comments, current.comments) &&
+        sameItems(previous.strokes, current.strokes)) return;
     undoRef.current = [...undoRef.current.slice(-99), lastSnapshotRef.current];
     redoRef.current = [];
     lastSnapshotRef.current = current;
@@ -3657,7 +3665,10 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       // Backspace to shrink the box (especially when a trailing word/space
       // changed the measured text width). Text box sizing is user-controlled
       // through the resize handles and the Properties panel.
-      return next;
+      // A blur or Done action can submit the already-current text. Preserve
+      // object identity for no-op updates so they do not consume an undo step.
+      const keys = Object.keys(next) as Array<keyof TextAnnotation>;
+      return keys.every(key => Object.is(a[key], next[key])) ? a : next;
     }));
   }
 
