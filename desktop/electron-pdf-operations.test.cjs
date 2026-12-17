@@ -1031,6 +1031,55 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     assert.deepEqual(await fs.readFile(editSource),sourceBefore,language+' edit source changed');
     console.log('Actual '+language+' visible OCR edit, Unicode round-trip and source preservation passed.');
 
+    // Reproduce the originally failing path separately: reopen the searchable
+    // output (native text hits, no OCR regions), then edit with a Unicode font.
+    // Full Editor native-text fallback is visual masking, not secure removal.
+    const searchableBefore=await fs.readFile(output);
+    await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',output);
+    await evaluate(page.webSocketDebuggerUrl,'('+async function(language){
+      const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};
+      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes(language+'-searchable-full-editor.pdf · 1 pages.'),'Reopened searchable source not ready');
+      const tab=await wait(()=>[...document.querySelectorAll('.side-tab')].find(b=>b.textContent.trim()==='OCR'&&!b.disabled),'Reopened font panel unavailable');
+      tab.click();
+      await wait(()=>document.querySelector('.ocr-panel input[accept=".ttf,.otf"]'),'Reopened font picker unavailable');
+      return true;
+    }.toString()+')('+JSON.stringify(language)+')',90000);
+    await setBrowserFile(page.webSocketDebuggerUrl,'.ocr-panel input[accept=".ttf,.otf"]',localFont);
+    const reopenedBytes=await evaluate(page.webSocketDebuggerUrl,'('+async function({language,expected,replacementText}){
+      const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;const status=document.querySelector('.studio-statusbar')?.textContent||'';if(/PDF export failed|requires a local Unicode TTF|cannot encode/i.test(status))throw Error(status);await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};
+      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('Loaded 1 local OCR export font(s).'),'Reopened Unicode font not loaded');
+      const hit=await wait(()=>[...document.querySelectorAll('.source-text-hit')].find(el=>el.title.startsWith('Original text:')&&!el.title.includes('OCR – font not embedded in scan')&&el.title.normalize('NFC').includes(expected.normalize('NFC'))&&el.getBoundingClientRect().width>0),'Reopened native Unicode hit unavailable');
+      hit.click();
+      const area=await wait(()=>document.querySelector('.pdf-annotation textarea'),'Reopened native editor unavailable');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(area,replacementText);
+      area.dispatchEvent(new Event('input',{bubbles:true}));
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const done=await wait(()=>area.closest('.pdf-annotation')?.querySelector('.text-edit-done'),'Reopened native Done unavailable');
+      done.click();
+      await wait(()=>!document.querySelector('.pdf-annotation textarea')&&[...document.querySelectorAll('.committed-text')].some(el=>el.textContent===replacementText),'Reopened native replacement not committed');
+      const convert=[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Convert');
+      if(!convert)throw Error('Convert tab unavailable');convert.click();
+      const download=await wait(()=>{const b=document.querySelector('[data-tool="Download"] button');return b&&!b.disabled?b:null;},'Reopened native download unavailable');
+      const previousUrl=document.querySelector('.download-retry-link')?.href;
+      download.click();
+      const url=await wait(()=>{const a=document.querySelector('.download-retry-link');return a?.download===language+'-searchable-full-editor-edited.pdf'&&a.href!==previousUrl?a.href:null;},'Fresh reopened Unicode export unavailable');
+      const bytes=new Uint8Array(await (await fetch(url)).arrayBuffer());
+      if(bytes.length<100||bytes.length>25*1024*1024)throw Error('Unexpected reopened Unicode export size');
+      let binary='';for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
+      return btoa(binary);
+    }.toString()+')('+JSON.stringify({language,expected,replacementText})+')',180000);
+    const reopenedOutput=save(language+'-reopened-native-edited.pdf');
+    await fs.writeFile(reopenedOutput,Buffer.from(reopenedBytes,'base64'));
+    assert.equal(JSON.parse(execFileSync(nativeExe,['info',reopenedOutput],{encoding:'utf8'})).pageCount,1);
+    const reopenedText=execFileSync(nativeExe,['text',reopenedOutput,'0'],{encoding:'utf8'}).normalize('NFC');
+    assert.ok(reopenedText.includes(replacementText.normalize('NFC')),language+' reopened Unicode replacement missing: '+reopenedText);
+    const reopenedPixels=save(language+'-reopened-native-pixels.ppm');
+    execFileSync(nativeExe,['render',reopenedOutput,'0',reopenedPixels]);
+    assert.notDeepEqual(await fs.readFile(reopenedPixels),await fs.readFile(after),language+' reopened edit did not change visible pixels');
+    assert.deepEqual(await fs.readFile(output),searchableBefore,language+' reopened source changed');
+    assert.deepEqual(await fs.readFile(scanned),sourceBefore,language+' original scan changed');
+    console.log('Reopened '+language+' native Unicode visual replacement/export passed; original-word occurrences before='+ (extracted.split(expectedWord).length-1) +', after='+ (reopenedText.split(expectedWord).length-1) +'; no secure removal claim.');
+
   }
   const closed=await evaluate(page.webSocketDebuggerUrl,'(async()=>{const id='+id+';const concurrent=await Promise.all([window.proPdfDesktop.closePdf(id),window.proPdfDesktop.closePdf(id)]);const again=await window.proPdfDesktop.closePdf(id);let rejected=false;try{await window.proPdfDesktop.getPdfInfo(id);}catch(e){rejected=String(e).includes("session is no longer available");}return {concurrent,again,rejected};})()');
   assert.deepEqual(closed,{concurrent:[true,true],again:true,rejected:true});
