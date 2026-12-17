@@ -427,3 +427,24 @@ test('viewer navigation, thumbnails and continuous scroll dispose their owned PD
   assert.ok(source.includes('const sourcePdf = exportPdfJs;'));
   assert.ok(!source.includes('pdfRef.current'));
 });
+
+
+test('OCR search preserves Indic combining marks and releases search and outline workers',async()=>{
+  const source=await fs.readFile(path.join(ROOT,'frontend','src','App.tsx'),'utf8');
+  const match=source.match(/const normalizeSearch = \(value: string\) => ([^\n]+);/);
+  assert.ok(match,'Search normalization helper missing');
+  const normalize=require('node:vm').runInNewContext('(value)=>'+match[1]);
+  assert.equal(normalize('ગુજરાત સરકાર'),'ગુજરાત સરકાર');
+  assert.equal(normalize('नई सूचना'),'नई सूचना');
+  assert.notEqual(normalize('કિ'),normalize('કી'));
+  assert.notEqual(normalize('कि'),normalize('की'));
+  assert.equal(normalize('PAGE  ONE!'),'page one');
+  assert.equal(normalize('!!!'),'');
+  const open=source.slice(source.indexOf('async function openPdf(file?'),source.indexOf('function normalizedPoint'));
+  assert.match(open,/outlineTask = pdfjs\.getDocument/);
+  assert.match(open,/finally \{ await outlineTask\?\.destroy\(\)/);
+  const search=source.slice(source.indexOf('async function runSearch()'),source.indexOf('function updateAnnotation'));
+  assert.match(search,/searchTask = pdfjs\.getDocument/);
+  assert.match(search,/await searchTask\?\.destroy\(\)/);
+  assert.match(search,/if\(!tokens\.length\)/);
+});

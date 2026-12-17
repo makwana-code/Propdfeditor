@@ -3105,6 +3105,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
     if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) { setStatus('Please select a PDF file.'); return; }
     if (file.size > MAX_PDF_FILE_BYTES) { setStatus('This PDF is larger than the 1 GB ProPDF limit. Please choose a smaller file.'); return; }
     if (fileHandle) sourceFileHandleRef.current = fileHandle;
+    let outlineTask:ReturnType<typeof pdfjs.getDocument>|null=null;
     try {
       setStatus('Loading PDF…');
       const bytes = await file.arrayBuffer();
@@ -3129,8 +3130,8 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       setContinuousView(prefs.continuous);
       pageMetricsRef.current.clear();
       continuousCanvasRefs.current.clear();
-      const loading = pdfjs.getDocument({data:new Uint8Array(bytes.slice(0))});
-      const pdfView = await loading.promise;
+      outlineTask = pdfjs.getDocument({data:new Uint8Array(bytes.slice(0))});
+      const pdfView = await outlineTask.promise;
       const outline = await pdfView.getOutline();
       const entries:Array<{title:string;page:number}> = [];
       const visit = async (nodes:any[]) => { for (const node of nodes || []) { let target:any=node.dest; if (typeof target === 'string') target=await pdfView.getDestination(target); let targetPage=1; if (Array.isArray(target) && target[0]) { try { targetPage=(await pdfView.getPageIndex(target[0]))+1; } catch {} } entries.push({title:String(node.title||'Untitled bookmark'),page:targetPage}); if (node.items?.length) await visit(node.items); } };
@@ -3140,6 +3141,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       if(prefs.recentFiles)setRecentFiles(old=>[{file,pages:pageCount,opened:Date.now()},...old.filter(x=>x.file.name!==file.name||x.file.size!==file.size||x.file.lastModified!==file.lastModified)].slice(0,8));
       setStatus(file.name + ' · ' + parsed.getPageCount() + ' pages. '+(prefs.startTool==='edit'?'Edit Text is active: click existing PDF text.':prefs.startTool==='select'?'Hand / Move is active.':'Select Text is active.'));
     } catch { setStatus('Could not open this PDF. It may be damaged or password protected.'); }
+    finally { await outlineTask?.destroy().catch(()=>undefined); }
   }
 
   function normalizedPoint(event: { clientX: number; clientY: number; currentTarget?: EventTarget | null }) {
@@ -3519,15 +3521,18 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       setSearchHighlights([]);
       return;
     }
-    const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize('NFKC').replace(/[’‘]/g, "'").replace(/[^\p{L}\p{N}']+/gu, ' ').trim();
+    // Indic vowel signs and other combining marks are significant characters.
+    const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize('NFKC').replace(/[’‘]/g, "'").replace(/[^\p{L}\p{M}\p{N}']+/gu, ' ').trim();
     const query = normalizeSearch(searchQuery);
     const tokens = query.split(/\s+/).filter(Boolean);
+    if(!tokens.length){setSearchResults([]);setSearchHighlights([]);setStatus('Enter searchable letters or numbers.');return;}
+    let searchTask:ReturnType<typeof pdfjs.getDocument>|null=null;
     const results: Array<{page:number;text:string}> = [];
     const highlights: PdfTextHit[] = [];
     setBusy(true);
     try {
-      const loading = pdfjs.getDocument({ data: new Uint8Array(document.bytes.slice(0)) });
-      const pdf = await loading.promise;
+      searchTask = pdfjs.getDocument({ data: new Uint8Array(document.bytes.slice(0)) });
+      const pdf = await searchTask.promise;
       for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
         const pdfPage = await pdf.getPage(pageNumber);
         const content = await pdfPage.getTextContent();
@@ -3589,6 +3594,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Search failed.');
     } finally {
+      await searchTask?.destroy().catch(()=>undefined);
       setBusy(false);
     }
   }
