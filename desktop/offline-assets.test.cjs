@@ -49,7 +49,7 @@ test('offline renderer contains every local Tesseract worker, core and language 
   assert.match(appSource, /onClick=\{\(\)=>void openPdf\(\)\} disabled=\{busy\|\|textBusy\}/, 'Open must wait for OCR or extraction.');
   assert.match(appSource, /onClick=\{\(\)=>void closeCurrent\(\)\} disabled=\{!opened\|\|busy\|\|textBusy\}/, 'Close must wait for OCR or extraction.');
   assert.match(appSource, /worker\.recognize\(processed\.toDataURL\('image\/png'\),\s*\{\},\s*\{text:true,blocks:true\}\)/, 'Full editor must opt in to Tesseract v6 block geometry.');
-  assert.match(appSource, /blockLines\.flatMap\(\(line:any\)=>line\.words\|\|\[\]\)/, 'Full editor must use nested OCR word geometry.');
+  assert.match(appSource, /blockLines\.flatMap\(\(line:any,lineKey:number\)=>\(line\.words\|\|\[\]\)\.map\(\(word:any\)=>\(\{\.\.\.word,lineKey\}\)\)\)/, 'Full editor must preserve nested OCR line identity.');
   assert.match(appSource, /setOcrWords\(positionedWords\)/, 'A full OCR rerun must replace old word geometry.');
   assert.match(appSource,/const logical=needsActualText\?await encodeLogicalOcrWord\(text\):\{font:ocrFont,text\}/, 'Searchable OCR uses a font-independent logical Unicode map.');
   assert.match(appSource,/const coversOcrText=\(coverage:Set<number>,text:string\)=>Array\.from\(text\)\.every/, 'Shared coverage helper must check every Unicode code point.');
@@ -450,4 +450,28 @@ test('OCR search preserves Indic combining marks and releases search and outline
   assert.match(search,/searchTask = pdfjs\.getDocument/);
   assert.match(search,/await searchTask\?\.destroy\(\)/);
   assert.match(search,/if\(!tokens\.length\)/);
+});
+
+
+test('OCR line grouping preserves independently recognized same-row columns and supports legacy geometry',async()=>{
+  const {stripTypeScriptTypes}=require('node:module');
+  const vm=require('node:vm');
+  const source=await fs.readFile(path.join(ROOT,'frontend','src','App.tsx'),'utf8');
+  const start=source.indexOf('function groupOcrWordsToLines(');
+  const end=source.indexOf('type DrawStroke',start);
+  assert.ok(start>=0&&end>start);
+  const group=vm.runInNewContext(stripTypeScriptTypes(source.slice(start,end))+'\ngroupOcrWordsToLines;');
+  const word=(text,x,lineKey,y=.2)=>({text,x,y,w:.08,h:.025,lineKey,cleanBackground:true});
+  const words=[word('Pressure',.1,0),word('Gauge',.19,0),word('Temperature',.30,1),word('Sensor',.39,1)];
+  const lines=group(words);
+  assert.equal(lines.length,2);
+  assert.equal(lines[0].text,'Pressure Gauge');
+  assert.equal(lines[1].text,'Temperature Sensor');
+  assert.ok(lines[0].x+lines[0].w<=lines[1].x);
+  const legacy=group(words.slice(0,2).map(({lineKey,...item})=>item));
+  assert.equal(legacy.length,1);
+  assert.equal(legacy[0].text,'Pressure Gauge');
+  const separated=group([word('First',.1,2),word('Second',.7,2)]);
+  assert.equal(separated.length,2,'Wide gaps within a detected line must still separate edit regions');
+  assert.match(source,/lineKey:Number\.isSafeInteger\(item\.lineKey\)\?item\.lineKey:undefined/);
 });

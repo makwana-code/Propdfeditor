@@ -360,7 +360,7 @@ function fontStyleFor(annotation: TextAnnotation) {
 type TextAnnotation = { nativeEditOrigin?:{x:number;y:number;w:number;h:number}; sourceBaselineOffset?:number; sourceMaskPatches?:Array<{x0:number;y0:number;x1:number;y1:number;image:string}>; opacity?: number; strikeout?: boolean; lineSpacing?: number; id: string; page: number; sourceFontName?: string; sourceFontFamily?: string; sourceFontSize?: number; formatChanged?: boolean; ocrRebuilt?: boolean; deletedOriginal?: boolean; kind?: 'whiteout'|'image'; imageData?: string; text: string; x: number; y: number; w: number; h: number; maskColor?: string; font: string; size: number; color: string; styleId?: string; bold?: boolean; italic?: boolean; underline?: boolean; align?: 'left'|'center'|'right'; coverOriginal?: boolean; sourceHitId?: string; originalText?: string; sourceRect?: {x0:number;y0:number;x1:number;y1:number}; sourceRects?: Array<{x0:number;y0:number;x1:number;y1:number}> };
 type PdfTextHit = { baseline?:number; id: string; page: number; text: string; x: number; y: number; w: number; h: number; sourceRects?: Array<{x0:number;y0:number;x1:number;y1:number}>; fontSize: number; fontName?: string; fontFamily?: string; bold?: boolean; italic?: boolean; underline?: boolean; align?: 'left'|'center'|'right'; color?: string; cleanBackground?: boolean };
 type PdfComment = { id: string; page: number; x: number; y: number; boxX?: number; boxY?: number; text: string; boxColor?: string; textColor?: string; fontSize?: number; fontFamily?: string; bold?: boolean; italic?: boolean };
-type OcrWord = { text: string; x: number; y: number; w: number; h: number; cleanBackground?: boolean };
+type OcrWord = { text: string; x: number; y: number; w: number; h: number; cleanBackground?: boolean; lineKey?: number };
 
 // OCR returns individual word boxes. Group nearby words into line-sized
 // targets so a phrase or complete line can be replaced in one editing action.
@@ -369,18 +369,21 @@ function groupOcrWordsToLines(words: OcrWord[]): OcrWord[] {
     const ay=a.y+a.h/2, by=b.y+b.h/2;
     return Math.abs(ay-by) > Math.max(a.h,b.h)*0.45 ? ay-by : a.x-b.x;
   });
-  const lines: Array<{words:OcrWord[];centerY:number;height:number}> = [];
+  const lines: Array<{words:OcrWord[];centerY:number;height:number;lineKey?:number}> = [];
   for (const word of sorted) {
     const centerY=word.y+word.h/2;
     let best: typeof lines[number] | undefined;
     let bestDistance=Infinity;
     for (const line of lines) {
+      // Never merge independent lines detected in different blocks/columns.
+      if(line.lineKey!==word.lineKey)continue;
+      if(word.lineKey!==undefined){best=line;break;}
       const distance=Math.abs(centerY-line.centerY);
       if (distance <= Math.max(word.h,line.height)*0.48 && distance < bestDistance) {
         best=line; bestDistance=distance;
       }
     }
-    if (!best) lines.push({words:[word],centerY,height:word.h});
+    if (!best) lines.push({words:[word],centerY,height:word.h,lineKey:word.lineKey});
     else {
       best.words.push(word);
       best.centerY=best.words.reduce((sum,item)=>sum+item.y+item.h/2,0)/best.words.length;
@@ -3450,8 +3453,10 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         // Tesseract v6 returns word and line geometry inside opt-in blocks.
         // Retain legacy flat arrays only as a compatibility fallback.
         const validBox=(item:any)=>item.text?.trim() && item.bbox && [item.bbox.x0,item.bbox.y0,item.bbox.x1,item.bbox.y1].every(Number.isFinite) && item.bbox.x1>item.bbox.x0 && item.bbox.y1>item.bbox.y0 && item.bbox.x1>0 && item.bbox.y1>0 && item.bbox.x0<canvas.width && item.bbox.y0<canvas.height;
-        const recognizedWords = (blockLines.length ? blockLines.flatMap((line:any)=>line.words||[]) : (result.data.words||[])).filter(validBox);
-        const recognizedLines = (blockLines.length ? blockLines : (result.data.lines||[])).filter((line:any)=>validBox(line) && line.confidence>=20);
+        // Preserve the recognized line identity across paragraphs and blocks.
+        // Legacy flat arrays have no reliable line identity and keep geometry grouping.
+        const recognizedWords = (blockLines.length ? blockLines.flatMap((line:any,lineKey:number)=>(line.words||[]).map((word:any)=>({...word,lineKey}))) : (result.data.words||[])).filter(validBox);
+        const recognizedLines = (blockLines.length ? blockLines.map((line:any,lineKey:number)=>({...line,lineKey})) : (result.data.lines||[])).filter((line:any)=>validBox(line) && line.confidence>=20);
         const ocrPixels = context.getImageData(0, 0, canvas.width, canvas.height);
         const hasCleanPaperBehind = (box: any) => {
           // Sample outside the glyph box: rebuild only light, low-variation paper.
@@ -3473,7 +3478,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           // Use the actual raster coordinate space and reject empty intersections.
           const box=normalizeOcrWordBox(item,canvas.width,canvas.height);
           if(!box)continue;
-          words.push({text:box.text,x:box.x0,y:box.y0,w:box.x1-box.x0,h:box.y1-box.y0,cleanBackground:hasCleanPaperBehind(item.bbox)});
+          words.push({text:box.text,x:box.x0,y:box.y0,w:box.x1-box.x0,h:box.y1-box.y0,cleanBackground:hasCleanPaperBehind(item.bbox),lineKey:Number.isSafeInteger(item.lineKey)?item.lineKey:undefined});
         }
         if (words.length) positionedWords[pageNumber] = words;
         completedPages=pageNumber;
