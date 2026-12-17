@@ -46,9 +46,18 @@ This is an evidence snapshot, not a general production release certificate. The 
 - #406 actual multilingual edited-text regression, #407 repeated small-fixture export job-peak measurement, #408 synthetic OCR character/word error metrics, and [repeated large-file acceptance](https://github.com/makwana-code/Propdfeditor/actions/runs/49855111876) have no confirmed final results at this snapshot. Large-file acceptance depends on the exact #407 package; its scope is bounded additive text, not full application RAM or GUI acceptance.
 - #405 is the newest verified Windows candidate at this snapshot. These four consecutive successful package builds (#402–#405) do not retroactively change the historical failed run statuses.
 
+## Verified Windows candidate #410 — 17 December 2026
+
+- [Build #410](https://github.com/makwana-code/Propdfeditor/actions/runs/49969208428), source 4bcddf6d5527336cd62c6f56a21bd014da1d827f, job 154023015146: 34 successful steps. [Verified ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49969208428/artifacts/17077392838), 402025639 bytes, SHA-256 5bcaa26c0bbd624147ffc5460dde895c3b3e47078ace30cd1349904e79e39a99, expires 2026-12-31T03:46:04Z.
+- Actual English, Hindi and Gujarati scanned text replacement, logical Unicode export, obsolete recognized-word exclusion and original preservation passed. Synthetic recognition metrics: CER/WER zero for each of the three tested languages (8/43/51 reference characters; 2/8/8 reference words respectively). These are limited clean fixtures, not broad OCR certification.
+- Repeated small-fixture bounded QPDF export measured peak job commit of 4947968, 4943872 and 4947968 bytes (12 GiB limit). These are not 30 GiB or whole-app RAM measurements.
+- #406–#408 failed on the post-export native-text WinAnsi encoding path; #409 failed on a stale assertion. The corrected #410 passed the complete Windows workflow. Historical failed runs remain failed. The reopened native-text Unicode path still requires separate targeted acceptance; #410 exercises fresh image-only OCR editing.
+- [Installer acceptance #6](https://github.com/makwana-code/Propdfeditor/actions/runs/49857888503) passed 11 steps on exact #405 including clean install, reinstall, uninstall and portable startup. [Evidence artifact](https://github.com/makwana-code/Propdfeditor/actions/runs/49857888503/artifacts/17027853196). Exact #410 installer acceptance initiated separately by this evidence revision.
+- [Repeated 30 GiB acceptance #4](https://github.com/makwana-code/Propdfeditor/actions/runs/49969239469) passed candidate retrieval and installation and is running the 1/30 GiB workload. No final memory acceptance claim yet.
+
 ## Still open
 
-- Actual Hindi/Gujarati edited-text OCR round-trip and removal of obsolete searchable words; English replacement passed in #404 and #405, and searchable-only Hindi/Gujarati export passed in #402–#405.
+- Broader OCR document reconstruction and reopened native-text Unicode editing acceptance; fresh image-only multilingual edited-text round-trip passed in #410.
 - Full GUI interaction and dense large-file operation matrix, including beta overlay editing, cancellation, concurrent edits, repeated cycles, and measured peak memory on the final candidate. The 30 GiB bounded service success is for additive text only.
 - Broad OCR fidelity benchmarking, complex backgrounds, fonts, tables and actual editable reconstruction.
 - Complete online/offline interaction parity; source similarity alone does not establish runtime parity.
