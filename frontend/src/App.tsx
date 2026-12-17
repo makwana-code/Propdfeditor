@@ -364,6 +364,17 @@ type OcrWord = { text: string; x: number; y: number; w: number; h: number; clean
 
 // OCR returns individual word boxes. Group nearby words into line-sized
 // targets so a phrase or complete line can be replaced in one editing action.
+function parseFullOcrRange(value:string,pageCount:number):{first:number;last:number;partial:boolean}{
+  if(!Number.isSafeInteger(pageCount)||pageCount<1)throw Error('No PDF pages available.');
+  const text=value.trim();
+  if(!text)return {first:1,last:pageCount,partial:false};
+  const match=/^(\d+)(?:\s*-\s*(\d+))?$/.exec(text);
+  if(!match)throw Error('Enter a page number or range such as 2-10, or leave blank for all pages.');
+  const first=Number(match[1]),last=Number(match[2]||match[1]);
+  if(!Number.isSafeInteger(first)||!Number.isSafeInteger(last)||first<1||last<first||last>pageCount)throw Error('OCR page range must be between 1 and '+pageCount+'.');
+  if(last-first+1>50)throw Error('Choose up to 50 pages per selected OCR batch, or leave blank for all pages.');
+  return {first,last,partial:true};
+}
 function groupOcrWordsToLines(words: OcrWord[]): OcrWord[] {
   const sorted = [...words].filter(word => word.text.trim()).sort((a,b) => {
     const ay=a.y+a.h/2, by=b.y+b.h/2;
@@ -1779,6 +1790,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
   const [ocrWords, setOcrWords] = useState<Record<number,OcrWord[]>>({});
   const [ocrLanguage, setOcrLanguage] = useState(prefs.ocrLanguage);
   const [ocrScale, setOcrScale] = useState(prefs.ocrScale);
+  const [fullOcrRange,setFullOcrRange]=useState('');
   const [ocrExportFonts,setOcrExportFonts]=useState<Array<{name:string;bytes:Uint8Array}>>([]);
   async function chooseOcrExportFonts(files:FileList|null){
     if(!files?.length)return;
@@ -3139,7 +3151,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       const entries:Array<{title:string;page:number}> = [];
       const visit = async (nodes:any[]) => { for (const node of nodes || []) { let target:any=node.dest; if (typeof target === 'string') target=await pdfView.getDestination(target); let targetPage=1; if (Array.isArray(target) && target[0]) { try { targetPage=(await pdfView.getPageIndex(target[0]))+1; } catch {} } entries.push({title:String(node.title||'Untitled bookmark'),page:targetPage}); if (node.items?.length) await visit(node.items); } };
       await visit(outline || []); setBookmarks(entries); setSearchResults([]); setSearchHighlights([]); setTextHits([]);
-      setPage(1); setZoom(prefs.zoom); setActivePanel('pages'); setTool(prefs.startTool); const cleanSnapshot: EditorSnapshot = recoveredSnapshot || {annotations:[],comments:[],strokes:[]}; setAnnotations(cleanSnapshot.annotations); setComments(cleanSnapshot.comments); setStrokes(cleanSnapshot.strokes); setOcrPages({}); setOcrWords({}); undoRef.current=[]; redoRef.current=[]; lastSnapshotRef.current=cleanSnapshot; setSelectedId(null); setEditingTextId(null); setHistoryItems([{id:crypto.randomUUID(),label:recoveredSnapshot?'Recovered local edits':'Document opened',createdAt:Date.now(),snapshot:cleanSnapshot}]); copiedAnnotationRef.current=null;
+      setPage(1); setZoom(prefs.zoom); setActivePanel('pages'); setTool(prefs.startTool); const cleanSnapshot: EditorSnapshot = recoveredSnapshot || {annotations:[],comments:[],strokes:[]}; setAnnotations(cleanSnapshot.annotations); setComments(cleanSnapshot.comments); setStrokes(cleanSnapshot.strokes); setOcrPages({}); setOcrWords({}); setFullOcrRange(''); undoRef.current=[]; redoRef.current=[]; lastSnapshotRef.current=cleanSnapshot; setSelectedId(null); setEditingTextId(null); setHistoryItems([{id:crypto.randomUUID(),label:recoveredSnapshot?'Recovered local edits':'Document opened',createdAt:Date.now(),snapshot:cleanSnapshot}]); copiedAnnotationRef.current=null;
       setRibbonTab('Home');
       if(prefs.recentFiles)setRecentFiles(old=>[{file,pages:pageCount,opened:Date.now()},...old.filter(x=>x.file.name!==file.name||x.file.size!==file.size||x.file.lastModified!==file.lastModified)].slice(0,8));
       setStatus(file.name + ' · ' + parsed.getPageCount() + ' pages. '+(prefs.startTool==='edit'?'Edit Text is active: click existing PDF text.':prefs.startTool==='select'?'Hand / Move is active.':'Select Text is active.'));
@@ -3390,6 +3402,9 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
 
   async function runOcr() {
     if (!document) { setStatus('Open a PDF before running OCR.'); return; }
+    if(busy)return;
+    let range:ReturnType<typeof parseFullOcrRange>;
+    try{range=parseFullOcrRange(fullOcrRange,document.pages);}catch(error){setStatus(error instanceof Error?error.message:'Invalid OCR range.');return;}
     setBusy(true);
     let worker: any = null;
     let ocrPdfTask: ReturnType<typeof pdfjs.getDocument> | null = null;
@@ -3401,18 +3416,21 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       // Share the bounded app-local OCR transport with the native workspace.
       // This avoids worker-side asset fetch and propagates initialization failures.
       let completedPages=0;
+      const batchCount=range.last-range.first+1;
       worker=await createNativeOcrWorker(ocrLanguage, stage=>{
-        setStatus('Offline OCR · page '+Math.min(pdf.numPages,completedPages+1)+' of '+pdf.numPages+' · '+stage);
+        setStatus('Offline OCR · page '+Math.min(range.last,range.first+completedPages)+' of '+pdf.numPages+' · '+stage);
       });
       await worker.setParameters({
         preserve_interword_spaces: '1',
         tessedit_pageseg_mode: '11',
         user_defined_dpi: '300'
       });
-      const extracted: Record<number,string> = {};
-      const positionedWords: Record<number,OcrWord[]> = {};
+      // Replace only the requested range. Previously recognized pages outside it remain intact.
+      const outsideRange=(key:string)=>Number(key)<range.first||Number(key)>range.last;
+      const extracted: Record<number,string> = range.partial?Object.fromEntries(Object.entries(ocrPages).filter(([key])=>outsideRange(key))):{};
+      const positionedWords: Record<number,OcrWord[]> = range.partial?Object.fromEntries(Object.entries(ocrWords).filter(([key])=>outsideRange(key))):{};
       setOcrProgress(0);
-      for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+      for (let pageNumber = range.first; pageNumber <= range.last; pageNumber++) {
         setStatus('High-resolution OCR: page ' + pageNumber + ' of ' + pdf.numPages + '…');
         const pdfPage = await pdf.getPage(pageNumber);
         const baseViewport = pdfPage.getViewport({ scale: 1 });
@@ -3481,12 +3499,13 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
           words.push({text:box.text,x:box.x0,y:box.y0,w:box.x1-box.x0,h:box.y1-box.y0,cleanBackground:hasCleanPaperBehind(item.bbox),lineKey:Number.isSafeInteger(item.lineKey)?item.lineKey:undefined});
         }
         if (words.length) positionedWords[pageNumber] = words;
-        completedPages=pageNumber;
-        setOcrProgress(Math.round(pageNumber / pdf.numPages * 100));
+        completedPages=pageNumber-range.first+1;
+        setOcrProgress(Math.round(completedPages / batchCount * 100));
         } finally {
           // Release backing stores even if preprocessing or recognition fails.
           canvas.width = 0; canvas.height = 0;
           processed.width = 0; processed.height = 0;
+          pdfPage.cleanup();
         }
       }
       setOcrPages(extracted);
@@ -3511,7 +3530,9 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       setSearchResults(found);
       setActivePanel('ocr');
       if(Object.keys(positionedWords).length&&document.file.size<=OCR_COMPARE_MAX_BYTES)setOcrCompareMode(true);
-      setStatus('OCR complete: '+Object.keys(extracted).length+' pages recognized. '+Object.values(positionedWords).reduce((n,words)=>n+words.length,0)+' words grouped into editable line regions. Edit mode is active; click a recognized text line to replace it.');
+      const recognizedInBatch=Object.keys(extracted).filter(key=>!outsideRange(key)).length;
+      const batchWords=Object.entries(positionedWords).filter(([key])=>!outsideRange(key)).reduce((n,[,words])=>n+words.length,0);
+      setStatus('OCR complete: '+recognizedInBatch+' pages recognized. '+batchWords+' words grouped into editable line regions. '+(range.partial?'Selected pages '+range.first+'–'+range.last+' processed; other OCR pages retained. ':'')+'Edit mode is active; click a recognized text line to replace it.');
     } catch (error) {
       setStatus(error instanceof Error ? 'OCR failed: ' + error.message : 'OCR failed.');
     } finally {
@@ -5264,7 +5285,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         {activePanel==='outline' && <div className="nav-results"><b>Document outline</b>{bookmarks.length?bookmarks.map((item,i)=><button key={i} onClick={()=>setPage(item.page)}>{item.title}<small>Page {item.page}</small></button>):<p>This PDF does not contain a built-in outline. Use Search to find headings and topics across all pages.</p>}</div>}
         {activePanel==='search' && <div className="nav-results search-panel"><b>Find in document</b><div className="search-inline"><input value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')void runSearch()}} placeholder="Search text…"/><button onClick={()=>void runSearch()} disabled={busy}>Find</button></div>{searchResults.map((item,i)=><button key={i} onClick={()=>setPage(item.page)}><span>{item.text}</span><small>Page {item.page}</small></button>)}{searchResults.length===0&&<p>Enter a word or phrase and select Find.</p>}</div>}
         {activePanel==='history' && <div className="nav-results edit-history-panel"><div className="history-heading"><b>Edit History</b><button type="button" disabled={!historyItems.length} onClick={()=>{setHistoryItems([]);setStatus('Edit history list cleared. Current PDF edits are unchanged.');}}>Clear list</button></div><p>Choose a previous step to restore that version. Deleting an entry only removes it from this history list.</p>{historyItems.slice().reverse().map(item=><div className="history-item" key={item.id}><div><b>{item.label}</b><small>{new Date(item.createdAt).toLocaleTimeString()}</small></div><button type="button" onClick={()=>restoreHistoryItem(item)}>Restore</button><button type="button" aria-label={'Delete '+item.label+' from history'} onClick={()=>setHistoryItems(old=>old.filter(entry=>entry.id!==item.id))}>×</button></div>)}{!historyItems.length&&<p>No history entries yet.</p>}</div>}
-        {activePanel==='ocr' && <div className="nav-results ocr-panel"><b>Scanned PDF OCR</b><p>Reconstruct scanned text as visible PDF text objects where paper is clean. Photos, stamps, signatures and coloured artwork are preserved from the scan. Original stays left; edit recognized text on the right. Exact fonts and complex layouts may need manual correction.</p><label className="ocr-field">OCR language<select value={ocrLanguage} disabled={busy} onChange={event=>setOcrLanguage(event.target.value)}><option value="eng">English</option><option value="hin">Hindi</option><option value="guj">Gujarati</option><option value="eng+hin">English + Hindi</option><option value="eng+guj">English + Gujarati</option><option value="eng+hin+guj">English + Hindi + Gujarati</option></select></label><label className="ocr-field">Recognition quality<select value={ocrScale} disabled={busy} onChange={event=>setOcrScale(Number(event.target.value))}><option value={2}>Standard (2×)</option><option value={2.5}>High (2.5×)</option><option value={3}>Very High (3×)</option></select></label><label className="ocr-field">Optional Unicode OCR export fonts<input type="file" accept=".ttf,.otf" multiple disabled={busy} onChange={event=>{void chooseOcrExportFonts(event.target.files);event.target.value='';}}/></label><p>{ocrExportFonts.length?ocrExportFonts.map(item=>item.name).join(', '):'Searchable OCR export needs no extra font. For visible Hindi/Gujarati text edits, select a local font that supports the script.'}</p>{ocrExportFonts.length>0&&<button type="button" disabled={busy} onClick={()=>setOcrExportFonts([])}>Clear OCR fonts</button>}<button type="button" className="ocr-run-button" disabled={!document||busy} onClick={()=>void runOcr()}>{busy?'Processing OCR…':'Scan & Create Editable PDF'}</button>{Object.keys(ocrWords).length>0&&document&&<button type="button" disabled={busy||document.file.size>OCR_COMPARE_MAX_BYTES} title={document.file.size>OCR_COMPARE_MAX_BYTES?'Comparison supports PDFs up to 100 MiB':'Compare original scan and editable page'} onClick={()=>setOcrCompareMode(v=>!v)}>{ocrCompareMode?'Close original comparison':'Compare original scan'}</button>}{busy&&<div className="ocr-progress"><div><span>OCR progress</span><b>{ocrProgress}%</b></div><div className="ocr-progress-track"><i style={{width:ocrProgress+'%'}}/></div></div>}<p>{Object.keys(ocrWords).length} page(s) have OCR text. Rebuilt text is real visible PDF text where safe to replace; image regions remain preserved. Select recognized words or lines on the right to edit.</p></div>}
+        {activePanel==='ocr' && <div className="nav-results ocr-panel"><b>Scanned PDF OCR</b><p>Reconstruct scanned text as visible PDF text objects where paper is clean. Photos, stamps, signatures and coloured artwork are preserved from the scan. Original stays left; edit recognized text on the right. Exact fonts and complex layouts may need manual correction.</p><label className="ocr-field">OCR language<select value={ocrLanguage} disabled={busy} onChange={event=>setOcrLanguage(event.target.value)}><option value="eng">English</option><option value="hin">Hindi</option><option value="guj">Gujarati</option><option value="eng+hin">English + Hindi</option><option value="eng+guj">English + Gujarati</option><option value="eng+hin+guj">English + Hindi + Gujarati</option></select></label><label className="ocr-field">Recognition quality<select value={ocrScale} disabled={busy} onChange={event=>setOcrScale(Number(event.target.value))}><option value={2}>Standard (2×)</option><option value={2.5}>High (2.5×)</option><option value={3}>Very High (3×)</option></select></label><label className="ocr-field">OCR page range (optional)<input aria-label="Full editor OCR page range" value={fullOcrRange} onChange={event=>setFullOcrRange(event.target.value)} disabled={busy} placeholder="All pages, or 1-10"/></label><label className="ocr-field">Optional Unicode OCR export fonts<input type="file" accept=".ttf,.otf" multiple disabled={busy} onChange={event=>{void chooseOcrExportFonts(event.target.files);event.target.value='';}}/></label><p>{ocrExportFonts.length?ocrExportFonts.map(item=>item.name).join(', '):'Searchable OCR export needs no extra font. For visible Hindi/Gujarati text edits, select a local font that supports the script.'}</p>{ocrExportFonts.length>0&&<button type="button" disabled={busy} onClick={()=>setOcrExportFonts([])}>Clear OCR fonts</button>}<button type="button" className="ocr-run-button" disabled={!document||busy} onClick={()=>void runOcr()}>{busy?'Processing OCR…':'Scan & Create Editable PDF'}</button>{Object.keys(ocrWords).length>0&&document&&<button type="button" disabled={busy||document.file.size>OCR_COMPARE_MAX_BYTES} title={document.file.size>OCR_COMPARE_MAX_BYTES?'Comparison supports PDFs up to 100 MiB':'Compare original scan and editable page'} onClick={()=>setOcrCompareMode(v=>!v)}>{ocrCompareMode?'Close original comparison':'Compare original scan'}</button>}{busy&&<div className="ocr-progress"><div><span>OCR progress</span><b>{ocrProgress}%</b></div><div className="ocr-progress-track"><i style={{width:ocrProgress+'%'}}/></div></div>}<p>{Object.keys(ocrWords).length} page(s) have OCR text. Rebuilt text is real visible PDF text where safe to replace; image regions remain preserved. Select recognized words or lines on the right to edit.</p></div>}
       </aside>
       <div className="panel-resizer left-resizer" role="separator" aria-orientation="vertical" aria-label="Resize navigation panel" title="Drag to resize navigation panel" onPointerDown={event=>{event.preventDefault();setResizingPanel('left')}} />
       </>}

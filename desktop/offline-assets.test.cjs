@@ -475,3 +475,24 @@ test('OCR line grouping preserves independently recognized same-row columns and 
   assert.equal(separated.length,2,'Wide gaps within a detected line must still separate edit regions');
   assert.match(source,/lineKey:Number\.isSafeInteger\(item\.lineKey\)\?item\.lineKey:undefined/);
 });
+
+
+test('Full Editor OCR accepts selected ranges and preserves prior OCR outside the batch',async()=>{
+  const {stripTypeScriptTypes}=require('node:module');
+  const vm=require('node:vm');
+  const source=await fs.readFile(path.join(ROOT,'frontend','src','App.tsx'),'utf8');
+  const start=source.indexOf('function parseFullOcrRange(');
+  const end=source.indexOf('function groupOcrWordsToLines(',start);
+  assert.ok(start>=0&&end>start);
+  const parse=vm.runInNewContext(stripTypeScriptTypes(source.slice(start,end))+'\nparseFullOcrRange;');
+  assert.equal(JSON.stringify(parse('',150)),'{"first":1,"last":150,"partial":false}');
+  assert.equal(JSON.stringify(parse('3',150)),'{"first":3,"last":3,"partial":true}');
+  assert.equal(JSON.stringify(parse(' 2 - 10 ',150)),'{"first":2,"last":10,"partial":true}');
+  assert.equal(parse('1-50',150).last,50);
+  for(const invalid of ['0','51-1','1-151','1-51','a','1,2','9007199254740993'])assert.throws(()=>parse(invalid,150));
+  const section=source.slice(source.indexOf('async function runOcr()'),source.indexOf('async function runSearch()'));
+  assert.match(section,/Object\.entries\(ocrPages\)\.filter\(\(\[key\]\)=>outsideRange\(key\)\)/);
+  assert.match(section,/Object\.entries\(ocrWords\)\.filter\(\(\[key\]\)=>outsideRange\(key\)\)/);
+  assert.match(section,/for \(let pageNumber = range\.first; pageNumber <= range\.last; pageNumber\+\+\)/);
+  assert.match(section,/pdfPage\.cleanup\(\)/);
+});
