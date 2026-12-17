@@ -134,7 +134,9 @@ test('Electron renderer starts and mounts the ProPDF React application', async t
     await new Promise(resolve => setTimeout(resolve, 250));
   }
   assert.ok(state, 'Could not read Electron renderer state: ' + (lastEvaluationError || 'no renderer response'));
-  assert.equal(state.title, 'ProPDF');
+  assert.equal(state.title, 'ProPDF Studio');
+  assert.ok(!state.bodyText.includes('Offline Edition'), 'Legacy edition label must not appear.');
+  assert.ok(!state.bodyText.includes('Large PDF workspace'), 'Legacy workspace button must not appear.');
   assert.equal(state.readyState, 'complete');
   assert.ok(state.rootChildren > 0, 'React did not mount content into #root after waiting 20 seconds.');
   assert.ok(state.bodyText.length > 0, 'The renderer mounted an empty application shell.');
