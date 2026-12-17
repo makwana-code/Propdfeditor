@@ -386,3 +386,15 @@ test('visible Unicode OCR replacements also carry exact logical ActualText',asyn
   assert.ok(section.indexOf('BeginMarkedContentSequence')<section.indexOf('target.drawText(line,'));
   assert.ok(section.indexOf('EndMarkedContent')>section.indexOf('target.drawText(line,'));
 });
+
+
+test('full editor reports visual-only native replacement after successful save',async()=>{
+  const source=await fs.readFile(path.join(ROOT,'frontend','src','App.tsx'),'utf8');
+  const start=source.indexOf('const visualOnlyNotice=');
+  assert.ok(start>0);
+  const section=source.slice(start,source.indexOf('} catch (error)',start));
+  assert.match(section,/originalEdits\.length&&!nativeEditsApplied/);
+  assert.match(section,/original native text may remain searchable/);
+  assert.match(section,/not secure redaction/);
+  assert.match(section,/\+visualOnlyNotice\);/);
+});

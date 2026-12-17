@@ -4609,9 +4609,15 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
         setSearchResults([]);
         setSelectedId(null);
       }
-      setStatus(savedToFile
+      // A successful PDF save is not proof that the underlying source text
+      // was removed. Full Editor uses a visual mask if the native rewrite
+      // was unavailable. Keep that distinction visible after export.
+      const visualOnlyNotice=originalEdits.length&&!nativeEditsApplied
+        ? ' Warning: original native text may remain searchable underneath the visual replacement; this is not secure redaction.'
+        : '';
+      setStatus((savedToFile
         ? 'Edited PDF saved successfully as ' + downloadName + ' (' + Math.round(pdfBlob.size / 1024) + ' KB).'
-        : 'Download started: ' + downloadName + ' (' + pdfBlob.size.toLocaleString() + ' bytes). Check your browser Downloads list.');
+        : 'Download started: ' + downloadName + ' (' + pdfBlob.size.toLocaleString() + ' bytes). Check your browser Downloads list.')+visualOnlyNotice);
 
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'PDF export failed.');

@@ -331,6 +331,22 @@ try {
     if (Math.max(Math.abs(expectedPixels[i]-editedPixels[i]),Math.abs(expectedPixels[i+1]-editedPixels[i+1]),Math.abs(expectedPixels[i+2]-editedPixels[i+2])) > 20) changedPixels++;
   }
   if (!inkPixels || changedPixels / inkPixels > 0.1) throw new Error('Replacement render differs from styled reference by more than 10% of text pixels.');
+  // A unique original must be replaceable even when the destination value
+  // already exists elsewhere on the page. Preserve that existing text object.
+  const existingTextSource=path.join(dir,'existing-text-source.pdf');
+  const existingTextEdited=path.join(dir,'existing-text-edited.pdf');
+  makePdf(existingTextSource,'BT /F1 14 Tf 30 140 Td (ORIGINAL TOKEN) Tj ET\nBT /F1 14 Tf 30 70 Td (REPLACEMENT TOKEN) Tj ET\n');
+  const existingTextSourceBytes=fs.readFileSync(existingTextSource);
+  const existingTextResult=JSON.parse(execFileSync(exe,['replace-text-object',existingTextSource,existingTextEdited,'0','ORIGINAL TOKEN','REPLACEMENT TOKEN'],{encoding:'utf8'}).trim());
+  if(!existingTextResult.saved||!existingTextResult.styleAuditPassed||!existingTextResult.reopenAuditPassed)throw Error('Existing replacement value audit failed.');
+  const existingText=execFileSync(exe,['text',existingTextEdited,'0'],{encoding:'utf8'});
+  if(existingText.includes('ORIGINAL TOKEN')||existingText.split('REPLACEMENT TOKEN').length!==3||!fs.readFileSync(existingTextSource).equals(existingTextSourceBytes))throw Error('Existing replacement token was lost, duplicated, or source was changed.');
+  console.log('Unique native replacement preserves pre-existing identical destination text.');
+  const noOpOutput=path.join(dir,'no-op-text-replacement.pdf');
+  const noOpResult=JSON.parse(execFileSync(exe,['replace-text-object',styledSource,noOpOutput,'0','OLD TEXT','OLD TEXT'],{encoding:'utf8'}).trim());
+  if(!noOpResult.saved||!noOpResult.styleAuditPassed||!noOpResult.reopenAuditPassed)throw Error('No-op native replacement failed its audit.');
+  const noOpText=execFileSync(exe,['text',noOpOutput,'0'],{encoding:'utf8'});
+  if(noOpText.split('OLD TEXT').length!==2||!fs.readFileSync(styledSource).equals(sourceBytes))throw Error('No-op native replacement duplicated text or changed source.');
   const missingOutput = path.join(dir,'missing-text-replacement.pdf');
   let missingRejected = false;
   try { execFileSync(exe, ['replace-text-object', styledSource, missingOutput, '0', 'NOT PRESENT', 'NEW TEXT'], {encoding:'utf8'}); }
