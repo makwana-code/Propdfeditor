@@ -1658,6 +1658,40 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   }.toString()+')()',180000);
   assert.equal(uiResult,true);
   console.log('Full Editor formatting UI, object clipboard shortcuts, layer ordering, Delete/undo, comment connector and pan acceptance passed.');
+
+  // Crop a real two-color raster via the existing image paste route and
+  // Chromium pointer interaction. Verify the cropped bitmap's dimensions
+  // and retained pixels independently of the crop implementation.
+  const cropPoints=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const wait=async(fn,label)=>{for(let i=0;i<300;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-1000));};
+    const canvas=document.createElement('canvas');canvas.width=120;canvas.height=80;
+    const ctx=canvas.getContext('2d');ctx.fillStyle='#ff0000';ctx.fillRect(0,0,60,80);ctx.fillStyle='#0000ff';ctx.fillRect(60,0,60,80);
+    const blob=await new Promise(r=>canvas.toBlob(r,'image/png'));
+    const data=new DataTransfer();data.items.add(new File([blob],'crop-test.png',{type:'image/png'}));
+    document.body.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+    await wait(()=>{const img=document.querySelector('.pdf-annotation.selected img[alt="Pasted image"]');return img?.complete&&img.naturalWidth===120;},'Pasted raster not ready');
+    const crop=await wait(()=>document.querySelector('.pdf-annotation.selected button[title*="crop this image"]'),'Crop button unavailable');crop.click();
+    const dialog=await wait(()=>document.querySelector('[role="dialog"][aria-label="Crop image"]'),'Crop dialog unavailable');
+    const image=await wait(()=>{const v=dialog.querySelector('img[alt="Image crop preview"]');return v?.complete&&v.naturalWidth===120?v:null;},'Crop preview unavailable');
+    const h=dialog.querySelector('[aria-label="Move br crop corner"]');
+    const rect=image.parentElement.getBoundingClientRect(),hr=h.getBoundingClientRect();
+    return {start:{x:hr.left+hr.width/2,y:hr.top+hr.height/2},end:{x:rect.left+rect.width*.4,y:rect.top+rect.height*.7}};
+  }.toString()+')()',90000);
+  await dispatchMouseSequence(page.webSocketDebuggerUrl,[{type:'mouseMoved',...cropPoints.start},{type:'mousePressed',...cropPoints.start},{type:'mouseMoved',...cropPoints.end,buttons:1},{type:'mouseReleased',...cropPoints.end}]);
+  const cropResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const wait=async(fn,label)=>{for(let i=0;i<300;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-1000));};
+    const apply=[...document.querySelectorAll('[aria-label="Crop image"] button')].find(b=>b.textContent.trim()==='Apply Crop');
+    if(!apply)throw Error('Apply Crop unavailable');apply.click();
+    const img=await wait(()=>{const v=document.querySelector('.pdf-annotation.selected img[alt="Pasted image"]');return !document.querySelector('[aria-label="Crop image"]')&&v?.complete&&v.naturalWidth>0&&v.naturalWidth<120?v:null;},'Cropped image did not update');
+    const canvas=document.createElement('canvas');canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0);
+    const pixels=ctx.getImageData(0,0,canvas.width,canvas.height).data;let red=0,blue=0;
+    for(let i=0;i<pixels.length;i+=4){if(pixels[i]>240&&pixels[i+2]<15)red++;if(pixels[i+2]>240&&pixels[i]<15)blue++;}
+    return {width:canvas.width,height:canvas.height,red,blue};
+  }.toString()+')()',90000);
+  assert.ok(cropResult.width>=44&&cropResult.width<=52&&cropResult.height>=52&&cropResult.height<=60,JSON.stringify(cropResult));
+  assert.equal(cropResult.red,cropResult.width*cropResult.height);assert.equal(cropResult.blue,0);
+  console.log('Image crop UI pointer operation, cropped raster dimensions and retained pixel content passed.');
+
   assert.deepEqual(await fs.readFile(uiSource),uiBefore);
 
 
