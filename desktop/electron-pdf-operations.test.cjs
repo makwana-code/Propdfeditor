@@ -930,6 +930,84 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.deepEqual(await fs.readFile(nativeUiAfterPpm),await fs.readFile(nativeUiBeforePpm),'Unedited page pixels changed');
   assert.deepEqual(await fs.readFile(nativeUiSource),bridgeSource,'Full Editor source file changed');
   console.log('Full Editor real UI native original-text removal, unchanged second page pixels, and source preservation passed.');
+  function makeEditorLogicalRemovalFixture(filePath, words) {
+    const chars=[...new Set(Array.from(words.join('')))];
+    const codes=new Map(chars.map((char,i)=>[char,String.fromCharCode(33+i)]));
+    const utf16hex=value=>Array.from({length:value.length},(_,i)=>value.charCodeAt(i).toString(16).padStart(4,'0')).join('').toUpperCase();
+    const cmap='/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /ProPDFLogicalOCR def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n'+chars.length+' beginbfchar\n'+chars.map(char=>'<'+codes.get(char).charCodeAt(0).toString(16).padStart(2,'0')+'> <'+utf16hex(char)+'>').join('\n')+'\nendbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n';
+    let content='BT /F2 14 Tf 30 40 Td (KEEP NEIGHBOR) Tj ET\n';
+    words.forEach((word,i)=>{
+      const encoded=Buffer.from(Array.from(word,char=>codes.get(char)).join(''),'ascii').toString('hex');
+      content+='/Span << /ActualText <FEFF'+utf16hex(word)+'> >> BDC\nq /GS0 gs BT /F1 12 Tf 1 0 0 1 30 '+(150-i*20)+' Tm <'+encoded+'> Tj ET Q\nEMC\n';
+    });
+    const stream=value=>'<< /Length '+Buffer.byteLength(value,'ascii')+' >>\nstream\n'+value+'endstream';
+    const objects=[
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R /F2 7 0 R >> /ExtGState << /GS0 8 0 R >> >> /Contents 5 0 R >>',
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>',
+      stream(content),stream(cmap),
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+      '<< /Type /ExtGState /ca 0 /CA 0 >>'
+    ];
+    let body='%PDF-1.4\n';const offsets=[];
+    objects.forEach((obj,i)=>{offsets.push(Buffer.byteLength(body,'ascii'));body+=(i+1)+' 0 obj\n'+obj+'\nendobj\n';});
+    const xref=Buffer.byteLength(body,'ascii');
+    body+='xref\n0 '+(objects.length+1)+'\n0000000000 65535 f \n'+offsets.map(offset=>String(offset).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size '+(objects.length+1)+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n';
+    return fs.writeFile(filePath,body,'ascii');
+  }
+
+
+  // Exercise actual editor selection, deletion and export, not just IPC.
+  const editorRemovalFixtures=[{name:'english',input:nativeUiSource,target:'PAGE ONE',retained:'PAGE TWO',pages:2,retainedPage:1}];
+  for(const [language,target,retained] of [['hin','भारत','सरकार'],['guj','ગુજરાત','માહિતી']]){
+    const input=save(language+'-editor-logical-removal.pdf');
+    await makeEditorLogicalRemovalFixture(input,[target,retained]);
+    editorRemovalFixtures.push({name:language,input,target,retained,pages:1,retainedPage:0});
+  }
+  for(const item of editorRemovalFixtures){
+    const inputBytes=await fs.readFile(item.input);
+    assert.ok(execFileSync(nativeExe,['text',item.input,'0'],{encoding:'utf8'}).includes(item.target));
+    // Use a new filename even for the previously opened English fixture.
+    const input=save(item.name+'-editor-delete-source.pdf');
+    await fs.writeFile(input,inputBytes);
+    await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',input);
+    const result=await evaluate(page.webSocketDebuggerUrl,'('+async function({name,target,pages}){
+      const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};
+      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes(name+'-editor-delete-source.pdf · '+pages+' pages.'),'Removal UI document not ready');
+      const home=await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Home'),'Home unavailable');
+      home.click();
+      const edit=await wait(()=>{const b=document.querySelector('[data-tool="Edit Text"] button');return b&&!b.disabled?b:null;},'Edit Text unavailable');
+      edit.click();
+      const hit=await wait(()=>[...document.querySelectorAll('.source-text-hit')].find(el=>el.title.startsWith('Original text: '+target+' |')&&el.getBoundingClientRect().width>0),'Unique original text hit unavailable');
+      const rect=hit.getBoundingClientRect();
+      hit.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}));
+      const remove=await wait(()=>[...document.querySelectorAll('.pdf-context-menu button')].find(b=>b.textContent.includes('Delete Original Text')),'Delete Original Text action unavailable');
+      remove.click();
+      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('Original text marked for deletion'),'Deletion not recorded');
+      const convert=await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Convert'),'Convert unavailable');
+      convert.click();
+      const download=await wait(()=>{const b=document.querySelector('[data-tool="Download"] button');return b&&!b.disabled?b:null;},'Download unavailable');
+      const old=document.querySelector('.download-retry-link')?.href;download.click();
+      const url=await wait(()=>{const a=document.querySelector('.download-retry-link');return a?.download===name+'-editor-delete-source-edited.pdf'&&a.href!==old?a.href:null;},'Deletion output unavailable');
+      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('One unique native text object was removed'),'Audited native removal not confirmed');
+      const bytes=new Uint8Array(await (await fetch(url)).arrayBuffer());let binary='';
+      for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
+      return btoa(binary);
+    }.toString()+')('+JSON.stringify({name:item.name,target:item.target,pages:item.pages})+')',180000);
+    const output=save(item.name+'-editor-delete-result.pdf');await fs.writeFile(output,Buffer.from(result,'base64'));
+    assert.equal(JSON.parse(execFileSync(nativeExe,['info',output],{encoding:'utf8'})).pageCount,item.pages);
+    assert.ok(!execFileSync(nativeExe,['text',output,'0'],{encoding:'utf8'}).includes(item.target),item.name+' source token remains searchable');
+    assert.ok(execFileSync(nativeExe,['text',output,String(item.retainedPage)],{encoding:'utf8'}).includes(item.retained),item.name+' neighboring token lost');
+    assert.deepEqual(await fs.readFile(input),inputBytes);
+    if(item.pages===2){
+      const before=save('editor-delete-before.ppm'),after=save('editor-delete-after.ppm');
+      execFileSync(nativeExe,['render',input,'1',before]);execFileSync(nativeExe,['render',output,'1',after]);
+      assert.deepEqual(await fs.readFile(before),await fs.readFile(after));
+    }
+    console.log(item.name+' Full Editor actual unique original-text deletion, export and source/neighbor preservation passed.');
+  }
+
 
   await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',scanPdf);
   const fullEditorResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
