@@ -1534,5 +1534,65 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.deepEqual(await fs.readFile(officeSource),originalOfficeSource);
   console.log('Full Editor timed IndexedDB autosave, abrupt restart, recovery prompt and recovered edit/source preservation passed.');
 
+  // Separate native drawing and page extraction acceptance on a clean fixture.
+  // Do not reuse the autosave session or change its source.
+  await killTree(child);
+  const nativeFeaturesSource=save('native-features-source.pdf');
+  await fs.copyFile(fixture,nativeFeaturesSource);
+  const nativeFeaturesBefore=await fs.readFile(nativeFeaturesSource);
+  const ellipseFile=save('verified-ellipse.pdf'),freehandFile=save('verified-freehand.pdf'),splitFile=save('verified-split.pdf'),mergedFile=save('verified-merge.pdf');
+  child=launchElectron(save('native-features-profile'),nativeFeaturesSource,[ellipseFile,freehandFile,splitFile]);
+  page=await waitForPage(child);
+  const featureResults=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const api=window.proPdfDesktop;
+    const doc=await api.openPdf();const id=doc.documentId;
+    let invalidShape=false,invalidStroke=false,invalidRange=false;
+    try{await api.drawShape(id,0,'ellipse',15,15,0,25,3,255,0,0);}catch(e){invalidShape=true;}
+    try{await api.drawFreehand(id,0,[{x:1,y:1}],3,0,0,255);}catch(e){invalidStroke=true;}
+    try{await api.splitPages(id,2,1);}catch(e){invalidRange=true;}
+    const ellipse=await api.drawShape(id,0,'ellipse',15,15,55,32,3,255,0,0);
+    const freehand=await api.drawFreehand(id,0,[{x:100,y:25},{x:130,y:50},{x:160,y:25}],4,0,0,255);
+    const split=await api.splitPages(id,2,2);
+    const closed=await api.closePdf(id);
+    return {invalidShape,invalidStroke,invalidRange,ellipse,freehand,split,closed};
+  }.toString()+')()',120000);
+  assert.equal(featureResults.invalidShape,true);
+  assert.equal(featureResults.invalidStroke,true);
+  assert.equal(featureResults.invalidRange,true);
+  assert.equal(featureResults.ellipse.pageCount,2);
+  assert.equal(featureResults.freehand.pageCount,2);
+  assert.equal(featureResults.freehand.points,3);
+  assert.equal(featureResults.split.pageCount,1);
+  assert.equal(featureResults.closed,true);
+  const infoOf=file=>JSON.parse(execFileSync(nativeExe,['info',file],{encoding:'utf8'}));
+  const textOf=(file,index)=>execFileSync(nativeExe,['text',file,String(index)],{encoding:'utf8'});
+  const rasterOf=async(file,index,label)=>{const output=save(label+'.ppm');execFileSync(nativeExe,['render',file,String(index),output]);return fs.readFile(output);};
+  const baseRaster=await rasterOf(nativeFeaturesSource,0,'feature-original');
+  const ellipseRaster=await rasterOf(ellipseFile,0,'feature-ellipse');
+  const freehandRaster=await rasterOf(freehandFile,0,'feature-freehand');
+  assert.notDeepEqual(ellipseRaster,baseRaster,'Ellipse output must change rendered pixels');
+  assert.notDeepEqual(freehandRaster,ellipseRaster,'Freehand output must change rendered pixels beyond the ellipse');
+  const neighborRaster=await rasterOf(nativeFeaturesSource,1,'feature-neighbor-original');
+  assert.deepEqual(await rasterOf(ellipseFile,1,'feature-neighbor-ellipse'),neighborRaster);
+  assert.deepEqual(await rasterOf(freehandFile,1,'feature-neighbor-freehand'),neighborRaster);
+  assert.match(textOf(ellipseFile,0),/PAGE ONE/);
+  assert.match(textOf(freehandFile,0),/PAGE ONE/);
+  assert.equal(infoOf(splitFile).pageCount,1);
+  assert.match(textOf(splitFile,0),/PAGE TWO/);
+  assert.deepEqual(await rasterOf(splitFile,0,'feature-split'),neighborRaster);
+  console.log('Ellipse/freehand native IPC export and split PDF page selection, pixel changes, neighbor preservation and invalid input rejection passed.');
+  // Native merge output independent of the UI dialog: two distinct inputs
+  // with different page counts, ordered output and unchanged originals.
+  const splitBefore=await fs.readFile(splitFile);
+  execFileSync(nativeExe,['merge-pdfs',mergedFile,splitFile,nativeFeaturesSource]);
+  assert.equal(infoOf(mergedFile).pageCount,3);
+  assert.match(textOf(mergedFile,0),/PAGE TWO/);
+  assert.match(textOf(mergedFile,1),/PAGE ONE/);
+  assert.match(textOf(mergedFile,2),/PAGE TWO/);
+  assert.deepEqual(await fs.readFile(splitFile),splitBefore);
+  assert.deepEqual(await fs.readFile(nativeFeaturesSource),nativeFeaturesBefore);
+  console.log('Native merge output page count, selected input order, text and source preservation passed; UI merge dialog not covered.');
+
+
 
 });
