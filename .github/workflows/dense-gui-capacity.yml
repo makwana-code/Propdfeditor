@@ -5,7 +5,7 @@ on:
       build_run_id:
         description: Build containing the bundled QPDF overlay candidate
         required: true
-        default: '50015618619'
+        default: '50093441200'
         type: string
   push:
     branches:
@@ -24,7 +24,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 240
     env:
-      BUILD_RUN: ${{ inputs.build_run_id || '50015618619' }}
+      BUILD_RUN: ${{ inputs.build_run_id || '50093441200' }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -51,6 +51,7 @@ jobs:
           if ($env:BUILD_RUN -eq '49969208428' -and $run.head_sha -ne '4bcddf6d5527336cd62c6f56a21bd014da1d827f') { throw 'Unexpected bounded service candidate revision.' }
           if ($env:BUILD_RUN -eq '49988982262' -and $run.head_sha -ne '03a6413bce4dab21b517ee9e64d7b3c49706ea2e') { throw 'Unexpected #422 candidate revision.' }
           if ($env:BUILD_RUN -eq '50015618619' -and $run.head_sha -ne 'b4ec08cc0227d9a5fd1104a2695021911c51ec3c') { throw 'Unexpected #432 candidate revision.' }
+          if ($env:BUILD_RUN -eq '50093441200' -and $run.head_sha -ne 'fbcabec8f3ff0d62fe3e9ad057e442c18a5460a4') { throw 'Unexpected #441 candidate revision.' }
           node --check scripts/dense-gui-acceptance.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Invalid benchmark syntax.' }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "CANDIDATE_SHA=$($run.head_sha)"
@@ -81,7 +82,10 @@ jobs:
           $provenance = Get-Content -LiteralPath candidate/runtime-provenance.json -Raw | ConvertFrom-Json
           if (!(Test-Path -LiteralPath $native) -or $provenance.validationRun -ne 49521763941 -or (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ne $provenance.dllSha256) { throw 'Native runtime identity mismatch.' }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "PROPDF_NATIVE_EXE=$native"
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PROPDF_PACKAGED_EXE=$(Join-Path $installDir 'ProPDF Studio Offline.exe')"
+          $appExe = Join-Path $installDir 'ProPDF Studio.exe'
+          if ($env:BUILD_RUN -ne '50093441200' -and !(Test-Path -LiteralPath $appExe)) { $appExe = Join-Path $installDir 'ProPDF Studio Offline.exe' }
+          if (!(Test-Path -LiteralPath $appExe -PathType Leaf)) { throw 'Installed candidate executable missing.' }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PROPDF_PACKAGED_EXE=$appExe"
       - name: Exercise installed GUI on combined dense fixture
         shell: pwsh
         run: |

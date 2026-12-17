@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory=$true)][string]$PackageDirectory,
   [switch]$RequirePatchedRuntime,
-  [switch]$RequireQpdf
+  [switch]$RequireQpdf,
+  [switch]$RequireNewBranding
 )
 $ErrorActionPreference = 'Stop'
 $packageRoot = (Resolve-Path -LiteralPath $PackageDirectory).Path
@@ -28,13 +29,14 @@ $portable = @($packages | Where-Object Name -NotMatch '(?i)setup')
 if ($portable.Count -ne 1) { throw "Could not identify exactly one portable executable." }
 $root = Join-Path $env:RUNNER_TEMP ('propdf-install-' + [guid]::NewGuid().ToString('N'))
 $installDir = Join-Path $root 'app'
-$appExe = Join-Path $installDir 'ProPDF Studio.exe'
-if (!(Test-Path -LiteralPath $appExe)) { $appExe = Join-Path $installDir 'ProPDF Studio Offline.exe' }
+$legacyPackage = $setup[0].Name -match '(?i)ProPDF Studio Offline'
+$appExe = Join-Path $installDir $(if ($legacyPackage) { 'ProPDF Studio Offline.exe' } else { 'ProPDF Studio.exe' })
+if ($RequireNewBranding -and ($legacyPackage -or $portable[0].Name -match '(?i)offline' -or $setup[0].Name -notmatch '^ProPDF Studio Setup ' -or $portable[0].Name -notmatch '^ProPDF Studio ')) { throw 'Unexpected new package filenames.' }
 $native = Join-Path $installDir 'resources/app.asar.unpacked/native/bin/propdf-native.exe'
 $startupTest = (Resolve-Path 'desktop/electron-startup.test.cjs').Path
 $smokeTest = (Resolve-Path 'desktop/native/smoke-test.cjs').Path
 New-Item -ItemType Directory -Path $root | Out-Null
-$results = [ordered]@{ installer=$setup[0].Name;sha256=$verified[$setup[0].Name];windows=[Environment]::OSVersion.VersionString;freshInstall=$false;rendererStartup=$false;nativeSmoke=$false;reinstall=$false;relaunch=$false;uninstall=$false;portableLaunch=$false;portableName=$portable[0].Name;portableSha256=$verified[$portable[0].Name];patchedRuntimeRequired=[bool]$RequirePatchedRuntime;patchedRuntimeVerified=$false;runtimeSha256=$null;runtimeLicenseCount=0;qpdfRequired=[bool]$RequireQpdf;qpdfVerified=$false;qpdfVersion=$null }
+$results = [ordered]@{ installer=$setup[0].Name;sha256=$verified[$setup[0].Name];windows=[Environment]::OSVersion.VersionString;freshInstall=$false;rendererStartup=$false;nativeSmoke=$false;reinstall=$false;relaunch=$false;uninstall=$false;portableLaunch=$false;portableName=$portable[0].Name;portableSha256=$verified[$portable[0].Name];patchedRuntimeRequired=[bool]$RequirePatchedRuntime;patchedRuntimeVerified=$false;runtimeSha256=$null;runtimeLicenseCount=0;qpdfRequired=[bool]$RequireQpdf;qpdfVerified=$false;qpdfVersion=$null;newBrandingRequired=[bool]$RequireNewBranding;newBrandingVerified=$false }
 function Test-InstalledRuntime {
   if (!$RequirePatchedRuntime) { return }
   $bin = Split-Path -Parent $native
@@ -66,6 +68,17 @@ function Install-Package {
   if (!(Test-Path -LiteralPath $appExe -PathType Leaf)) { throw "Installed executable not found." }
   if (!(Test-Path -LiteralPath $native -PathType Leaf)) { throw "Installed native engine not found." }
   Test-InstalledRuntime
+  if ($RequireNewBranding) {
+    if (Test-Path -LiteralPath (Join-Path $installDir 'ProPDF Studio Offline.exe')) { throw 'Legacy executable name found.' }
+    $icon = Join-Path $installDir 'resources/app-icon.png'
+    if (!(Test-Path -LiteralPath $icon -PathType Leaf) -or (Get-Item -LiteralPath $icon).Length -lt 100) { throw 'Custom brand icon missing.' }
+    $desktopPaths = @([Environment]::GetFolderPath('DesktopDirectory'),[Environment]::GetFolderPath('CommonDesktopDirectory')) | Where-Object { $_ } | Select-Object -Unique
+    $links = @($desktopPaths | ForEach-Object { Join-Path $_ 'ProPDF Studio.lnk' } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+    $shell = New-Object -ComObject WScript.Shell
+    $matching = @($links | Where-Object { $shell.CreateShortcut($_).TargetPath -eq $appExe })
+    if ($matching.Count -lt 1) { throw 'ProPDF Studio desktop shortcut missing or incorrect target.' }
+    $results.newBrandingVerified = $true
+  }
   if ($RequireQpdf) {
     $qpdf = Join-Path (Split-Path -Parent $native) 'qpdf/bin/qpdf.exe'
     if (!(Test-Path -LiteralPath $qpdf -PathType Leaf)) { throw 'Installed encryption runtime missing.' }
