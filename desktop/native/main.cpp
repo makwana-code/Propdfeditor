@@ -587,6 +587,93 @@ int wmain(int argc, wchar_t** argv) {
     return 0;
   }
 
+  // Experimental exact top-level text object removal. Never remove a
+  // duplicate or an unrecognized object; no general redaction guarantee.
+  if (command == L"remove-unique-text-object" && argc == 6) {
+    auto countObjects = reinterpret_cast<int (__cdecl *)(FPDF_PAGE)>(GetProcAddress(pdf.dll, "FPDFPage_CountObjects"));
+    auto getObject = reinterpret_cast<FPDF_PAGEOBJECT (__cdecl *)(FPDF_PAGE, int)>(GetProcAddress(pdf.dll, "FPDFPage_GetObject"));
+    auto getType = reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT)>(GetProcAddress(pdf.dll, "FPDFPageObj_GetType"));
+    auto getText = reinterpret_cast<unsigned long (__cdecl *)(FPDF_PAGEOBJECT, FPDF_TEXTPAGE, unsigned short*, unsigned long)>(GetProcAddress(pdf.dll, "FPDFTextObj_GetText"));
+    auto removeObject = reinterpret_cast<int (__cdecl *)(FPDF_PAGE, FPDF_PAGEOBJECT)>(GetProcAddress(pdf.dll, "FPDFPage_RemoveObject"));
+    auto destroyObject = reinterpret_cast<void (__cdecl *)(FPDF_PAGEOBJECT)>(GetProcAddress(pdf.dll, "FPDFPageObj_Destroy"));
+    FPDF_PAGE page = nullptr;
+    auto cleanup = [&]() {
+      if (page) pdf.ClosePage(page);
+      pdf.CloseDocument(document); pdf.DestroyLibrary();
+    };
+    if (!countObjects || !getObject || !getType || !getText || !removeObject || !destroyObject) {
+      fail("TEXT_REMOVAL_API_UNAVAILABLE"); cleanup(); return 60;
+    }
+    wchar_t* end = nullptr;
+    const long index = wcstol(argv[4], &end, 10);
+    const std::wstring target(argv[5]);
+    if (!end || end == argv[4] || *end || index < 0 || index >= pdf.GetPageCount(document) ||
+        target.empty() || target.size() > 1000 || _wcsicmp(argv[2], argv[3]) == 0) {
+      fail("INVALID_REMOVAL_ARGUMENTS"); cleanup(); return 61;
+    }
+    // Snapshot each top-level text object; refuse if any cannot be decoded.
+    auto snapshot = [&](FPDF_PAGE p, std::vector<std::wstring>& values, FPDF_PAGEOBJECT* found, int* matches) {
+      if (!p) return false;
+      FPDF_TEXTPAGE tp = pdf.TextLoadPage(p);
+      if (!tp) return false;
+      bool ok = true;
+      const int total = countObjects(p);
+      if (total < 0) ok = false;
+      for (int i = 0; ok && i < total; ++i) {
+        auto object = getObject(p,i);
+        if (!object) { ok = false; break; }
+        if (getType(object) != 1) continue;
+        const unsigned long size = getText(object,tp,nullptr,0);
+        if (size < 2 || size > 2097152 || size % 2) { ok = false; break; }
+        std::vector<unsigned short> buffer(size/2+1,0);
+        if (getText(object,tp,buffer.data(),size) != size) { ok = false; break; }
+        const std::wstring value(reinterpret_cast<const wchar_t*>(buffer.data()));
+        values.push_back(value);
+        if (value == target && found && matches) { *found = object; ++*matches; }
+      }
+      pdf.TextClosePage(tp);
+      return ok;
+    };
+    page = pdf.LoadPage(document,static_cast<int>(index));
+    FPDF_PAGEOBJECT match = nullptr;
+    int matches = 0;
+    std::vector<std::wstring> expected, verified;
+    const int pageCount = pdf.GetPageCount(document);
+    if (!snapshot(page,expected,&match,&matches) || matches != 1) {
+      fail("TEXT_REMOVAL_NOT_UNIQUE"); cleanup(); return 63;
+    }
+    const int objectCount = countObjects(page);
+    expected.erase(std::find(expected.begin(),expected.end(),target));
+    if (!removeObject(page,match)) { fail("TEXT_REMOVAL_FAILED"); cleanup(); return 64; }
+    destroyObject(match);
+    if (countObjects(page) != objectCount-1 || !pdf.PageGenerateContent(page)) {
+      fail("TEXT_REMOVAL_GENERATION_FAILED"); cleanup(); return 64;
+    }
+    const std::string outputPath = toUtf8(argv[3]);
+    FILE* output = nullptr;
+    fopen_s(&output,outputPath.c_str(),"wbx");
+    if (!output) { fail("OUTPUT_CREATE_FAILED"); cleanup(); return 8; }
+    FileWriterContext writer{{1,writePdfBlock},output,false};
+    const int saved = pdf.SaveAsCopy(document,&writer.interface,0);
+    const int flushed = std::fflush(output), closed = std::fclose(output);
+    if (!saved || writer.failed || flushed != 0 || closed != 0) {
+      cleanup(); std::remove(outputPath.c_str()); fail("PDF_SAVE_FAILED"); return 18;
+    }
+    FPDF_DOCUMENT reopened = pdf.LoadDocument(outputPath.c_str(),nullptr);
+    FPDF_PAGE reopenedPage = reopened && pdf.GetPageCount(reopened)==pageCount
+      ? pdf.LoadPage(reopened,static_cast<int>(index)) : nullptr;
+    const bool reopenOk = reopenedPage && countObjects(reopenedPage)==objectCount-1 &&
+      snapshot(reopenedPage,verified,nullptr,nullptr) && verified==expected;
+    if (reopenedPage) pdf.ClosePage(reopenedPage);
+    if (reopened) pdf.CloseDocument(reopened);
+    cleanup();
+    if (!reopenOk) {
+      std::remove(outputPath.c_str()); fail("TEXT_REMOVAL_EXPORT_VERIFICATION_FAILED"); return 67;
+    }
+    std::cout << "{\"saved\":true,\"page\":" << index << ",\"uniqueObjectRemoved\":true,\"reopenAuditPassed\":true}" << std::endl;
+    return 0;
+  }
+
   if (command == L"replace-text-object" && argc == 7) {
     auto countObjects = reinterpret_cast<int (__cdecl *)(FPDF_PAGE)>(GetProcAddress(pdf.dll, "FPDFPage_CountObjects"));
     auto getObject = reinterpret_cast<FPDF_PAGEOBJECT (__cdecl *)(FPDF_PAGE, int)>(GetProcAddress(pdf.dll, "FPDFPage_GetObject"));

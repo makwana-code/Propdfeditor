@@ -342,6 +342,33 @@ try {
   const existingText=execFileSync(exe,['text',existingTextEdited,'0'],{encoding:'utf8'});
   if(existingText.includes('ORIGINAL TOKEN')||existingText.split('REPLACEMENT TOKEN').length!==3||!fs.readFileSync(existingTextSource).equals(existingTextSourceBytes))throw Error('Existing replacement token was lost, duplicated, or source was changed.');
   console.log('Unique native replacement preserves pre-existing identical destination text.');
+
+  // Exact native removal is separate from text replacement. Verify the
+  // removed object and unchanged neighboring text against a reference render.
+  const removalSource=path.join(dir,'unique-removal-source.pdf');
+  const removalExpected=path.join(dir,'unique-removal-expected.pdf');
+  const removalOutput=path.join(dir,'unique-removal-output.pdf');
+  const neighbor='BT /F1 14 Tf 30 70 Td (KEEP NEIGHBOR) Tj ET\n';
+  makePdf(removalSource,'BT /F1 14 Tf 30 140 Td (REMOVE TOKEN) Tj ET\n'+neighbor);
+  makePdf(removalExpected,neighbor);
+  const removalSourceBytes=fs.readFileSync(removalSource);
+  const removalAudit=JSON.parse(execFileSync(exe,['remove-unique-text-object',removalSource,removalOutput,'0','REMOVE TOKEN'],{encoding:'utf8'}).trim());
+  if(!removalAudit.saved||!removalAudit.uniqueObjectRemoved||!removalAudit.reopenAuditPassed)throw Error('Native removal audit failed.');
+  const removalText=execFileSync(exe,['text',removalOutput,'0'],{encoding:'utf8'});
+  if(removalText.includes('REMOVE TOKEN')||!removalText.includes('KEEP NEIGHBOR')||!fs.readFileSync(removalSource).equals(removalSourceBytes))throw Error('Native removal changed source or neighbor.');
+  const removalPpm=path.join(dir,'unique-removal-output.ppm'),removalReference=path.join(dir,'unique-removal-expected.ppm');
+  execFileSync(exe,['render',removalOutput,'0',removalPpm]);execFileSync(exe,['render',removalExpected,'0',removalReference]);
+  if(!fs.readFileSync(removalPpm).equals(fs.readFileSync(removalReference)))throw Error('Native removal changed neighboring render.');
+  const duplicateRemoval=path.join(dir,'duplicate-removal-source.pdf'),duplicateRemovalOutput=path.join(dir,'duplicate-removal-output.pdf');
+  makePdf(duplicateRemoval,'BT /F1 14 Tf 30 140 Td (DUPLICATE) Tj ET\nBT /F1 14 Tf 30 70 Td (DUPLICATE) Tj ET\n');
+  for(const [input,output,target] of [[duplicateRemoval,duplicateRemovalOutput,'DUPLICATE'],[removalSource,path.join(dir,'missing-removal-output.pdf'),'ABSENT']]){
+    let rejected=false;
+    try{execFileSync(exe,['remove-unique-text-object',input,output,'0',target],{encoding:'utf8'});}
+    catch(error){rejected=String(error.stderr||'').includes('TEXT_REMOVAL_NOT_UNIQUE');}
+    if(!rejected||fs.existsSync(output))throw Error('Ambiguous/missing removal was not rejected.');
+  }
+  console.log('Unique native text removal, neighboring render preservation and duplicate/missing rejection passed.');
+
   const noOpOutput=path.join(dir,'no-op-text-replacement.pdf');
   const noOpResult=JSON.parse(execFileSync(exe,['replace-text-object',styledSource,noOpOutput,'0','OLD TEXT','OLD TEXT'],{encoding:'utf8'}).trim());
   if(!noOpResult.saved||!noOpResult.styleAuditPassed||!noOpResult.reopenAuditPassed)throw Error('No-op native replacement failed its audit.');
