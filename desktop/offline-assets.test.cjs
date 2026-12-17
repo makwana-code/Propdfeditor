@@ -323,7 +323,12 @@ test('OCR export shares local Unicode fonts between edited visible text and sear
   assert.match(source,/const getLocalOcrFonts=async\(\)=>/);
   assert.match(source,/coversOcrText\(new Set\(embedded\.getCharacterSet\(\)\),annotation\.text\)/);
   assert.match(source,/\(await getLocalOcrFonts\(\)\)\.find\(item=>coversOcrText\(item\.coverage,annotation\.text\)\)/);
-  assert.match(source,/if\(!candidate\)throw new Error\('Edited OCR text on page/);
+  // Guard the behavior, not the exact user-facing error wording.
+  const fontFallback=source.slice(source.indexOf('if(annotation.text&&!coversOcrText('),source.indexOf('const topLeft = pdfPointFromNormalized',source.indexOf('if(annotation.text&&!coversOcrText(')));
+  assert.match(fontFallback,/^if\(annotation\.text&&!coversOcrText\(/,'Fallback must apply to reopened native text edits as well as OCR regions.');
+  assert.match(fontFallback,/if\(!candidate\)throw new Error\(/,'Missing coverage must reject export rather than silently corrupt Unicode.');
+  assert.match(fontFallback,/embedded=candidate\.font;/,'The verified Unicode font must be used for visible text.');
+  assert.match(fontFallback,/requires a local Unicode TTF\/OTF font/);
   assert.match(source,/ocrCandidates\.push\(\.\.\.await getLocalOcrFonts\(\)\)/);
 });
 
