@@ -496,3 +496,12 @@ test('Full Editor OCR accepts selected ranges and preserves prior OCR outside th
   assert.match(section,/for \(let pageNumber = range\.first; pageNumber <= range\.last; pageNumber\+\+\)/);
   assert.match(section,/pdfPage\.cleanup\(\)/);
 });
+
+
+test('Full Editor Word and Excel conversion destroys its owned PDF.js loading task',async()=>{
+  const source=await fs.readFile(path.join(ROOT,'frontend','src','App.tsx'),'utf8');
+  const section=source.slice(source.indexOf('async function convertPdfToOffice('),source.indexOf('function startPdfDownload('));
+  assert.match(section,/let loadingTask:ReturnType<typeof pdfjs\.getDocument>\|null=null/);
+  assert.match(section,/loadingTask=pdfjs\.getDocument/);
+  assert.match(section,/finally\{\s*await loadingTask\?\.destroy\(\)\.catch\(\(\)=>undefined\)/);
+});

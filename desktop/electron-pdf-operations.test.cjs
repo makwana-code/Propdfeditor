@@ -981,6 +981,50 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.deepEqual(await fs.readFile(scanPdf),scanBeforeEdit,'Original image-only PDF must remain unchanged');
   console.log('Full editor actual scanned text replacement, searchable export and original preservation passed.');
 
+  // Actual Full Editor selected-page OCR: two independent batches must
+  // accumulate rather than erase earlier recognized pages.
+  await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',batchScan);
+  const selectedBatchBytes=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const wait=async(check,label)=>{for(let i=0;i<900;i++){const v=check();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};
+    const status=()=>document.querySelector('.studio-statusbar')?.textContent||'';
+    await wait(()=>status().includes('two-page-image-only.pdf · 2 pages.'),'Selected OCR source not ready');
+    const tab=await wait(()=>[...document.querySelectorAll('.side-tab')].find(b=>b.textContent.trim()==='OCR'&&!b.disabled),'OCR tab unavailable');tab.click();
+    const input=await wait(()=>document.querySelector('[aria-label="Full editor OCR page range"]'),'Selected OCR range missing');
+    const lang=document.querySelector('.ocr-panel select');
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(lang,'eng');lang.dispatchEvent(new Event('change',{bubbles:true}));
+    const setRange=async(value)=>{
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const run=await wait(()=>{const b=document.querySelector('.ocr-run-button');return b&&!b.disabled?b:null;},'OCR run unavailable');
+      run.click();
+    };
+    await setRange('1-3');
+    await wait(()=>status().includes('OCR page range must be between 1 and 2.'),'Invalid range did not reject');
+    await setRange('1');
+    await wait(()=>status().includes('OCR complete: 1 pages recognized.')&&status().includes('Selected pages 1–1 processed'),'First OCR batch not complete');
+    await setRange('2');
+    await wait(()=>status().includes('OCR complete: 1 pages recognized.')&&status().includes('Selected pages 2–2 processed'),'Second OCR batch not complete');
+    const convert=await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Convert'),'Convert tab unavailable');convert.click();
+    const download=await wait(()=>{const b=document.querySelector('[data-tool="Download"] button');return b&&!b.disabled?b:null;},'Batch download unavailable');
+    const prior=document.querySelector('.download-retry-link')?.href;download.click();
+    const url=await wait(()=>{const a=document.querySelector('.download-retry-link');return a?.download==='two-page-image-only-edited.pdf'&&a.href!==prior?a.href:null;},'Batch export unavailable');
+    const bytes=new Uint8Array(await(await fetch(url)).arrayBuffer());
+    let binary='';for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
+    return btoa(binary);
+  }.toString()+')()',240000);
+  const selectedBatchOutput=save('full-editor-selected-batches.pdf');
+  await fs.writeFile(selectedBatchOutput,Buffer.from(selectedBatchBytes,'base64'));
+  assert.equal(JSON.parse(execFileSync(nativeExe,['info',selectedBatchOutput],{encoding:'utf8'})).pageCount,2);
+  for(const [index,expected] of [[0,/PAGE\s+ONE/i],[1,/PAGE\s+TWO/i]]){
+    assert.match(execFileSync(nativeExe,['text',selectedBatchOutput,String(index)],{encoding:'utf8'}),expected);
+    const before=save('selected-batch-before-'+index+'.ppm'),after=save('selected-batch-after-'+index+'.ppm');
+    execFileSync(nativeExe,['render',batchScan,String(index),before]);execFileSync(nativeExe,['render',selectedBatchOutput,String(index),after]);
+    assert.deepEqual(await fs.readFile(after),await fs.readFile(before),'Selected OCR batch changed scan pixels');
+  }
+  assert.deepEqual(await fs.readFile(batchScan),batchSourceBefore);
+  console.log('Actual Full Editor selected OCR batches retain both pages, reject invalid ranges and preserve source pixels.');
+
   // Actual multilingual searchable export with no user-selected fonts.
   // Visible edits later in this test still load locally installed Unicode fonts.
   // Independently reopen searchable output and compare text and page pixels.

@@ -3751,8 +3751,9 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
     setBusy(true);
     setDownloadFallback(null);
     setStatus(format==='xlsx'?'Detecting PDF table structure for Excel…':'Extracting PDF text for Word…');
+    let loadingTask:ReturnType<typeof pdfjs.getDocument>|null=null;
     try {
-      const loadingTask=pdfjs.getDocument({data:new Uint8Array(document.bytes.slice(0))});
+      loadingTask=pdfjs.getDocument({data:new Uint8Array(document.bytes.slice(0))});
       const pdf=await loadingTask.promise;
       const excelPages:Array<{page:number;rows:string[][]}>= [];
       const wordPages:WordExportPage[]= [];
@@ -3861,6 +3862,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
     }catch(error){
       setStatus(error instanceof Error?error.message:'PDF conversion failed. Please try again.');
     }finally{
+      await loadingTask?.destroy().catch(()=>undefined);
       setBusy(false);
     }
   }
