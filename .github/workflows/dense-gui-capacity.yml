@@ -12,6 +12,7 @@ on:
       - feature/offline-30gb-150k-pages
     paths:
       - '.github/workflows/dense-gui-capacity.yml'
+      - 'scripts/dense-gui-acceptance.cjs'
 permissions:
   contents: read
   actions: read
@@ -92,7 +93,7 @@ jobs:
           }
           if (!$scratch) { throw 'Insufficient disk space for dense GUI fixture.' }
           $env:PROPDF_BENCHMARK_DIR = $scratch
-          node scripts/dense-gui-acceptance.cjs | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'dense-gui-result.log')
+          node scripts/dense-gui-acceptance.cjs 2>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'dense-gui-result.log')
           if ($LASTEXITCODE -ne 0) { throw 'Dense GUI acceptance failed.' }
       - name: Upload GUI acceptance evidence
         if: always()
