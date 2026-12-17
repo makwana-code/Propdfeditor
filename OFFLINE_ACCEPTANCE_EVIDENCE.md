@@ -57,9 +57,16 @@ This is an evidence snapshot, not a general production release certificate. The 
 
 - [Build #411](https://github.com/makwana-code/Propdfeditor/actions/runs/49970912761), source 24b3f235ed40a074afe7f6887111c92b0d45457f, adds a separate reopened searchable PDF native Unicode edit/export regression, reporting residual original words rather than claiming visual masking is permanent removal. Runtime result pending at this snapshot. The #410 candidate is still the newest verified downloadable package.
 
+## Verified Windows candidate #413 — 17 December 2026
+
+- [Build #413](https://github.com/makwana-code/Propdfeditor/actions/runs/49972050344), source f60b0f368f896b3735fb32b426663517d96726da, job 154032453647: 34 successful steps. [ZIP](https://github.com/makwana-code/Propdfeditor/actions/runs/49972050344/artifacts/17080100041), 402022416 bytes, SHA-256 fbae8698aa7cb5c76b486aa25544a9127620827e1a182cbe3ac062daf7107cc5, expires 2026-12-31T04:06:56Z.
+- #411 and #412 failed because PDF.js did not recover the correct Gujarati text from the invisible OCR layer, despite correct PDFium extraction. #413 uses a dedicated logical ToUnicode mapping for invisible non-ASCII OCR words. Actual reopened Hindi and Gujarati native Unicode visual replacement/export passed; fresh scanned text replacement and original preservation passed in both languages. The visible fallback leaves old searchable words (four before and four after for each tested language), and explicitly warns users; it is not permanent removal or redaction.
+- Unique native replacement preserves pre-existing identical replacement text; no-op and source-preservation checks passed in the native smoke suite. Small-fixture repeated peak QPDF job commit: 4931584, 4935680, 4931584 bytes. Synthetic OCR recognition CER/WER remained zero on the same limited fixtures.
+- #413 is the newest verified Windows candidate; exact installer/portable acceptance is separately triggered by this evidence revision. Repeated 1/30 GiB service acceptance #4 on #410 is still running at this snapshot; no final result or #413 large-file claim.
+
 ## Still open
 
-- Broader OCR document reconstruction and reopened native-text Unicode editing acceptance; fresh image-only multilingual edited-text round-trip passed in #410.
+- Broader OCR document reconstruction and permanent native original-text removal in Full Editor; fresh image-only multilingual edited-text and reopened visual Unicode replacement passed in #413.
 - Full GUI interaction and dense large-file operation matrix, including beta overlay editing, cancellation, concurrent edits, repeated cycles, and measured peak memory on the final candidate. The 30 GiB bounded service success is for additive text only.
 - Broad OCR fidelity benchmarking, complex backgrounds, fonts, tables and actual editable reconstruction.
 - Complete online/offline interaction parity; source similarity alone does not establish runtime parity.
