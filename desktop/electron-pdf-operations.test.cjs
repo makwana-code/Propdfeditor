@@ -1104,14 +1104,35 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     // Full Editor native-text fallback is visual masking, not secure removal.
     const searchableBefore=await fs.readFile(output);
     await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',output);
-    await evaluate(page.webSocketDebuggerUrl,'('+async function(language){
+    await evaluate(page.webSocketDebuggerUrl,'('+async function({language,expected}){
       const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};
       await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes(language+'-searchable-full-editor.pdf · 1 pages.'),'Reopened searchable source not ready');
+      const search=await wait(()=>[...document.querySelectorAll('.side-tab')].find(b=>b.textContent.trim()==='Search'&&!b.disabled),'Reopened search tab unavailable');
+      search.click();
+      const input=await wait(()=>document.querySelector('.search-panel input'),'Search input unavailable');
+      const find=await wait(()=>document.querySelector('.search-inline button'),'Find button unavailable');
+      const query=async(value)=>{
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+        await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+        await wait(()=>!find.disabled,'Search is busy');find.click();
+        return await wait(()=>{const status=document.querySelector('.studio-statusbar')?.textContent||'';return status.includes('“'+value+'”')&&(/contain|No matches found/.test(status))?status:null;},'Search did not complete');
+      };
+      const found=await query(expected);
+      if(!/1 page\(s\) contain/.test(found))throw Error('Indic native search failed: '+found);
+      await wait(()=>document.querySelector('.pdf-search-highlight'),'No positioned search highlight');
+      if(!document.querySelector('.search-panel').textContent.normalize('NFC').includes(expected.normalize('NFC')))throw Error('Search result snippet lacks expected Unicode');
+      const absent=await query('ZZZNOTPRESENT9274');
+      if(!/No matches found/.test(absent))throw Error('Search incorrectly matched absent text');
+      await wait(()=>!document.querySelector('.pdf-search-highlight'),'Old search highlight not cleared');
+      const home=await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Home'),'Home tab unavailable');home.click();
+      const edit=await wait(()=>{const b=document.querySelector('[data-tool="Edit Text"] button');return b&&!b.disabled?b:null;},'Edit Text unavailable');edit.click();
       const tab=await wait(()=>[...document.querySelectorAll('.side-tab')].find(b=>b.textContent.trim()==='OCR'&&!b.disabled),'Reopened font panel unavailable');
       tab.click();
       await wait(()=>document.querySelector('.ocr-panel input[accept=".ttf,.otf"]'),'Reopened font picker unavailable');
       return true;
-    }.toString()+')('+JSON.stringify(language)+')',90000);
+    }.toString()+')('+JSON.stringify({language,expected})+')',90000);
+    console.log('Reopened '+language+' searchable PDF actual UI search, positioned highlight and absent-text cleanup passed.');
     await setBrowserFile(page.webSocketDebuggerUrl,'.ocr-panel input[accept=".ttf,.otf"]',localFont);
     const reopenedBytes=await evaluate(page.webSocketDebuggerUrl,'('+async function({language,expected,replacementText}){
       const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;const status=document.querySelector('.studio-statusbar')?.textContent||'';if(/PDF export failed|requires a local Unicode TTF|cannot encode/i.test(status))throw Error(status);await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-900));};

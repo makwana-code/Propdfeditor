@@ -3135,7 +3135,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: () => void }) {
       const outline = await pdfView.getOutline();
       const entries:Array<{title:string;page:number}> = [];
       const visit = async (nodes:any[]) => { for (const node of nodes || []) { let target:any=node.dest; if (typeof target === 'string') target=await pdfView.getDestination(target); let targetPage=1; if (Array.isArray(target) && target[0]) { try { targetPage=(await pdfView.getPageIndex(target[0]))+1; } catch {} } entries.push({title:String(node.title||'Untitled bookmark'),page:targetPage}); if (node.items?.length) await visit(node.items); } };
-      await visit(outline || []); setBookmarks(entries); setSearchResults([]); setTextHits([]);
+      await visit(outline || []); setBookmarks(entries); setSearchResults([]); setSearchHighlights([]); setTextHits([]);
       setPage(1); setZoom(prefs.zoom); setActivePanel('pages'); setTool(prefs.startTool); const cleanSnapshot: EditorSnapshot = recoveredSnapshot || {annotations:[],comments:[],strokes:[]}; setAnnotations(cleanSnapshot.annotations); setComments(cleanSnapshot.comments); setStrokes(cleanSnapshot.strokes); setOcrPages({}); setOcrWords({}); undoRef.current=[]; redoRef.current=[]; lastSnapshotRef.current=cleanSnapshot; setSelectedId(null); setEditingTextId(null); setHistoryItems([{id:crypto.randomUUID(),label:recoveredSnapshot?'Recovered local edits':'Document opened',createdAt:Date.now(),snapshot:cleanSnapshot}]); copiedAnnotationRef.current=null;
       setRibbonTab('Home');
       if(prefs.recentFiles)setRecentFiles(old=>[{file,pages:pageCount,opened:Date.now()},...old.filter(x=>x.file.name!==file.name||x.file.size!==file.size||x.file.lastModified!==file.lastModified)].slice(0,8));
