@@ -1691,6 +1691,76 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
 
   assert.deepEqual(await fs.readFile(uiSource),uiBefore);
 
+  // Verify Full Editor clipboard, Merge and Split from real UI controls
+  // and independently reopen the produced PDFs with the native parser.
+  await killTree(child);
+  const pageToolsSource=save('page-tools-source.pdf');
+  await fs.copyFile(fixture,pageToolsSource);
+  const pageToolsBefore=await fs.readFile(pageToolsSource);
+  const mergeSecondBefore=await fs.readFile(splitFile);
+  child=launchElectron(save('page-tools-profile'),pageToolsSource,[]);
+  page=await waitForPage(child);
+  await setBrowserFile(page.webSocketDebuggerUrl,sourcePicker,pageToolsSource);
+  await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const wait=async(fn,label)=>{for(let i=0;i<300;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-1000));};
+    const frame=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const key=(value,ctrlKey=true)=>{document.activeElement?.blur();document.body.dispatchEvent(new KeyboardEvent('keydown',{key:value,ctrlKey,bubbles:true,cancelable:true}));};
+    await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('page-tools-source.pdf · 2 pages.'),'Page tools source unavailable');
+    const select=await wait(()=>{const b=document.querySelector('[data-tool="Select Text"] button');return b&&!b.disabled?b:null;},'Select Text unavailable');select.click();await frame();
+    const hit=await wait(()=>[...document.querySelectorAll('.source-text-hit')].find(el=>el.textContent.trim()==='PAGE ONE'&&el.getBoundingClientRect().width>0),'Selectable original text unavailable');
+    const selection=window.getSelection(),range=document.createRange();range.selectNodeContents(hit);selection.removeAllRanges();selection.addRange(range);
+    if(selection.toString().trim()!=='PAGE ONE')throw Error('Native PDF text selection mismatch');
+    key('c');await frame();selection.removeAllRanges();
+    key('v');
+    const pasted=await wait(()=>[...document.querySelectorAll('.pdf-annotation textarea')].find(el=>el.value.trim()==='PAGE ONE'),'Selected original PDF text did not paste into an editable box');
+    pasted.closest('.pdf-annotation').querySelector('.text-edit-done').click();
+    await wait(()=>[...document.querySelectorAll('.committed-text')].some(el=>el.textContent==='PAGE ONE'),'Pasted original text not committed');
+    key('z');await wait(()=>!document.querySelector('.pdf-annotation'),'Undo did not remove pasted object');
+    const pages=await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Pages'),'Pages tab missing');pages.click();await frame();
+    await wait(()=>document.querySelector('[data-tool="Add PDFs"] input[type="file"]'),'Merge file input missing');
+    return true;
+  }.toString()+')()',90000);
+  console.log('Full Editor selected original PDF text copy/paste into editable object and undo passed; OS clipboard contents not certified.');
+  await setBrowserFile(page.webSocketDebuggerUrl,'[data-tool="Add PDFs"] input[type="file"]',splitFile);
+  const pageOutputs=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const wait=async(fn,label)=>{for(let i=0;i<600;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-1000));};
+    const key=value=>{document.activeElement?.blur();document.body.dispatchEvent(new KeyboardEvent('keydown',{key:value,ctrlKey:true,bubbles:true,cancelable:true}));};
+    const b=await wait(()=>{const v=document.querySelector('[data-tool="Merge"] button');return v&&!v.disabled&&v.textContent.includes('Merge 2 PDFs')?v:null;},'Merge button did not accept second PDF');
+    b.click();
+    await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('Successfully merged 2 PDFs into 3 pages.'),'Merge UI did not produce three pages');
+    const oldClick=HTMLAnchorElement.prototype.click,oldPrompt=window.prompt,oldConfirm=window.confirm;
+    const downloads={};
+    HTMLAnchorElement.prototype.click=function(){if(this.href.startsWith('blob:')&&this.download.endsWith('.pdf')){downloads[this.download]=fetch(this.href).then(r=>r.arrayBuffer());return;}return oldClick.call(this);};
+    const encode=async(name)=>{const pending=await wait(()=>downloads[name],'Download missing '+name);const bytes=new Uint8Array(await pending);if(bytes.length<100||new TextDecoder().decode(bytes.subarray(0,5))!=='%PDF-')throw Error('Invalid PDF output '+name);let raw='';for(let i=0;i<bytes.length;i+=16384)raw+=String.fromCharCode(...bytes.subarray(i,i+16384));return btoa(raw);};
+    try{
+      window.prompt=()=> '2';
+      const split=await wait(()=>{const e=document.querySelector('[data-tool="Split"] button');return e&&!e.disabled?e:null;},'Split control missing');
+      split.click();
+      const splitBytes=await encode('extracted-pages.pdf');
+      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('Created a PDF with 1 selected edited page(s).'),'Split did not complete');
+      let confirmation='';
+      window.confirm=message=>{confirmation=String(message);return false;};
+      key('s');await wait(()=>confirmation.includes('Do you really want to save changes')&&document.querySelector('.studio-statusbar')?.textContent.includes('Save cancelled.'),'Ctrl+S confirmation/cancellation failed');
+      key('d');
+      const mergedBytes=await encode('merged-page-tools-source-edited.pdf');
+      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('Download started:'),'Ctrl+D did not complete');
+      return {splitBytes,mergedBytes};
+    }finally{HTMLAnchorElement.prototype.click=oldClick;window.prompt=oldPrompt;window.confirm=oldConfirm;}
+  }.toString()+')()',180000);
+  const uiSplitOutput=save('ui-split-result.pdf'),uiMergedOutput=save('ui-merged-result.pdf');
+  await fs.writeFile(uiSplitOutput,Buffer.from(pageOutputs.splitBytes,'base64'));
+  await fs.writeFile(uiMergedOutput,Buffer.from(pageOutputs.mergedBytes,'base64'));
+  assert.equal(infoOf(uiSplitOutput).pageCount,1);
+  assert.match(textOf(uiSplitOutput,0),/PAGE TWO/);
+  assert.equal(infoOf(uiMergedOutput).pageCount,3);
+  assert.match(textOf(uiMergedOutput,0),/PAGE ONE/);
+  assert.match(textOf(uiMergedOutput,1),/PAGE TWO/);
+  assert.match(textOf(uiMergedOutput,2),/PAGE TWO/);
+  assert.deepEqual(await fs.readFile(pageToolsSource),pageToolsBefore);
+  assert.deepEqual(await fs.readFile(splitFile),mergeSecondBefore);
+  console.log('Full Editor merge/split output, Ctrl+D download, Ctrl+S confirmation/cancellation and source preservation passed.');
+
+
 
 
 
