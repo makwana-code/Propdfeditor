@@ -1,0 +1,103 @@
+'use strict';
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+
+const maxPageBytes = 100 * 1024 ** 2;
+
+function checkIndex(index, count) {
+  if (!Number.isSafeInteger(index) || index < 0 || !Number.isSafeInteger(count) || index >= count)
+    throw Error('Page outside document.');
+}
+
+// PDFium indexes from zero. QPDF ranges start at one. Never guess a different
+// index if a damaged page tree gives the two parsers different page counts.
+async function withSinglePage({ source, index, root, native, qpdf, verify }, use) {
+  const count = JSON.parse(await native(['info', source])).pageCount;
+  checkIndex(index, count);
+  const result = await qpdf(['--warning-exit-0', '--show-npages', source]);
+  if (Number(result.stdout.trim()) !== count) throw Error('Page counts disagree. Check the PDF before retrying.');
+  await verify();
+  const dir = await fs.mkdtemp(path.join(root, 'propdf-page-'));
+  const single = path.join(dir, 'selected.pdf');
+  try {
+    await qpdf(['--warning-exit-0', '--empty', '--object-streams=disable', '--stream-data=preserve',
+      '--pages', source, String(index + 1), '--', single]);
+    if (JSON.parse(await native(['info', single])).pageCount !== 1) throw Error('Page isolation failed.');
+    await verify();
+    return await use(single);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+async function readPage(options, operation, rest = []) {
+  if (operation !== 'render' && operation !== 'text') throw Error('Unsupported page operation.');
+  const { native, source, index, verify } = options;
+  const run = async (file, target) => {
+    const result = await native([operation, file, String(target), ...rest]);
+    if (operation === 'text') return result;
+    const metadata = JSON.parse(result);
+    if (metadata.page !== target) throw Error('The renderer returned an unexpected page.');
+    return { ...metadata, page: index, isolated: file !== source };
+  };
+  let result;
+  try {
+    result = await run(source, index);
+  } catch (error) {
+    if (!/\b(?:TEXT_)?PAGE_LOAD_FAILED\b/.test(error.message)) throw error;
+    try {
+      result = await withSinglePage(options, single => run(single, 0));
+    } catch (cause) {
+      throw Error('PAGE_LOAD_FAILED on page ' + (index + 1) + '. Could not recover this page. ' +
+        (cause.message.includes('counts disagree') ? 'Page counts disagree.' : 'Retry or choose another page.'), {cause});
+    }
+  }
+  await verify();
+  return result;
+}
+
+async function editablePage(options) {
+  return withSinglePage(options, async single => {
+    const stat = await fs.stat(single);
+    if (stat.size > maxPageBytes) throw Error('This page alone exceeds the 100 MiB editor limit. Use the document tools.');
+    return new Uint8Array(await fs.readFile(single));
+  });
+}
+
+// The renderer never gets the source path. Write a verified *new* document
+// beside the selected destination, then publish without replacing any file.
+async function replacePage({source, index, root, native, qpdf, verify}, bytes, destination) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 100 || bytes.length > maxPageBytes ||
+      Buffer.from(bytes.subarray(0,5)).toString('ascii') !== '%PDF-') throw Error('Invalid edited page.');
+  if (path.extname(destination).toLowerCase() !== '.pdf') throw Error('Choose a new PDF filename.');
+  const count = JSON.parse(await native(['info', source])).pageCount;
+  checkIndex(index, count);
+  const output = path.join(path.dirname(destination), '.propdf-' + randomUUID() + '.pdf');
+  const disk = await fs.statfs(path.dirname(destination));
+  if (disk.bavail * disk.bsize < (await fs.stat(source)).size + bytes.length + 256 * 1024 ** 2)
+    throw Error('Insufficient free space for the edited copy.');
+  const dir = await fs.mkdtemp(path.join(root, 'propdf-edit-'));
+  const replacement = path.join(dir, 'page.pdf');
+  try {
+    await fs.writeFile(replacement, bytes, {flag:'wx'});
+    if (JSON.parse(await native(['info', replacement])).pageCount !== 1) throw Error('Keep one page in the page editor.');
+    const ranges = [];
+    if (index > 0) ranges.push('.', '1-' + index);
+    ranges.push(replacement, '1');
+    if (index + 1 < count) ranges.push('.', (index + 2) + '-z');
+    await verify();
+    await qpdf([source, '--stream-data=preserve', '--object-streams=preserve', '--pages', ...ranges, '--', output], 3600000);
+    if (JSON.parse(await native(['info', output])).pageCount !== count) throw Error('Edited PDF page count changed.');
+    const probe = path.join(dir, 'check.ppm');
+    const check = JSON.parse(await native(['render', output, String(index), probe, '72']));
+    if (check.page !== index || !(await fs.stat(probe)).size) throw Error('Edited page did not reopen.');
+    await verify();
+    await fs.link(output, destination);
+    return count;
+  } finally {
+    await fs.rm(dir, { recursive:true, force:true, maxRetries:3 });
+    await fs.unlink(output).catch(()=>{});
+  }
+}
+module.exports = { readPage, editablePage, replacePage };

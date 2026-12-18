@@ -28,6 +28,7 @@
       "local-encryption.cjs",
       "session-journal.cjs",
       "native-work-queue.cjs",
+      "native-page-access.cjs",
       "native-text-overlay.cjs",
       "native-overlay-inspection.cjs",
       "native-overlay-export.cjs",

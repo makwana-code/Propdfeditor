@@ -1374,7 +1374,7 @@ ipcMain.handle('desktop:extract-pdf-page-text', async (event, documentId, pageIn
   }
   const diskKey = persistentPageKey(sourcePath, before, pageIndex);
   const diskText = readPersistentPage(diskKey);
-  const output = diskText === undefined ? await runNativeEngine(['text', sourcePath, String(pageIndex)]) : diskText;
+  const output = diskText === undefined ? await pageAccess.readPage(await pageRequest(documentId, document, pageIndex), 'text') : diskText;
   if (Buffer.byteLength(output, 'utf8') > 2 * 1024 * 1024) {
     throw new Error('Extracted page text exceeds the 2 MB transfer limit.');
   }
@@ -1391,17 +1391,70 @@ ipcMain.handle('desktop:extract-pdf-page-text', async (event, documentId, pageIn
   return output;
 });
 
+const pageAccess = require('./native-page-access.cjs');
+async function pageRequest(documentId, document, index) {
+  if (!Number.isSafeInteger(index) || index < 0) throw Error('Invalid page number.');
+  const {handle, path: source} = document;
+  const baseline = await handle.stat({bigint:true});
+  const budget = Math.floor(Math.min(12 * 1024 ** 3, os.totalmem() * 0.75));
+  return {
+    source, index, native: runNativeEngine, root: app.getPath('temp'),
+    qpdf: (args, timeout = 120000) => enqueueNativeWork(() =>
+      runBoundedQpdf(nativeEnginePath(), args, {budget, timeout})),
+    async verify() {
+      if (openDocuments.get(documentId) !== document || document.handle !== handle || document.path !== source)
+        throw Error('PDF session changed. Please retry.');
+      await assertOpenFileIdentity(handle, source, baseline);
+    }
+  };
+}
+
+ipcMain.handle('desktop:editable-page', async (event, id, index) => {
+  const doc = getDocument(event, id);
+  const request = await pageRequest(id, doc, index);
+  const bytes = await pageAccess.editablePage(request);
+  await request.verify();
+  const token = randomUUID();
+  doc.pageEdit = {token, request, index};
+  return {bytes, token};
+});
+
+ipcMain.handle('desktop:apply-edited-page', async (event, id, token, bytes) => {
+  const doc = getDocument(event, id);
+  const edit = doc.pageEdit;
+  if (!edit || edit.token !== token || edit.saving) throw Error('Reopen the page before saving.');
+  edit.saving = true;
+  try {
+    await edit.request.verify();
+    const selected = await dialog.showSaveDialog(mainWindow, {
+      title: 'Save the complete PDF with this page edited',
+      defaultPath: path.basename(doc.path, path.extname(doc.path)) + '-edited.pdf',
+      filters:[{name:'PDF documents',extensions:['pdf']}]
+    });
+    if (selected.canceled || !selected.filePath) return null;
+    assertSafeExportDestination(doc, selected.filePath);
+    const pageCount = await pageAccess.replacePage(edit.request, bytes, selected.filePath);
+    await edit.request.verify();
+    const saved = await adoptExportedPdf(doc, selected.filePath);
+    delete doc.pageEdit;
+    return {...saved, pageCount};
+  } finally {
+    edit.saving = false;
+  }
+});
+
 ipcMain.handle('desktop:render-pdf-page', async (event, documentId, pageIndex, dpi) => {
   const document = getDocument(event, documentId);
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('Invalid page number.');
   if (dpi !== undefined && (!Number.isSafeInteger(dpi) || dpi < 72 || dpi > 300)) throw new Error('Invalid render DPI.');
   const outputPath = path.join(app.getPath('temp'), `propdf-${randomUUID()}.ppm`);
   try {
-    const output = await runNativeEngine(['render', document.path, String(pageIndex), outputPath, ...(dpi === undefined ? [] : [String(dpi)])]);
+    const request = await pageRequest(documentId, document, pageIndex);
+    const metadata = await pageAccess.readPage(request, 'render', [outputPath, ...(dpi === undefined ? [] : [String(dpi)])]);
     const stat = await fs.stat(outputPath);
     if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw new Error('Rendered page exceeds the 32 MB safe transfer limit.');
     const data = await fs.readFile(outputPath);
-    return { metadata: JSON.parse(output), data: new Uint8Array(data), mimeType: 'image/x-portable-pixmap' };
+    return { metadata, data: new Uint8Array(data), mimeType: 'image/x-portable-pixmap' };
   } finally {
     await fs.unlink(outputPath).catch(() => {});
   }

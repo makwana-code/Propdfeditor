@@ -49,6 +49,8 @@ contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
     ipcRenderer.invoke('desktop:read-pdf-range', documentId, offset, length),
   closePdf: (documentId) => ipcRenderer.invoke('desktop:close-pdf', documentId),
   getPdfInfo: (documentId) => ipcRenderer.invoke('desktop:get-pdf-info', documentId),
+  editablePage: (id,index) => ipcRenderer.invoke('desktop:editable-page',id,index),
+  applyEditedPage: (id,token,bytes) => ipcRenderer.invoke('desktop:apply-edited-page',id,token,bytes),
   renderPdfPage: (documentId, pageIndex, dpi) => ipcRenderer.invoke('desktop:render-pdf-page', documentId, pageIndex, dpi),
   extractPdfPageText: (documentId, pageIndex) => ipcRenderer.invoke('desktop:extract-pdf-page-text', documentId, pageIndex),
   checkPath: (filePath) => ipcRenderer.invoke('desktop:check-path', filePath)

@@ -738,8 +738,21 @@ function ppmToDataUrl(bytes: Uint8Array) {
 }
 
 type PreparedNativePdf = NativeDesktopDocument & { pageCount: number };
+type LargeView = {
+  file: NativeDesktopDocument; page: number; count: number; ready: boolean; locked: boolean;
+  status: string; surface: React.ReactNode; controls: React.ReactNode; navigation: React.ReactNode;
+  thumbnails: React.ReactNode; close: () => void; actions: Record<string, () => void>;
+  changePage: (index:number) => void; chooseTools: (tab:StudioTab) => void;
+  saved: (result:{pageCount:number;name:string;sizeBytes:number}) => void;
+  editing: (active:boolean) => void; canUndo:boolean; canRedo:boolean;
+};
+
 function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial: PreparedNativePdf | null }) {
   const api = window.proPdfDesktop!;
+  const [editingPage,setEditingPage] = useState(false);
+  const [pageDraft,setPageDraft] = useState<string|null>(null);
+  const [retry,setRetry] = useState(0);
+  const [advanced,setAdvanced] = useState(false);
   const [nativeTab,setNativeTab]=useState<StudioTab>('Edit');
   const [nativeDropSide,setNativeDropSide]=useState<'above'|'below'|null>(null);
   const [nativeProtect,setNativeProtect]=useState(false);
@@ -758,6 +771,12 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
   const [zoomDraft,setZoomDraft]=useState('100');
   const nativeScrollRef=useRef<HTMLElement|null>(null);
   useEffect(()=>{setZoomDraft(String(zoom));},[zoom]);
+  useEffect(()=>{setPageDraft(null);},[page,pageCount]);
+  function submitPage(value:string){
+    const next=pageNumberToIndex(value,pageCount);
+    setPageDraft(null);
+    if(next!==null)setPage(next);
+  }
   function commitNativeZoom(){
     const value=Number(zoomDraft.trim().replace(/%$/,''));
     if(!zoomDraft.trim()||!Number.isFinite(value)){setZoomDraft(String(zoom));return;}
@@ -828,7 +847,7 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
     setCanUndo(initial.canUndo);
     setCanRedo(initial.canRedo);
     setPageCount(initial.pageCount);
-    setStatus('Opening ' + initial.name + ' in large PDF mode…');
+    setStatus('Opening ' + initial.name + '…');
   }, [initial]);
 
   async function closeCurrent() {
@@ -1281,10 +1300,24 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
   }
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (editingPage) return;
+      if (opened && !busy && !textBusy && !event.altKey && (event.ctrlKey || event.metaKey)) {
+        const active = event.target as HTMLElement|null;
+        if (active?.matches('input,textarea,select,[contenteditable]')) return;
+        const key=event.key.toLowerCase();
+        if (key==='s' || key==='d') {event.preventDefault();void saveCopy();}
+        if (key==='z' || key==='y') {
+          event.preventDefault();
+          if(key==='y'||event.shiftKey)void redoPdfEdit();else void undoPdfEdit();
+        }
+        return;
+      }
       if (!opened || busy || textBusy || event.ctrlKey || event.metaKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
-      if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+      if (event.key === 'Home' || event.key === 'End') {
+        event.preventDefault(); setPage(event.key==='Home'?0:pageCount-1);
+      } else if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
         event.preventDefault(); setPage(value => Math.max(0, value - 1));
       } else if (event.key === 'ArrowRight' || event.key === 'PageDown') {
         event.preventDefault(); setPage(value => Math.min(pageCount - 1, value + 1));
@@ -1296,7 +1329,7 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [opened?.documentId, pageCount, busy, textBusy]);
+  }, [opened?.documentId, pageCount, busy, textBusy, editingPage, canUndo, canRedo]);
 
   useEffect(()=>{
     const surface=nativeScrollRef.current;
@@ -1308,7 +1341,7 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
     };
     surface.addEventListener('wheel',onWheel,{passive:false});
     return()=>surface.removeEventListener('wheel',onWheel);
-  },[opened?.documentId,busy,textBusy]);
+  },[opened?.documentId,busy,textBusy,editingPage]);
 
   const documentSearchCancelRef = useRef(false);
   const [documentSearching, setDocumentSearching] = useState(false);
@@ -1417,6 +1450,7 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
     let active = true;
     const shouldAnnouncePage = lastAnnouncedPageRef.current.documentId !== opened.documentId || lastAnnouncedPageRef.current.page !== page;
     lastAnnouncedPageRef.current = { documentId: opened.documentId, page };
+    setError('');
     const cached = pageCacheRef.current.get(page);
     if (cached) {
       cached.usedAt = ++cacheClockRef.current;
@@ -1427,7 +1461,8 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
       if (shouldAnnouncePage) setStatus(`Page ${page + 1} of ${pageCount.toLocaleString()} · loaded from local page cache`);
     } else {
       setPreview(''); setPageDimensions(null); setPreviewIdentity('');
-      setBusy(true); setError('');
+      setBusy(true);
+      if (shouldAnnouncePage) setStatus('Loading page ' + (page+1) + ' of ' + pageCount.toLocaleString() + '…');
       api.renderPdfPage(opened.documentId, page).then(result => {
         if (!active || request !== requestRef.current) return;
         const dataUrl = ppmToDataUrl(result.data);
@@ -1448,7 +1483,7 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
         // Warm exactly one adjacent page in the background. The two-entry LRU
         // keeps this prefetch bounded even when the document has 150k pages.
         const neighbour = page + 1 < pageCount ? page + 1 : page - 1;
-        if (neighbour >= 0 && !pageCacheRef.current.has(neighbour)) {
+        if (!initial && neighbour >= 0 && !pageCacheRef.current.has(neighbour)) {
           void api.renderPdfPage(opened.documentId, neighbour).then(prefetched => {
             if (!active || request !== requestRef.current || pageCacheRef.current.has(neighbour)) return;
             pageCacheRef.current.set(neighbour, {
@@ -1468,15 +1503,19 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
           }).catch(() => { /* Prefetch is optional; foreground rendering remains available. */ });
         }
       }).catch(e => {
-        if (active && request === requestRef.current) setError(e instanceof Error ? e.message : String(e));
+        if (active && request === requestRef.current) {
+          const message = e instanceof Error ? e.message : String(e);
+          setError(message.includes('PAGE_LOAD_FAILED') ? 'Page '+(page+1)+' could not be loaded. Retry or select another page.' : message);
+          setStatus('Page ' + (page+1) + ' of ' + pageCount.toLocaleString() + ' · could not render');
+        }
       }).finally(() => { if (active && request === requestRef.current) setBusy(false); });
     }
     return () => { active = false; };
-  }, [opened?.documentId, page, pageCount, api, documentRevision]);
+  }, [opened?.documentId, page, pageCount, api, documentRevision, retry]);
   // Render at most two neighbouring previews in continuous view. A revision
   // identity prevents stale page images from surviving edits or reorders.
   useEffect(()=>{
-    if(!continuousNative||!opened||!previewReady||busy||textBusy)return;
+    if((!continuousNative&&!initial)||!opened||!previewReady||busy||textBusy||editingPage)return;
     let active=true;
     const identity=currentPreviewIdentity;
     const neighbours=[page-1,page+1].filter(i=>i>=0&&i<pageCount);
@@ -1493,7 +1532,7 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
       }
     })();
     return()=>{active=false;};
-  },[continuousNative,opened?.documentId,currentPreviewIdentity,previewReady,busy,textBusy,pageCount,api]);
+  },[continuousNative,opened?.documentId,currentPreviewIdentity,previewReady,busy,textBusy,pageCount,api,initial,editingPage]);
   useEffect(()=>{
     if(continuousNative&&previewReady)activeSurfaceRef.current?.scrollIntoView({block:'center',inline:'nearest'});
   },[continuousNative,currentPreviewIdentity,previewReady]);
@@ -1508,23 +1547,10 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
   useEffect(() => { setNativeDropSide(null); setImageDrag(null); setImageDragStart(null); setImageResizeStart(null); freehandPointsRef.current=[]; setFreehandPoints([]); }, [currentPreviewIdentity]);
   useEffect(() => () => { if (opened) void api.closePdf(opened.documentId).catch(() => false); }, [opened?.documentId]);
 
-  return <main data-native-document-name={opened?.name||''} data-native-preview-ready={previewReady?'true':'false'} style={{height:'100vh',display:'flex',flexDirection:'column',background:'#eef2f7',color:'#17243b',fontFamily:'Segoe UI,Arial,sans-serif'}}>
-    <header className="studio-header native-studio-header" style={{height:'auto',minHeight:48,flex:'0 0 auto',display:'flex',flexWrap:'wrap',alignContent:'flex-start',alignItems:'center',justifyContent:'flex-start',gap:8,padding:'5px 12px',background:'#0b2144',borderBottom:'1px solid #dbe3ed'}}>
-      <span className="studio-brand-lockup"><img className="studio-header-brand-image" src="./propdf-brand-transparent.webp" alt="ProPDF Studio" width={640} height={139}/><img className="studio-header-brand-contrast" src="./propdf-brand-transparent.webp" alt="" aria-hidden="true" width={640} height={139}/></span>
-      <button style={buttonStyle} onClick={onBack} disabled={busy||textBusy}>Full editor</button><span style={{flex:1}}/>
-      <button style={buttonStyle} onClick={()=>void openPdf()} disabled={busy||textBusy}>Open PDF</button>
-      <button style={buttonStyle} onClick={()=>void saveCopy()} disabled={!opened||busy||textBusy}>Save a Copy</button>
-      <button style={buttonStyle} onClick={()=>void saveCopy(true)} disabled={!opened||busy||textBusy}>Print PDF</button>
-      <button style={buttonStyle} onClick={()=>void undoPdfEdit()} disabled={!opened||busy||!canUndo||textBusy}>Undo</button>
-      <button style={buttonStyle} onClick={()=>void redoPdfEdit()} disabled={!opened||busy||!canRedo||textBusy}>Redo</button>
-      <button style={buttonStyle} onClick={()=>void closeCurrent()} disabled={!opened||busy||textBusy}>Close</button>
-    </header>
-    <nav className="studio-menubar native-menubar" aria-label="Native editor categories">
-      <div className="studio-tabs">{studioTabs.map(tab=><button key={tab} type="button" aria-pressed={nativeTab===tab} className={nativeTab===tab?'studio-tab active':'studio-tab'} onClick={()=>{setNativeTab(tab);if(tab!=='Annotate'){setFreehandMode(false);freehandPointsRef.current=[];setFreehandPoints([]);}}}><StudioIcon name={({Home:'home',Edit:'draw',Annotate:'comment',Convert:'convert',OCR:'ocr',Pages:'pages',Protect:'protect',Tools:'format'})[tab]} size={16}/>{tab}</button>)}</div>
-    </nav>
+  const controls = (
     <nav className="native-ribbon" aria-label="Native PDF editing toolbar">
       <div role="group" aria-label="Home tools" className="native-ribbon-group" hidden={nativeTab!=='Home'}>
-        <small>Local native workspace · page-at-a-time rendering. Use the Full editor for advanced layout editing on smaller files.</small>
+        <small>Choose a category for additional document tools.</small>
       </div>
       <div role="group" aria-label="Edit tools" className="native-ribbon-group" hidden={nativeTab!=='Edit'}>
       <input aria-label="Text to insert" placeholder="Text to add (English)" value={insertText} onChange={e=>setInsertText(e.target.value)} disabled={!opened||busy||textBusy} style={{width:130,padding:8,border:'1px solid #cbd5e1',borderRadius:7}}/>
@@ -1598,16 +1624,26 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
       {documentSearching && <button style={buttonStyle} onClick={()=>{documentSearchCancelRef.current=true;}}>Cancel Search</button>}
       </div>
     </nav>
+  );
+  const navigation = (
     <nav style={{display:'flex',alignItems:'center',justifyContent:'center',gap:10,padding:10,background:'#f8fafc',borderBottom:'1px solid #dbe3ed'}}>
-      <button style={buttonStyle} disabled={!opened||page===0||busy||textBusy} onClick={()=>setPage(p=>Math.max(0,p-1))}>← Previous</button>
+      {initial&&<button style={buttonStyle} aria-label="First page" disabled={page===0||busy||textBusy} onClick={()=>setPage(0)}>⏮</button>}
+      <button style={buttonStyle} disabled={!opened||page===0||busy||textBusy} onClick={()=>setPage(p=>Math.max(0,p-1))} aria-label="Previous page">← Previous</button>
       <button type="button" style={buttonStyle} aria-pressed={continuousNative} disabled={!opened||busy||textBusy} onClick={()=>{setAdjacentNative({identity:'',pages:[]});setContinuousNative(v=>!v);}}>{continuousNative?'Single Page':'Continuous Scroll'}</button>
-      <label style={{fontSize:13}}>Page <input aria-label="Page number" type="number" min="1" max={pageCount||1} value={pageCount?page+1:1} disabled={!opened||busy||textBusy} onChange={e=>{const nextPage=pageNumberToIndex(e.target.value,pageCount);if(nextPage!==null)setPage(nextPage);}} style={{width:76,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}/> / {pageCount.toLocaleString()}</label>
-      <button style={buttonStyle} disabled={!opened||page>=pageCount-1||busy||textBusy} onClick={()=>setPage(p=>Math.min(pageCount-1,p+1))}>Next →</button>
+      <label style={{fontSize:13}}>Page <input aria-label="Page number" type="number" min="1" max={pageCount||1} value={pageDraft??String(pageCount?page+1:1)} disabled={!opened||busy||textBusy}
+        onFocus={e=>e.currentTarget.select()}
+        onChange={e=>{if(window.document.activeElement===e.currentTarget)setPageDraft(e.target.value);else submitPage(e.target.value);}}
+        onBlur={e=>{if(pageDraft!==null)submitPage(e.currentTarget.value);}}
+        onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();submitPage(e.currentTarget.value);e.currentTarget.blur();}else if(e.key==='Escape'){e.preventDefault();setPageDraft(null);}}} style={{width:76,padding:7,border:'1px solid #cbd5e1',borderRadius:6}}/> / {pageCount.toLocaleString()}</label>
+      <button style={buttonStyle} disabled={!opened||page>=pageCount-1||busy||textBusy} onClick={()=>setPage(p=>Math.min(pageCount-1,p+1))} aria-label="Next page">Next →</button>
+      {initial&&<button style={buttonStyle} aria-label="Last page" disabled={page===pageCount-1||busy||textBusy} onClick={()=>setPage(pageCount-1)}>⏭</button>}
       <span style={{width:14}}/><button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(z=>Math.max(25,z-10))}>−</button>
       <label style={{display:'inline-flex',alignItems:'center',gap:2,fontSize:13}} title="Type a zoom percentage from 25 to 200"><input aria-label="Native zoom percentage" inputMode="numeric" value={zoomDraft} disabled={!opened||busy||textBusy} onChange={event=>setZoomDraft(event.target.value)} onBlur={commitNativeZoom} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();event.currentTarget.blur();}else if(event.key==='Escape'){event.preventDefault();setZoomDraft(String(zoom));}}} style={{width:48,textAlign:'center',padding:'6px 3px',border:'1px solid #cbd5e1',borderRadius:6}}/>%</label>
       <button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(z=>Math.min(200,z+10))}>＋</button>
       <button style={buttonStyle} disabled={!opened} onClick={()=>setZoom(100)}>100%</button>
     </nav>
+  );
+  const surface = (<>
     <section ref={nativeScrollRef} data-native-page-scroll style={{flex:1,minHeight:0,display:'flex',flexDirection:continuousNative?'column':'row',gap:continuousNative?16:0,alignItems:'safe center',justifyContent:continuousNative?'flex-start':'safe center',overflow:'auto',padding:24,containerType:'size'}}>
       {!opened && <div style={{textAlign:'center',maxWidth:520,padding:36,background:'#fff',border:'1px solid #dbe3ed',borderRadius:14}}>
         <div style={{fontSize:42,marginBottom:12}}>▤</div><h2 style={{margin:'0 0 8px'}}>Open a PDF from your computer</h2>
@@ -1632,9 +1668,71 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
       {previewReady&&adjacentPage(page+1)}
       {findResult && <div role="status" style={{position:'fixed',right:16,bottom:16,padding:10,background:'#fff',border:'1px solid #cbd5e1',borderRadius:8,fontSize:12}}>{findResult}</div>}
       {extractedText !== '' && <aside style={{position:'fixed',right:16,bottom:48,width:'min(520px,45vw)',maxHeight:'38vh',overflow:'auto',padding:12,background:'#fff',border:'1px solid #cbd5e1',borderRadius:8,boxShadow:'0 4px 18px rgba(15,23,42,.12)'}}><div style={{display:'flex',justifyContent:'space-between',fontWeight:700,marginBottom:8}}>Extracted page text <button style={buttonStyle} onClick={()=>setExtractedText('')}>Close</button></div><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontFamily:'Segoe UI,Arial,sans-serif',fontSize:13,margin:0}}>{extractedText}</pre></aside>}
-      {error && <div role="alert" style={{position:'fixed',bottom:54,left:'50%',transform:'translateX(-50%)',maxWidth:'80vw',padding:12,background:'#fff1f2',border:'1px solid #fecdd3',color:'#9f1239',borderRadius:8}}>{error}</div>}
+      {opened && !previewReady && !busy && error && <button type="button" style={buttonStyle} onClick={()=>setRetry(v=>v+1)}>Retry page {page+1}</button>}
+      {error && <div role="alert"  style={{position:'fixed',bottom:54,left:'50%',transform:'translateX(-50%)',maxWidth:'80vw',padding:12,background:'#fff1f2',border:'1px solid #fecdd3',color:'#9f1239',borderRadius:8}}>{error}</div>}
     </section>
     {nativeProtect&&<div className="studio-modal" role="dialog" aria-modal="true" aria-label="Protect native PDF"><section><h2>Protect PDF</h2><p>Local AES-256 encryption for the current saved native PDF version, up to 100 MiB. PDF reader permissions are not absolute. No password or file is sent online.</p><label>Open password<input type="password" autoComplete="new-password" maxLength={64} value={nativeUserPassword} onChange={e=>setNativeUserPassword(e.target.value)}/></label><label>Separate owner password<input type="password" autoComplete="new-password" maxLength={64} value={nativeOwnerPassword} onChange={e=>setNativeOwnerPassword(e.target.value)}/></label><label className="studio-checkbox"><input type="checkbox" checked={nativePrint} onChange={e=>setNativePrint(e.target.checked)}/>Allow printing</label><label className="studio-checkbox"><input type="checkbox" checked={nativeCopy} onChange={e=>setNativeCopy(e.target.checked)}/>Allow copying</label><label className="studio-checkbox"><input type="checkbox" checked={nativeEdit} onChange={e=>setNativeEdit(e.target.checked)}/>Allow editing</label><div className="studio-modal-actions"><button onClick={closeNativeProtection}>Cancel</button><button className="studio-primary" disabled={!nativeUserPassword||!nativeOwnerPassword||nativeUserPassword===nativeOwnerPassword||busy} onClick={()=>void protectNativeDocument()}>Encrypt &amp; Save</button></div></section></div>}
+  </>);
+  if (initial && !opened) return <main role="status">Opening PDF…</main>;
+  if (initial && opened) {
+    const showTools=(tab:StudioTab)=>{
+      if(tab==='Convert')setOfficeRange(String(page+1));
+      if(tab==='OCR')setOcrRange(String(page+1));
+      if(tab==='Pages')setSplitRangeInput(String(page+1));
+      setNativeTab(tab);setAdvanced(true);
+    };
+    const locked=busy||textBusy;
+    const actions:LargeView['actions']={
+      'Save':()=>void saveCopy(), 'Save As':()=>void saveCopy(), 'Download':()=>void saveCopy(),
+      'Print':()=>void saveCopy(true), 'Undo':()=>void undoPdfEdit(), 'Redo':()=>void redoPdfEdit(),
+      'Rotate':()=>void rotateCurrentPage(1), 'Insert':()=>void insertNativePdf('below'),
+      'Delete':()=>void deleteCurrentPage(), 'Reorder':()=>showTools('Pages'),
+      'Split':()=>showTools('Pages'), 'Extract':()=>showTools('Pages'), 'Merge':()=>void mergePdfFiles(),
+      'Add PDFs':()=>void mergePdfFiles(), 'PDF to Excel':()=>showTools('Convert'),
+      'PDF to Word':()=>showTools('Convert'), 'OCR all pages':()=>showTools('OCR'),
+      'Protect PDF':()=>setNativeProtect(true), 'Secure Redact':()=>showTools('Protect'),
+      'Continuous scroll':()=>setContinuousNative(value=>!value),
+      'Zoom in':()=>setZoom(z=>Math.min(200,z+10)), 'Zoom out':()=>setZoom(z=>Math.max(25,z-10)),
+      'Zoom':()=>setZoom(100), 'Next page':()=>setPage(p=>Math.min(pageCount-1,p+1)),
+      'Page':()=>setPage(p=>Math.max(0,p-1)),
+    };
+    const thumbnails=<div className="page-mini-list">
+      {[page-1,page,page+1].filter(i=>i>=0&&i<pageCount).map(i=>{
+        const image=i===page?(previewReady?preview:''):adjacentNative.identity===currentPreviewIdentity?adjacentNative.pages.find(p=>p.index===i)?.url:'';
+        return <button key={i} type="button" className={i===page?'page-mini active':'page-mini'} aria-label={'Go to page '+(i+1)} disabled={locked} onClick={()=>setPage(i)}>
+          {image&&<img alt="" src={image} style={{width:'100%',maxHeight:165,objectFit:'contain'}}/>}
+          <span>{i+1}</span>
+        </button>;
+      })}
+    </div>;
+    return <WebApp large={{
+      file:opened,page,count:pageCount,ready:previewReady,locked,status,surface,navigation,
+      thumbnails,actions,close:onBack,chooseTools:showTools,changePage:setPage,canUndo,canRedo,
+      controls:advanced&&<div className="document-tools">
+        <button type="button" aria-label="Close document tools" onClick={()=>setAdvanced(false)}>×</button>
+        {controls}
+      </div>,
+      editing:setEditingPage,
+      saved:result=>{markDocumentChanged(result);setOpened({...opened,name:result.name,sizeBytes:result.sizeBytes});setStatus('Saved '+result.name+' · page '+(page+1)+' updated.');}
+    }}/>;
+  }
+  return <main data-native-document-name={opened?.name||''} data-native-preview-ready={previewReady?'true':'false'} style={{height:'100vh',display:'flex',flexDirection:'column',background:'#eef2f7',color:'#17243b',fontFamily:'Segoe UI,Arial,sans-serif'}}>
+    <header className="studio-header native-studio-header" style={{height:'auto',minHeight:48,flex:'0 0 auto',display:'flex',flexWrap:'wrap',alignContent:'flex-start',alignItems:'center',justifyContent:'flex-start',gap:8,padding:'5px 12px',background:'#0b2144',borderBottom:'1px solid #dbe3ed'}}>
+      <span className="studio-brand-lockup"><img className="studio-header-brand-image" src="./propdf-brand-transparent.webp" alt="ProPDF Studio" width={640} height={139}/><img className="studio-header-brand-contrast" src="./propdf-brand-transparent.webp" alt="" aria-hidden="true" width={640} height={139}/></span>
+      <button style={buttonStyle} onClick={onBack} disabled={busy||textBusy}>Full editor</button><span style={{flex:1}}/>
+      <button style={buttonStyle} onClick={()=>void openPdf()} disabled={busy||textBusy}>Open PDF</button>
+      <button style={buttonStyle} onClick={()=>void saveCopy()} disabled={!opened||busy||textBusy}>Save a Copy</button>
+      <button style={buttonStyle} onClick={()=>void saveCopy(true)} disabled={!opened||busy||textBusy}>Print PDF</button>
+      <button style={buttonStyle} onClick={()=>void undoPdfEdit()} disabled={!opened||busy||!canUndo||textBusy}>Undo</button>
+      <button style={buttonStyle} onClick={()=>void redoPdfEdit()} disabled={!opened||busy||!canRedo||textBusy}>Redo</button>
+      <button style={buttonStyle} onClick={()=>void closeCurrent()} disabled={!opened||busy||textBusy}>Close</button>
+    </header>
+    <nav className="studio-menubar native-menubar" aria-label="Native editor categories">
+      <div className="studio-tabs">{studioTabs.map(tab=><button key={tab} type="button" aria-pressed={nativeTab===tab} className={nativeTab===tab?'studio-tab active':'studio-tab'} onClick={()=>{setNativeTab(tab);if(tab!=='Annotate'){setFreehandMode(false);freehandPointsRef.current=[];setFreehandPoints([]);}}}><StudioIcon name={({Home:'home',Edit:'draw',Annotate:'comment',Convert:'convert',OCR:'ocr',Pages:'pages',Protect:'protect',Tools:'format'})[tab]} size={16}/>{tab}</button>)}</div>
+    </nav>
+    {controls}
+    {navigation}
+    {surface}
     <footer style={{minHeight:34,display:'flex',alignItems:'center',padding:'0 14px',background:'#fff',borderTop:'1px solid #dbe3ed',fontSize:12,color:'#64748b'}}>{status}<span style={{flex:1}}/><span>←/→ or PgUp/PgDn: pages · +/- or Ctrl+wheel on page: zoom</span></footer>
   </main>;
 }
@@ -1698,7 +1796,7 @@ function OcrOriginalPane({file,page,onClose}:{file:File;page:number;onClose:()=>
 function StudioIcon({name,size=24}:{name:string;size?:number}) {return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d={studioIconPaths[name]||studioIconPaths.pages}/></svg>;}
 const studioTabs = ['Home','Edit','Annotate','Convert','OCR','Pages','Protect','Tools'] as const;
 type StudioTab = typeof studioTabs[number];
-function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: (prepared?: PreparedNativePdf) => void }) {
+function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: (prepared?: PreparedNativePdf) => void }) {
   const openingLocalFile = useRef(false);
   const isDesktopOffline=Boolean(window.proPdfDesktop);
   const [prefs,setPrefs]=useState<StudioPrefs>(readPrefs);
@@ -1706,6 +1804,8 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: (prepared?: PreparedNativ
   const [prefsNotice,setPrefsNotice]=useState('');
   function changePref<K extends keyof StudioPrefs>(key:K,value:StudioPrefs[K]){setPrefsDraft(old=>({...old,[key]:value}));setPrefsNotice('');}
   const [document, setDocument] = useState<PdfDocument | null>(null);
+  const [pageToken,setPageToken] = useState('');
+  const browsing = !document ? large : undefined;
   const [markupMode,setMarkupMode] = useState<'ink'|'highlight'|'underline'|'strike'>('ink');
   const imageFileRef = useRef<HTMLInputElement>(null);
   const attachmentFileRef = useRef<HTMLInputElement>(null);
@@ -2736,6 +2836,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: (prepared?: PreparedNativ
     }
     window.addEventListener('paste', onPaste, true);
     function onKey(event: KeyboardEvent) {
+      if (browsing) return;
       const target = event.target as HTMLElement | null;
       const isTyping = !!target && (
         target.isContentEditable ||
@@ -3152,6 +3253,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: (prepared?: PreparedNativ
   }
 
   async function openPdf(file?: File, fileHandle?: any) {
+    if (large) {setStatus('Close the current PDF before opening another file.');return;}
     if (!file || insertionLockRef.current || openingLocalFile.current) return;
     if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) { setStatus('Please select a PDF file.'); return; }
     const selected = file;
@@ -3810,6 +3912,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: (prepared?: PreparedNativ
   }
 
   async function confirmAndSavePdf() {
+    if(large){await exportPdf(false);return;}
     if (!document || busy) return;
     const confirmed = window.confirm(
       'Do you really want to save changes to "' + document.file.name + '"?\\n\\nOK = Save changes to the opened PDF file. Cancel = Keep editing.'
@@ -4116,6 +4219,18 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: (prepared?: PreparedNativ
 
   async function exportPdf(saveToFile = false, downloadHandle: any = null, outputAction?: (blob:Blob)=>void|Promise<void>) {
     if (!document) return;
+    if (large && !outputAction) {
+      if (!pageToken || document.pages!==1) {setStatus('Keep one page in the editor to update the complete PDF.');return;}
+      saveToFile=false;
+      outputAction=async blob=>{
+        setStatus('Saving and checking the complete PDF…');
+        const saved=await window.proPdfDesktop!.applyEditedPage(large.file.documentId,pageToken,new Uint8Array(await blob.arrayBuffer()));
+        if(!saved){setStatus('Save cancelled. Your edits are still available.');return;}
+        await deleteOfflineJournal(document.file.name.toLocaleLowerCase()+'|'+document.file.size+'|'+document.file.lastModified).catch(()=>{});
+        large.saved(saved);
+        leavePageEditor();
+      };
+    }
     let saveHandle: any = downloadHandle || (saveToFile ? sourceFileHandleRef.current : null);
     try {
       const picker = (window as any).showSaveFilePicker;
@@ -4867,6 +4982,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: (prepared?: PreparedNativ
     const url=URL.createObjectURL(blob);const a=window.document.createElement('a');a.href=url;a.download=name;window.document.body.appendChild(a);a.click();a.remove();window.setTimeout(()=>URL.revokeObjectURL(url),120000);
   }
   async function saveAsStudio() {
+    if(large){await exportPdf(false);return;}
     if(!document||busy)return;
     try { const picker=(window as any).showSaveFilePicker;
       if(typeof picker!=='function'){startPdfDownload();return;}
@@ -5271,11 +5387,55 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: (prepared?: PreparedNativ
     await movePageToPosition(sourcePage, Math.min(document.pages, destinationPage));
   }
 
-  return <main className={'app-shell pdf-studio studio-workspace-'+prefs.workspace+(prefs.compactRibbon?' studio-compact-ribbon':'')+(insertingPdf?' studio-inserting-pdf':'')}>
+  function leavePageEditor(){
+    setPageToken('');setDocument(null);setAnnotations([]);setComments([]);setStrokes([]);
+    setSelectedId(null);setSelectedCommentId(null);setEditingTextId(null);setActivePanel('pages');
+    setOcrCompareMode(false);setTextHits([]);setHistoryItems([]);setOcrWords({});setOcrPages({});
+    undoRef.current=[];redoRef.current=[];large?.editing(false);
+  }
+  async function startPageEdit(label:string) {
+    if(!browsing || busy || browsing.locked || !browsing.ready)return;
+    const session=browsing;
+    session.editing(true);setBusy(true);
+    try{
+      const {bytes,token}=await window.proPdfDesktop!.editablePage(session.file.documentId,session.page);
+      const data=new Uint8Array(bytes).buffer;
+      const pdf=await PDFDocument.load(data.slice(0),{updateMetadata:false});
+      if(pdf.getPageCount()!==1)throw Error('The selected page could not be isolated.');
+      const file=new File([data],session.file.name.replace(/\.pdf$/i,'')+'-page-'+(session.page+1)+'.pdf',{type:'application/pdf',lastModified:session.file.modifiedMs});
+      setPageToken(token);setDocument({file,bytes:data,pages:1});setPage(1);setPageNumberInput('1');
+      setContinuousView(false);setZoom(prefs.zoom);setActivePanel('pages');setToolQuery('');
+      setPanOffset({x:0,y:0});setMarkupMode('ink');setFormatPainterActive(false);
+      setAttachmentItems([]);setFormFields([]);setSearchResults([]);setSearchHighlights([]);setFullOcrRange('');
+      const modes:Record<string,typeof tool>={'Select Text':'select-text','Edit Text':'edit','Add Text':'text','Hand / Move':'select','Comment':'comment','Draw':'draw','Highlight':'draw','Underline':'draw','Strikeout':'draw','Whiteout':'whiteout','Erase':'erase'};
+      setTool(modes[label]||'edit');
+      if(label==='Highlight'||label==='Underline'||label==='Strikeout')chooseStudioMarkup(label==='Strikeout'?'strike':label==='Underline'?'underline':'highlight');
+      if(label==='Edit Image')imageFileRef.current?.click();
+      if(label==='Comments')setActivePanel('comments');
+      setStatus('Editing page '+(session.page+1)+' of '+session.count.toLocaleString()+'. Save creates a complete PDF copy.');
+    }catch(e){session.editing(false);window.alert(e instanceof Error?e.message:'Could not prepare this page.');}
+    finally{setBusy(false);}
+  }
+  function ribbonCommand(label:string, standard:React.ReactNode){
+    if(!browsing)return standard;
+    const title:Record<string,string>={'OCR all pages':'OCR range','Add PDFs':'Add PDFs','Merge':'Merge PDFs','Page':'Previous page','Zoom':'100%'};
+    const action=browsing.actions[label];
+    return <button type="button" className="toolbar-button"
+      disabled={busy||browsing.locked||!browsing.ready||(label==='Undo'&&!browsing.canUndo)||(label==='Redo'&&!browsing.canRedo)}
+      onClick={()=>{if(action)action();else void startPageEdit(label);}}>{title[label]||label}</button>;
+  }
+  return <main data-native-document-name={large?.file.name} data-native-preview-ready={browsing?String(browsing.ready):undefined} className={'app-shell pdf-studio studio-workspace-'+prefs.workspace+(prefs.compactRibbon?' studio-compact-ribbon':'')+(insertingPdf?' studio-inserting-pdf':'')}>
     {insertingPdf&&<div className="studio-insertion-progress" role="status" aria-live="polite"><span>{status}</span></div>}
-    <header className="studio-header">
+    <header className={large?'studio-header native-studio-header':'studio-header'}>
       <div className="brand"><span className="studio-brand-lockup"><img className="studio-header-brand-image" src="./propdf-brand-transparent.webp" alt="ProPDF Studio" width={640} height={139}/><img className="studio-header-brand-contrast" src="./propdf-brand-transparent.webp" alt="" aria-hidden="true" width={640} height={139}/></span></div>
-      {document&&<div className="studio-document-tab"><StudioIcon name="pages" size={17}/><span>{document.file.name}</span><button type="button" aria-label="Close PDF" title="Close PDF" disabled={!document||busy} onClick={()=>{if((annotations.length||comments.length||strokes.length)&&!window.confirm('Close this document? Unsaved edits will be discarded.'))return;setDocument(null);setAnnotations([]);setComments([]);setStrokes([]);setSelectedId(null);setSelectedCommentId(null);setEditingTextId(null);setActivePanel('pages');setRibbonTab('Home');setOcrCompareMode(false);sourceFileHandleRef.current=null;setStatus('Open a PDF to start editing.');}}>×</button></div>}
+      {large&&<div className="studio-document-tab"><StudioIcon name="pages" size={17}/><span>{large.file.name}</span>
+        <button type="button" aria-label={document?'Back to all pages':'Close PDF'} disabled={busy||large.locked} onClick={()=>{
+          if(!document)large.close();
+          else if(window.confirm('Return to the document and discard unsaved changes on this page?'))leavePageEditor();
+        }}>{document?'Back to all pages':'×'}</button>
+      </div>}
+      {large&&document&&<span>Editing page {large.page+1} of {large.count.toLocaleString()} · Save a complete copy</span>}
+      {!large&&document&&<div className="studio-document-tab"><StudioIcon name="pages" size={17}/><span>{document.file.name}</span><button type="button" aria-label="Close PDF" title="Close PDF" disabled={!document||busy} onClick={()=>{if((annotations.length||comments.length||strokes.length)&&!window.confirm('Close this document? Unsaved edits will be discarded.'))return;setDocument(null);setAnnotations([]);setComments([]);setStrokes([]);setSelectedId(null);setSelectedCommentId(null);setEditingTextId(null);setActivePanel('pages');setRibbonTab('Home');setOcrCompareMode(false);sourceFileHandleRef.current=null;setStatus('Open a PDF to start editing.');}}>×</button></div>}
       
       {!isDesktopOffline&&<div className="cloud-account">{cloudUser ? <><span>{cloudUser.email || "Signed in"}</span><button className="sign-in" type="button" onClick={()=>void openFromCloud()}>My cloud files</button><button className="sign-in" type="button" onClick={()=>void signOutCloud()}>Sign out</button></> : <button className="sign-in" type="button" onClick={()=>void signInOrUp()}>Sign in</button>}</div>}
     </header>
@@ -5288,76 +5448,79 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: (prepared?: PreparedNativ
       <input ref={imageFileRef} type="file" accept="image/png,image/jpeg" hidden onChange={e=>{const file=e.target.files?.[0];if(file)void pasteClipboardImage(file);e.currentTarget.value='';}}/>
       <input ref={attachmentFileRef} type="file" hidden onChange={e=>{void addStudioAttachment(e.target.files?.[0]);e.currentTarget.value='';}}/>
       <input ref={documentInputRef} type="file" accept="application/pdf,.pdf" style={{display:'none'}} onChange={e=>{void openPdf(e.target.files?.[0]);e.currentTarget.value='';}}/>
-      {showRibbonTool("Open",["Home","Edit","Annotate","Convert","OCR","Pages","Protect"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Open"><StudioIcon name="open"/><button className="toolbar-button open-file" type="button" onClick={()=>void openPdfFromPicker()}>Open</button></div>}
-      {showRibbonTool("Save",["Home","Edit","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Save"><StudioIcon name="save"/><button className="toolbar-button" disabled={!document||busy} onClick={()=>void confirmAndSavePdf()}>Save</button></div>}
-      {showRibbonTool("Save As",["Home","Edit","Convert"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Save As"><StudioIcon name="save"/><button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>void saveAsStudio()} >Save As</button></div>}
-      {isDesktopOffline&&onOpenLargePdf&&showRibbonTool("Open large PDF",["Tools"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Open large PDF"><StudioIcon name="open"/><button className="toolbar-button" type="button" disabled={!!document||busy} onClick={()=>onOpenLargePdf()} title="Open very large PDF files using the local native engine. Close the current document first.">Open large PDF</button></div>}
-      {showRibbonTool("Print",["Home","Tools"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Print"><StudioIcon name="print"/><button type="button" className="toolbar-button" disabled={!document||busy} onClick={printStudio} >Print</button></div>}
-      {showRibbonTool("Download",["Convert","Edit","Annotate","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Download"><StudioIcon name="download"/><button className="toolbar-button primary-toolbar" disabled={!document||busy} onClick={startPdfDownload}>{busy?'Preparing…':'⬇ Download'}</button></div>}
-      {showRibbonTool("Select Text",["Home","Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Select Text"><StudioIcon name="select"/><button className={tool==='select-text'?'toolbar-button active':'toolbar-button'} type="button" disabled={!document} title="Select text: hold the left mouse button and drag over text, then press Ctrl+C to copy and paste anywhere." onClick={()=>{setTool('select-text');setEditingTextId(null);setSelectedId(null);setStatus('Select Text mode: hold the left mouse button and drag across the text. Release, then press Ctrl+C to copy the selected text and paste it wherever you need.')}}>Select Text</button></div>}
-      {showRibbonTool("Edit Text",["Home","Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Edit Text"><StudioIcon name="text"/><button className={tool==='edit'?'toolbar-button active':'toolbar-button'} onClick={()=>{setTool('edit');setEditingTextId(null);setStatus('Edit Text mode: click original PDF text, then type to replace it.')}}>Edit Text</button></div>}
-      {showRibbonTool("Add Text",["Home","Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Add Text"><StudioIcon name="add"/><button className={tool==='text'?'toolbar-button active':'toolbar-button'} onClick={()=>{setTool('text');setStatus('Click anywhere on the PDF page to add a new text box.')}}>Add Text</button></div>}
-      {showRibbonTool("Hand / Move",["Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Hand / Move"><StudioIcon name="hand"/><button className={tool==='select'?'toolbar-button active':'toolbar-button'} disabled={!document} title="Pan: hold the left mouse button and drag anywhere on the PDF page to move the whole page, like Adobe Acrobat Hand tool." onClick={()=>{setTool('select');setEditingTextId(null);setStatus('Hand / Pan mode: hold the left mouse button and drag anywhere on the page to move the PDF view. Use the mouse wheel to scroll and Ctrl + wheel to zoom.')}}>Hand / Move</button></div>}
-      {showRibbonTool("Format Painter",["Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Format Painter"><StudioIcon name="format"/><button className={formatPainterActive?'toolbar-button active':'toolbar-button'} type="button" disabled={!document||(!selected&&!formatPainterSourceHit)} title={formatPainterActive?"Format Painter READY: click a destination text box or original PDF text once.":"Hold the left mouse button and drag across source text to select it, release, then click Format Painter."} onClick={startFormatPainter}>🖌 {formatPainterActive?"Format Painter Selected":"Format Painter"}</button></div>}
-      {showRibbonTool("Edit Image",["Home","Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Edit Image"><StudioIcon name="image"/><button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>{if(selected?.kind==='image')void openImageCrop(selected);else imageFileRef.current?.click();}} >Edit Image</button></div>}
-      {showRibbonTool("Whiteout",["Home","Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Whiteout"><StudioIcon name="whiteout"/><button className={tool==='whiteout'?'toolbar-button active':'toolbar-button'} disabled={!document} onClick={()=>{if(!window.confirm('Visual whiteout only covers content. It does not securely remove underlying PDF information. Continue?'))return;setTool('whiteout');setSelectedId(null);setStatus('Visual whiteout only. Use Secure Redact & Flatten for confidential information.')}}>Whiteout</button></div>}
-      {showRibbonTool("Secure Redact",["Protect","Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Secure Redact"><StudioIcon name="protect"/><button className="toolbar-button" disabled={!document||busy||!annotations.some(item=>item.kind==='whiteout')} onClick={()=>void exportSecureRedactedPdf()} title="Creates a separate flattened image-only PDF with masks permanently applied.">Secure Redact</button></div>}
-      {showRibbonTool("Erase",["Home","Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Erase"><StudioIcon name="erase"/><button className={tool==='erase'?'toolbar-button active':'toolbar-button'} disabled={!document} onClick={()=>{setTool('erase');setSelectedId(null);setStatus('Eraser: paint freely over the PDF with a white brush. Adjust brush size using the width control.')}}>Erase</button></div>}
+      {!large&&showRibbonTool("Open",["Home","Edit","Annotate","Convert","OCR","Pages","Protect"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Open"><StudioIcon name="open"/><button className="toolbar-button open-file" type="button" onClick={()=>void openPdfFromPicker()}>Open</button></div>}
+      {showRibbonTool("Save",["Home","Edit","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Save"><StudioIcon name="save"/>{ribbonCommand("Save",<button className="toolbar-button" disabled={!document||busy} onClick={()=>void confirmAndSavePdf()}>Save</button>)}</div>}
+      {showRibbonTool("Save As",["Home","Edit","Convert"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Save As"><StudioIcon name="save"/>{ribbonCommand("Save As",<button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>void saveAsStudio()} >Save As</button>)}</div>}
+      {!large&&isDesktopOffline&&onOpenLargePdf&&showRibbonTool("Open large PDF",["Tools"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Open large PDF"><StudioIcon name="open"/><button className="toolbar-button" type="button" disabled={!!document||busy} onClick={()=>onOpenLargePdf()} title="Open very large PDF files using the local native engine. Close the current document first.">Open large PDF</button></div>}
+      {(!large||browsing)&&showRibbonTool("Print",["Home","Tools"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Print"><StudioIcon name="print"/>{ribbonCommand("Print",<button type="button" className="toolbar-button" disabled={!document||busy} onClick={printStudio} >Print</button>)}</div>}
+      {showRibbonTool("Download",["Convert","Edit","Annotate","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Download"><StudioIcon name="download"/>{ribbonCommand("Download",<button className="toolbar-button primary-toolbar" disabled={!document||busy} onClick={startPdfDownload}>{busy?'Preparing…':'⬇ Download'}</button>)}</div>}
+      {showRibbonTool("Select Text",["Home","Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Select Text"><StudioIcon name="select"/>{ribbonCommand("Select Text",<button className={tool==='select-text'?'toolbar-button active':'toolbar-button'} type="button" disabled={!document} title="Select text: hold the left mouse button and drag over text, then press Ctrl+C to copy and paste anywhere." onClick={()=>{setTool('select-text');setEditingTextId(null);setSelectedId(null);setStatus('Select Text mode: hold the left mouse button and drag across the text. Release, then press Ctrl+C to copy the selected text and paste it wherever you need.')}}>Select Text</button>)}</div>}
+      {showRibbonTool("Edit Text",["Home","Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Edit Text"><StudioIcon name="text"/>{ribbonCommand("Edit Text",<button className={tool==='edit'?'toolbar-button active':'toolbar-button'} onClick={()=>{setTool('edit');setEditingTextId(null);setStatus('Edit Text mode: click original PDF text, then type to replace it.')}}>Edit Text</button>)}</div>}
+      {showRibbonTool("Add Text",["Home","Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Add Text"><StudioIcon name="add"/>{ribbonCommand("Add Text",<button className={tool==='text'?'toolbar-button active':'toolbar-button'} onClick={()=>{setTool('text');setStatus('Click anywhere on the PDF page to add a new text box.')}}>Add Text</button>)}</div>}
+      {showRibbonTool("Hand / Move",["Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Hand / Move"><StudioIcon name="hand"/>{ribbonCommand("Hand / Move",<button className={tool==='select'?'toolbar-button active':'toolbar-button'} disabled={!document} title="Pan: hold the left mouse button and drag anywhere on the PDF page to move the whole page, like Adobe Acrobat Hand tool." onClick={()=>{setTool('select');setEditingTextId(null);setStatus('Hand / Pan mode: hold the left mouse button and drag anywhere on the page to move the PDF view. Use the mouse wheel to scroll and Ctrl + wheel to zoom.')}}>Hand / Move</button>)}</div>}
+      {showRibbonTool("Format Painter",["Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Format Painter"><StudioIcon name="format"/>{ribbonCommand("Format Painter",<button className={formatPainterActive?'toolbar-button active':'toolbar-button'} type="button" disabled={!document||(!selected&&!formatPainterSourceHit)} title={formatPainterActive?"Format Painter READY: click a destination text box or original PDF text once.":"Hold the left mouse button and drag across source text to select it, release, then click Format Painter."} onClick={startFormatPainter}>🖌 {formatPainterActive?"Format Painter Selected":"Format Painter"}</button>)}</div>}
+      {showRibbonTool("Edit Image",["Home","Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Edit Image"><StudioIcon name="image"/>{ribbonCommand("Edit Image",<button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>{if(selected?.kind==='image')void openImageCrop(selected);else imageFileRef.current?.click();}} >Edit Image</button>)}</div>}
+      {showRibbonTool("Whiteout",["Home","Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Whiteout"><StudioIcon name="whiteout"/>{ribbonCommand("Whiteout",<button className={tool==='whiteout'?'toolbar-button active':'toolbar-button'} disabled={!document} onClick={()=>{if(!window.confirm('Visual whiteout only covers content. It does not securely remove underlying PDF information. Continue?'))return;setTool('whiteout');setSelectedId(null);setStatus('Visual whiteout only. Use Secure Redact & Flatten for confidential information.')}}>Whiteout</button>)}</div>}
+      {(!large||browsing)&&showRibbonTool("Secure Redact",["Protect","Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Secure Redact"><StudioIcon name="protect"/>{ribbonCommand("Secure Redact",<button className="toolbar-button" disabled={!document||busy||!annotations.some(item=>item.kind==='whiteout')} onClick={()=>void exportSecureRedactedPdf()} title="Creates a separate flattened image-only PDF with masks permanently applied.">Secure Redact</button>)}</div>}
+      {showRibbonTool("Erase",["Home","Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Erase"><StudioIcon name="erase"/>{ribbonCommand("Erase",<button className={tool==='erase'?'toolbar-button active':'toolbar-button'} disabled={!document} onClick={()=>{setTool('erase');setSelectedId(null);setStatus('Eraser: paint freely over the PDF with a white brush. Adjust brush size using the width control.')}}>Erase</button>)}</div>}
       {showRibbonTool("Drawing color",["Edit","Annotate"])&&<div className="ribbon-item" data-tool="Drawing color"><input className="toolbar-color" aria-label={tool==='erase'?'Eraser brush colour':'Drawing colour'} type="color" value={tool==='erase'?eraseBrushColor:drawColor} onChange={e=>tool==='erase'?setEraseBrushColor(e.target.value):setDrawColor(e.target.value)}/></div>}
       {showRibbonTool("Brush width",["Edit","Annotate"])&&<div className="ribbon-item" data-tool="Brush width"><select className="toolbar-select" aria-label={tool==='erase'?'Eraser brush size':'Drawing width'} title={tool==='erase'?'Eraser brush size':'Drawing width'} value={tool==='erase'?eraseBrushWidth:drawWidth} onChange={e=>tool==='erase'?setEraseBrushWidth(Number(e.target.value)):setDrawWidth(Number(e.target.value))}><option value={1}>1 px</option><option value={2.5}>2.5 px</option><option value={4}>4 px</option><option value={6}>6 px</option><option value={8}>8 px</option><option value={12}>12 px</option><option value={16}>16 px</option><option value={24}>24 px</option><option value={32}>32 px</option><option value={40}>40 px</option><option value={48}>48 px</option></select></div>}
-      {showRibbonTool("Draw",["Edit","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Draw"><StudioIcon name="draw"/><button className={tool==='draw'?'toolbar-button active':'toolbar-button'} onClick={()=>{setMarkupMode('ink');setTool('draw');setStatus('Draw freehand on the PDF page. Drawing is included in the downloaded PDF.')}}>Draw</button></div>}
-      {showRibbonTool("Highlight",["Home","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Highlight"><StudioIcon name="highlight"/><button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>chooseStudioMarkup('highlight')} >Highlight</button></div>}
-      {showRibbonTool("Underline",["Home","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Underline"><StudioIcon name="underline"/><button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>chooseStudioMarkup('underline')} >Underline</button></div>}
-      {showRibbonTool("Strikeout",["Home","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Strikeout"><StudioIcon name="strike"/><button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>chooseStudioMarkup('strike')} >Strikeout</button></div>}
-      {showRibbonTool("Comment",["Home","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Comment"><StudioIcon name="comment"/><button className={tool==='comment'?'toolbar-button active':'toolbar-button'} disabled={!document} onClick={()=>{setCommentDraft('');setTool('comment');setStatus('Comment mode: click the exact position on the PDF page, then enter your note.');}}>Comment</button></div>}
-      {showRibbonTool("Rotate",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Rotate"><StudioIcon name="rotate"/><button className="toolbar-button" disabled={!document||busy} onClick={()=>void rotatePages('current')}>Rotate</button></div>}
-      {showRibbonTool("Rotate pages",["Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Rotate pages"><StudioIcon name="rotate"/><button className="toolbar-button" disabled={!document||busy} onClick={()=>void rotatePages('custom')}>Rotate pages…</button></div>}
-      {showRibbonTool("Rotate all",["Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Rotate all"><StudioIcon name="rotate"/><button className="toolbar-button" disabled={!document||busy} onClick={()=>void rotatePages('all')}>Rotate all pages</button></div>}
-      {showRibbonTool("Insert",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Insert"><StudioIcon name="add"/><button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>void appendBlankStudio()} title="Append a blank A4 page; use Reorder to reposition it.">Insert</button></div>}
-      {showRibbonTool("Delete",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Delete"><StudioIcon name="delete"/><button className="toolbar-button" disabled={!document||document.pages<=1||busy} onClick={()=>void deleteCurrentPage()}>Delete</button></div>}
-      {showRibbonTool("Extract",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Extract"><StudioIcon name="extract"/><button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>void splitPdf()} >Extract</button></div>}
-      {showRibbonTool("Reorder",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Reorder"><StudioIcon name="pages"/><button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>{setShowLeftPanel(true);setActivePanel('pages');setStatus('Drag thumbnails or use Move selected page.');}} >Reorder</button></div>}
-      {showRibbonTool("Split",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Split"><StudioIcon name="split"/><button className="toolbar-button" disabled={!document} onClick={()=>void splitPdf()}>Split</button></div>}
-      {showRibbonTool("Add PDFs",["Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Add PDFs"><StudioIcon name="merge"/><label className="toolbar-button merge-file-picker">＋ Add PDFs to merge<input type="file" accept="application/pdf,.pdf" multiple disabled={busy} onChange={event=>{const incoming=Array.from(event.target.files||[]);setMergeFiles(old=>{const seen=new Set(old.map(file=>file.name+'|'+file.size+'|'+file.lastModified));const additions=incoming.filter(file=>{const key=file.name+'|'+file.size+'|'+file.lastModified;if(seen.has(key))return false;seen.add(key);return true;});const next=[...old,...additions];if(next.length>19){setStatus('Maximum 20 PDFs total, including the currently open PDF. Only the first 19 additional PDFs are kept.');return next.slice(0,19);}return next;});event.currentTarget.value='';}} /></label></div>}
-      {showRibbonTool("Merge",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Merge"><StudioIcon name="merge"/><button className="toolbar-button" disabled={!document||mergeFiles.length<1||busy} onClick={()=>void mergePdfs()}>{document && mergeFiles.length > 0 ? 'Merge ' + (mergeFiles.length + 1) + ' PDFs' : 'Merge PDFs'}</button></div>}
-      {showRibbonTool("PDF to Excel",["Convert"])&&<div className="ribbon-item ribbon-icon-item" data-tool="PDF to Excel"><StudioIcon name="convert"/><button className="toolbar-button" disabled={!document||busy} title="Extract PDF text into an Excel workbook" onClick={()=>void convertPdfToOffice('xlsx')}>PDF to Excel</button></div>}
-      {showRibbonTool("PDF to Word",["Convert"])&&<div className="ribbon-item ribbon-icon-item" data-tool="PDF to Word"><StudioIcon name="convert"/><button className="toolbar-button" disabled={!document||busy} title="Extract PDF text into an editable Word document" onClick={()=>void convertPdfToOffice('docx')}>PDF to Word</button></div>}
-      {showRibbonTool("OCR all pages",["OCR"])&&<div className="ribbon-item ribbon-icon-item" data-tool="OCR all pages"><StudioIcon name="ocr"/><button className="toolbar-button" disabled={!document||busy} onClick={()=>void runOcr()}>{busy?'Processing OCR…':'OCR all pages'}</button></div>}
-      {showRibbonTool("Continuous scroll",["Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Continuous scroll"><StudioIcon name="pages"/><button className={continuousView?'toolbar-button active':'toolbar-button'} disabled={!document||!continuousUrl} onClick={()=>{setContinuousView(v=>!v);setStatus(continuousView?'Returned to single-page editor.':'Continuous Scroll: full editing tools are available on every page.')}}>▤ {continuousView?'Single-page view':'Continuous scroll · Full editor'}</button></div>}
-      {showRibbonTool("Undo",["Edit","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Undo"><StudioIcon name="undo"/><button className="toolbar-button" disabled={!canUndo} onClick={undoEdit}>Undo</button></div>}
-      {showRibbonTool("Redo",["Edit","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Redo"><StudioIcon name="redo"/><button className="toolbar-button" disabled={!canRedo} onClick={redoEdit}>Redo</button></div>}
+      {showRibbonTool("Draw",["Edit","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Draw"><StudioIcon name="draw"/>{ribbonCommand("Draw",<button className={tool==='draw'?'toolbar-button active':'toolbar-button'} onClick={()=>{setMarkupMode('ink');setTool('draw');setStatus('Draw freehand on the PDF page. Drawing is included in the downloaded PDF.')}}>Draw</button>)}</div>}
+      {showRibbonTool("Highlight",["Home","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Highlight"><StudioIcon name="highlight"/>{ribbonCommand("Highlight",<button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>chooseStudioMarkup('highlight')} >Highlight</button>)}</div>}
+      {showRibbonTool("Underline",["Home","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Underline"><StudioIcon name="underline"/>{ribbonCommand("Underline",<button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>chooseStudioMarkup('underline')} >Underline</button>)}</div>}
+      {showRibbonTool("Strikeout",["Home","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Strikeout"><StudioIcon name="strike"/>{ribbonCommand("Strikeout",<button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>chooseStudioMarkup('strike')} >Strikeout</button>)}</div>}
+      {showRibbonTool("Comment",["Home","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Comment"><StudioIcon name="comment"/>{ribbonCommand("Comment",<button className={tool==='comment'?'toolbar-button active':'toolbar-button'} disabled={!document} onClick={()=>{setCommentDraft('');setTool('comment');setStatus('Comment mode: click the exact position on the PDF page, then enter your note.');}}>Comment</button>)}</div>}
+      {showRibbonTool("Rotate",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Rotate"><StudioIcon name="rotate"/>{ribbonCommand("Rotate",<button className="toolbar-button" disabled={!document||busy} onClick={()=>void rotatePages('current')}>Rotate</button>)}</div>}
+      {!large&&showRibbonTool("Rotate pages",["Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Rotate pages"><StudioIcon name="rotate"/><button className="toolbar-button" disabled={!document||busy} onClick={()=>void rotatePages('custom')}>Rotate pages…</button></div>}
+      {!large&&showRibbonTool("Rotate all",["Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Rotate all"><StudioIcon name="rotate"/><button className="toolbar-button" disabled={!document||busy} onClick={()=>void rotatePages('all')}>Rotate all pages</button></div>}
+      {(!large||browsing)&&showRibbonTool("Insert",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Insert"><StudioIcon name="add"/>{ribbonCommand("Insert",<button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>void appendBlankStudio()} title="Append a blank A4 page; use Reorder to reposition it.">Insert</button>)}</div>}
+      {(!large||browsing)&&showRibbonTool("Delete",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Delete"><StudioIcon name="delete"/>{ribbonCommand("Delete",<button className="toolbar-button" disabled={!document||document.pages<=1||busy} onClick={()=>void deleteCurrentPage()}>Delete</button>)}</div>}
+      {(!large||browsing)&&showRibbonTool("Extract",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Extract"><StudioIcon name="extract"/>{ribbonCommand("Extract",<button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>void splitPdf()} >Extract</button>)}</div>}
+      {(!large||browsing)&&showRibbonTool("Reorder",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Reorder"><StudioIcon name="pages"/>{ribbonCommand("Reorder",<button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>{setShowLeftPanel(true);setActivePanel('pages');setStatus('Drag thumbnails or use Move selected page.');}} >Reorder</button>)}</div>}
+      {(!large||browsing)&&showRibbonTool("Split",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Split"><StudioIcon name="split"/>{ribbonCommand("Split",<button className="toolbar-button" disabled={!document} onClick={()=>void splitPdf()}>Split</button>)}</div>}
+      {(!large||browsing)&&showRibbonTool("Add PDFs",["Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Add PDFs"><StudioIcon name="merge"/>{ribbonCommand("Add PDFs",<label className="toolbar-button merge-file-picker">＋ Add PDFs to merge<input type="file" accept="application/pdf,.pdf" multiple disabled={busy} onChange={event=>{const incoming=Array.from(event.target.files||[]);setMergeFiles(old=>{const seen=new Set(old.map(file=>file.name+'|'+file.size+'|'+file.lastModified));const additions=incoming.filter(file=>{const key=file.name+'|'+file.size+'|'+file.lastModified;if(seen.has(key))return false;seen.add(key);return true;});const next=[...old,...additions];if(next.length>19){setStatus('Maximum 20 PDFs total, including the currently open PDF. Only the first 19 additional PDFs are kept.');return next.slice(0,19);}return next;});event.currentTarget.value='';}} /></label>)}</div>}
+      {(!large||browsing)&&showRibbonTool("Merge",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Merge"><StudioIcon name="merge"/>{ribbonCommand("Merge",<button className="toolbar-button" disabled={!document||mergeFiles.length<1||busy} onClick={()=>void mergePdfs()}>{document && mergeFiles.length > 0 ? 'Merge ' + (mergeFiles.length + 1) + ' PDFs' : 'Merge PDFs'}</button>)}</div>}
+      {showRibbonTool("PDF to Excel",["Convert"])&&<div className="ribbon-item ribbon-icon-item" data-tool="PDF to Excel"><StudioIcon name="convert"/>{ribbonCommand("PDF to Excel",<button className="toolbar-button" disabled={!document||busy} title="Extract PDF text into an Excel workbook" onClick={()=>void convertPdfToOffice('xlsx')}>PDF to Excel</button>)}</div>}
+      {showRibbonTool("PDF to Word",["Convert"])&&<div className="ribbon-item ribbon-icon-item" data-tool="PDF to Word"><StudioIcon name="convert"/>{ribbonCommand("PDF to Word",<button className="toolbar-button" disabled={!document||busy} title="Extract PDF text into an editable Word document" onClick={()=>void convertPdfToOffice('docx')}>PDF to Word</button>)}</div>}
+      {showRibbonTool("OCR all pages",["OCR"])&&<div className="ribbon-item ribbon-icon-item" data-tool="OCR all pages"><StudioIcon name="ocr"/>{ribbonCommand("OCR all pages",<button className="toolbar-button" disabled={!document||busy} onClick={()=>void runOcr()}>{busy?'Processing OCR…':'OCR all pages'}</button>)}</div>}
+      {(!large||browsing)&&showRibbonTool("Continuous scroll",["Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Continuous scroll"><StudioIcon name="pages"/>{ribbonCommand("Continuous scroll",<button className={continuousView?'toolbar-button active':'toolbar-button'} disabled={!document||!continuousUrl} onClick={()=>{setContinuousView(v=>!v);setStatus(continuousView?'Returned to single-page editor.':'Continuous Scroll: full editing tools are available on every page.')}}>▤ {continuousView?'Single-page view':'Continuous scroll · Full editor'}</button>)}</div>}
+      {showRibbonTool("Undo",["Edit","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Undo"><StudioIcon name="undo"/>{ribbonCommand("Undo",<button className="toolbar-button" disabled={!canUndo} onClick={undoEdit}>Undo</button>)}</div>}
+      {showRibbonTool("Redo",["Edit","Annotate"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Redo"><StudioIcon name="redo"/>{ribbonCommand("Redo",<button className="toolbar-button" disabled={!canRedo} onClick={redoEdit}>Redo</button>)}</div>}
       {showRibbonTool("Color",["Edit","Annotate"])&&<div className="ribbon-item" data-tool="Color"><input className="toolbar-color" aria-label="Text colour" type="color" value={fontColor} onChange={e=>{setFontColor(e.target.value);if(selected)updateAnnotation(selected.id,{color:e.target.value})}}/></div>}
       {showRibbonTool("Bold",["Edit"])&&<div className="ribbon-item" data-tool="Bold"><button className={selected?.bold?"toolbar-button active":"toolbar-button"} type="button" disabled={!selected} title="Toggle bold" onClick={()=>selected&&updateAnnotation(selected.id,{bold:!selected.bold})}><b>B</b></button></div>}
       {showRibbonTool("Font size",["Edit"])&&<div className="ribbon-item" data-tool="Font size"><select className="toolbar-select" aria-label="Font size" value={selected?.size||fontSize} onChange={e=>{const v=Number(e.target.value);setFontSize(v);if(selected)updateAnnotation(selected.id,{size:v})}}>{[8,9,10,11,12,14,16,18,20,24,28,32,36,48].map(v=><option key={v} value={v}>{v}px</option>)}</select></div>}
       {showRibbonTool("Remove",["Edit"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Remove"><StudioIcon name="delete"/><button className="toolbar-button" disabled={!selected} onClick={()=>selected&&deleteTextBox(selected.id)}>Remove</button></div>}
-      {showRibbonTool("Page",["Pages"])&&<div className="ribbon-item" data-tool="Page"><label className="toolbar-page">Page <button className="toolbar-button toolbar-page-prev" type="button" title="Previous page" aria-label="Previous page" disabled={!document||page<=1} onClick={()=>navigateToPage(page-1)}>◀</button><input aria-label="Go to page" type="number" min={1} max={document?.pages||1} disabled={!document} value={pageNumberInput} onChange={e=>setPageNumberInput(e.target.value)} onBlur={()=>commitPageNumber()} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();commitPageNumber();e.currentTarget.blur();}}}/> / {document?.pages||'–'}</label></div>}
-      {showRibbonTool("Next page",["Pages"])&&<div className="ribbon-item" data-tool="Next page"><button className="toolbar-button" disabled={!document||page>=(document?.pages||1)} onClick={()=>navigateToPage(page+1)}>▶</button></div>}
-      {showRibbonTool("Protect PDF",["Protect"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Protect PDF"><StudioIcon name="protect"/><button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>setProtectDialog(true)} >Protect PDF</button></div>}
-      {showRibbonTool("Zoom out",["Home","Pages"])&&<div className="ribbon-item" data-tool="Zoom out"><button className="toolbar-button" disabled={!document} onClick={()=>setZoom(z=>Math.max(25,z-10))}>−</button></div>}
-      {showRibbonTool("Zoom",["Home","Pages"])&&<div className="ribbon-item" data-tool="Zoom"><label className="toolbar-zoom-control" title="Type 25–500 and press Enter"><input className="toolbar-zoom-input" aria-label="PDF zoom percentage" type="number" min="25" max="500" step="1" disabled={!document} value={zoomInput} onFocus={()=>setZoomInput(String(Math.round(fitZoom*zoom/100)))} onChange={event=>setZoomInput(event.target.value)} onBlur={()=>{const value=Number(zoomInput);if(Number.isFinite(value)&&value>=25&&value<=500)setZoom(Math.round(value/Math.max(1,fitZoom)*100));else setZoomInput(String(Math.round(fitZoom*zoom/100)));}} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();event.currentTarget.blur();}}}/> <span>%</span></label></div>}
-      {showRibbonTool("Zoom in",["Home","Pages"])&&<div className="ribbon-item" data-tool="Zoom in"><button className="toolbar-button" disabled={!document} onClick={()=>setZoom(z=>Math.min(300,z+10))}>＋</button></div>}
+      {showRibbonTool("Page",["Pages"])&&<div className="ribbon-item" data-tool="Page">{ribbonCommand("Page",<label className="toolbar-page">Page <button className="toolbar-button toolbar-page-prev" type="button" title="Previous page" aria-label="Previous page" disabled={!document||page<=1} onClick={()=>navigateToPage(page-1)}>◀</button><input aria-label="Go to page" type="number" min={1} max={document?.pages||1} disabled={!document} value={pageNumberInput} onChange={e=>setPageNumberInput(e.target.value)} onBlur={()=>commitPageNumber()} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();commitPageNumber();e.currentTarget.blur();}}}/> / {document?.pages||'–'}</label>)}</div>}
+      {showRibbonTool("Next page",["Pages"])&&<div className="ribbon-item" data-tool="Next page">{ribbonCommand("Next page",<button className="toolbar-button" disabled={!document||page>=(document?.pages||1)} onClick={()=>navigateToPage(page+1)}>▶</button>)}</div>}
+      {(!large||browsing)&&showRibbonTool("Protect PDF",["Protect"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Protect PDF"><StudioIcon name="protect"/>{ribbonCommand("Protect PDF",<button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>setProtectDialog(true)} >Protect PDF</button>)}</div>}
+      {showRibbonTool("Zoom out",["Home","Pages"])&&<div className="ribbon-item" data-tool="Zoom out">{ribbonCommand("Zoom out",<button className="toolbar-button" disabled={!document} onClick={()=>setZoom(z=>Math.max(25,z-10))}>−</button>)}</div>}
+      {showRibbonTool("Zoom",["Home","Pages"])&&<div className="ribbon-item" data-tool="Zoom">{ribbonCommand("Zoom",<label className="toolbar-zoom-control" title="Type 25–500 and press Enter"><input className="toolbar-zoom-input" aria-label="PDF zoom percentage" type="number" min="25" max="500" step="1" disabled={!document} value={zoomInput} onFocus={()=>setZoomInput(String(Math.round(fitZoom*zoom/100)))} onChange={event=>setZoomInput(event.target.value)} onBlur={()=>{const value=Number(zoomInput);if(Number.isFinite(value)&&value>=25&&value<=500)setZoom(Math.round(value/Math.max(1,fitZoom)*100));else setZoomInput(String(Math.round(fitZoom*zoom/100)));}} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();event.currentTarget.blur();}}}/> <span>%</span></label>)}</div>}
+      {showRibbonTool("Zoom in",["Home","Pages"])&&<div className="ribbon-item" data-tool="Zoom in">{ribbonCommand("Zoom in",<button className="toolbar-button" disabled={!document} onClick={()=>setZoom(z=>Math.min(300,z+10))}>＋</button>)}</div>}
       {showRibbonTool("Full screen",["Home","Pages","Tools"])&&<div className="ribbon-item"><button className="toolbar-button" title="Toggle full screen" onClick={()=>{if(window.document.fullscreenElement)void window.document.exitFullscreen();else void window.document.documentElement.requestFullscreen().catch(()=>setStatus('Full screen is not supported.'));}}>⛶</button></div>}
       {!isDesktopOffline&&showRibbonTool("Save to cloud",["Tools"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Save to cloud"><StudioIcon name="save"/><button className="toolbar-button" disabled={!document||busy} onClick={()=>void saveToCloud()}>Save to cloud</button></div>}
+      {browsing&&<div className="ribbon-item ribbon-icon-item" data-tool="Document tools"><StudioIcon name="format"/><button type="button" className="toolbar-button" disabled={busy||browsing.locked} onClick={()=>browsing.chooseTools(ribbonTab==='Home'?'Pages':ribbonTab)}>Document tools</button></div>}
       {ribbonTab==='Protect'&&!toolQuery.trim()&&<span className="studio-unavailable">{isDesktopOffline?"AES-256 password protection · local only · up to 100 MiB":"AES-256 password protection · up to 4 MB · server processing"}</span>}
     </nav>
 
+    {browsing?.controls}
     <section className="studio-workspace" style={{gridTemplateColumns:`${showLeftPanel?'116px '+leftPanelWidth+'px 6px ':''}${ocrCompareMode?'minmax(0,1fr) minmax(0,1fr)':'minmax(0,1fr)'}${showRightPanel?' 6px '+rightPanelWidth+'px':''}`}} onWheelCapture={event=>{if(event.ctrlKey||event.metaKey){event.preventDefault();event.stopPropagation();}}}>
       {showLeftPanel && <>
       <aside className="studio-pages">
         <button className={activePanel==='pages'?'side-tab active':'side-tab'} type="button" onClick={()=>setActivePanel('pages')}><StudioIcon name="pages"/><span>Pages</span></button>
         <button className={activePanel==='bookmarks'?'side-tab active':'side-tab'} type="button" disabled={!document} onClick={()=>setActivePanel('bookmarks')}><StudioIcon name="book"/><span>Bookmarks</span></button>
-        <button className={activePanel==='comments'?'side-tab active':'side-tab'} type="button" disabled={!document} onClick={()=>{setActivePanel('comments');}}><StudioIcon name="comment"/><span>Comments</span></button>
+        <button className={activePanel==='comments'?'side-tab active':'side-tab'} type="button" disabled={!document&&!browsing} onClick={browsing?()=>{void startPageEdit('Comments')}:()=>{setActivePanel('comments');}}><StudioIcon name="comment"/><span>Comments</span></button>
         <button className={activePanel==='forms'?'side-tab active':'side-tab'} type="button" disabled={!document} onClick={()=>{setActivePanel('forms');void refreshStudioForms();}}><StudioIcon name="form"/><span>Forms</span></button>
         <button className={activePanel==='attachments'?'side-tab active':'side-tab'} type="button" disabled={!document} onClick={()=>{setActivePanel('attachments');void refreshStudioAttachments();}}><StudioIcon name="attachment"/><span>Attachments</span></button>
         <button className={activePanel==='outline'?'side-tab active':'side-tab'} type="button" disabled={!document} onClick={()=>setActivePanel('outline')}><StudioIcon name="pages"/><span>Outline</span></button>
-        <button className={activePanel==='search'?'side-tab active':'side-tab'} type="button" disabled={!document} onClick={()=>setActivePanel('search')}><StudioIcon name="search"/><span>Search</span></button>
-        <button className={activePanel==='history'?'side-tab active':'side-tab'} type="button" disabled={!document} onClick={()=>setActivePanel('history')}><StudioIcon name="history"/><span>History</span></button>
-        <button className={activePanel==='ocr'?'side-tab active':'side-tab'} type="button" disabled={!document} onClick={()=>setActivePanel('ocr')}><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M7 9h10v6H7zM9 12h6"/></svg><span>OCR</span></button>
+        <button className={activePanel==='search'?'side-tab active':'side-tab'} type="button" disabled={!document&&!browsing} onClick={browsing?()=>{browsing.chooseTools('Tools')}:()=>setActivePanel('search')}><StudioIcon name="search"/><span>Search</span></button>
+        <button className={activePanel==='history'?'side-tab active':'side-tab'} type="button" disabled={!document&&!browsing} onClick={browsing?()=>{setActivePanel('history')}:()=>setActivePanel('history')}><StudioIcon name="history"/><span>History</span></button>
+        <button className={activePanel==='ocr'?'side-tab active':'side-tab'} type="button" disabled={!document&&!browsing} onClick={browsing?()=>{browsing.chooseTools('OCR')}:()=>setActivePanel('ocr')}><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M7 9h10v6H7zM9 12h6"/></svg><span>OCR</span></button>
         <button className={activePanel==='settings'?'side-tab active':'side-tab'} type="button" disabled={false} onClick={()=>{setActivePanel('settings');}}><StudioIcon name="settings"/><span>Settings</span></button>
       </aside>
 
-      <aside className="studio-thumbnails" aria-label="PDF navigation panel"><div className="panel-heading-control"><b>{activePanel==='pages'?'Pages ('+(document?.pages||0)+')':activePanel[0].toUpperCase()+activePanel.slice(1)}</b><button className="panel-inline-toggle" type="button" title="Hide left panel" aria-label="Hide left panel" onClick={()=>setShowLeftPanel(false)}>◧</button></div>
-        {activePanel==='pages' && (document ? <div className="page-mini-list"><div style={{display:'flex',flexDirection:'column',gap:6,padding:'9px',borderBottom:'1px solid #e2e8f0',background:'#f8fafc'}}><b style={{fontSize:11,color:'#334155'}}>Move selected page</b><div style={{display:'flex',alignItems:'center',gap:6,fontSize:11}}><span style={{whiteSpace:'nowrap'}}>Page {page} to</span><input aria-label="Move selected page to position" type="number" min={1} max={document.pages} value={moveDestinationInput} onChange={event=>setMoveDestinationInput(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'){const destination=Number(moveDestinationInput);if(Number.isInteger(destination)&&destination>=1&&destination<=document.pages&&destination!==page)void movePageToPosition(page,destination);else setStatus('Enter a different destination page between 1 and '+document.pages+'.');}}} style={{width:58,minWidth:0,padding:'5px',border:'1px solid #cbd5e1',borderRadius:5,fontSize:12}}/><button type="button" disabled={busy||!Number.isInteger(Number(moveDestinationInput))||Number(moveDestinationInput)<1||Number(moveDestinationInput)>document.pages||Number(moveDestinationInput)===page} onClick={()=>void movePageToPosition(page,Number(moveDestinationInput))} style={{flex:1,padding:'6px 8px',border:0,borderRadius:5,background:'#2563eb',color:'#fff',fontSize:11,fontWeight:600,cursor:'pointer'}}>Move page</button></div><small style={{fontSize:10,color:'#64748b'}}>Drop a PDF on a thumbnail’s upper half to insert above, or lower half to insert below. Drag thumbnails to reorder.</small></div>{Array.from({length:document.pages},(_,index)=><div key={index+1} className={'page-mini-wrap'+(pdfDropTarget?.page===index+1?' pdf-insert-'+pdfDropTarget.side:'')} draggable={!busy} onDragStart={event=>{if(busy){event.preventDefault();return;}pageDragRef.current=index+1;event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',String(index+1));}} onDragOver={event=>{const external=Array.from(event.dataTransfer.types).includes('Files');if(!external&&!pageDragRef.current)return;event.preventDefault();event.stopPropagation();if(busy){event.dataTransfer.dropEffect='none';return;}if(external){event.dataTransfer.dropEffect='copy';const rect=event.currentTarget.getBoundingClientRect();const side=event.clientY<rect.top+rect.height/2?'above':'below';setPdfDropTarget(old=>old?.page===index+1&&old.side===side?old:{page:index+1,side});}else event.dataTransfer.dropEffect='move';}} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setPdfDropTarget(old=>old?.page===index+1?null:old);}} onDrop={event=>{event.preventDefault();event.stopPropagation();setPdfDropTarget(null);const files=Array.from(event.dataTransfer.files);if(files.length){pageDragRef.current=null;const rect=event.currentTarget.getBoundingClientRect();void insertDroppedPdfs(files,index+1,event.clientY<rect.top+rect.height/2?'above':'below');return;}const from=pageDragRef.current;pageDragRef.current=null;if(from&&from!==index+1&&!busy)void movePageToPosition(from,index+1);}} onDragEnd={()=>{pageDragRef.current=null;setPdfDropTarget(null);}} title="Drop a PDF on the upper half to insert before this page, or lower half to insert after. Drag a thumbnail to reorder."><button className={page===index+1?'page-mini active':'page-mini'} onContextMenu={event=>{event.preventDefault();setPageContextMenu({x:event.clientX,y:event.clientY,page:index+1});}} onClick={()=>navigateToPage(index+1)}><span className="page-mini-preview"><canvas aria-label={'Preview of PDF page '+(index+1)} ref={node=>{if(node)thumbnailCanvasRefs.current.set(index+1,node);else thumbnailCanvasRefs.current.delete(index+1);}}/></span><b>{index+1}</b></button><div className="page-order-controls"><button type="button" title="Move page up" aria-label={'Move page '+(index+1)+' up'} disabled={busy||index===0} onClick={()=>void movePageToPosition(index+1,index)}>↑</button><button type="button" title="Move page down" aria-label={'Move page '+(index+1)+' down'} disabled={busy||index===document.pages-1} onClick={()=>void movePageToPosition(index+1,index+2)}>↓</button></div></div>)}<small>{document.pages} page(s) · Drop PDF files above/below a thumbnail to insert pages; drag existing thumbnails to reorder.</small></div> : <div className="thumbnail-empty"><StudioIcon name="pages" size={34}/><p>No PDF open</p><small>Page previews appear here.</small></div>)}
+      <aside className="studio-thumbnails" aria-label="PDF navigation panel"><div className="panel-heading-control"><b>{activePanel==='pages'?'Pages ('+(browsing?.count||document?.pages||0)+')':activePanel[0].toUpperCase()+activePanel.slice(1)}</b><button className="panel-inline-toggle" type="button" title="Hide left panel" aria-label="Hide left panel" onClick={()=>setShowLeftPanel(false)}>◧</button></div>
+        {activePanel==='pages' && browsing?.thumbnails}
+        {activePanel==='pages' && !browsing && (document ? <div className="page-mini-list"><div style={{display:'flex',flexDirection:'column',gap:6,padding:'9px',borderBottom:'1px solid #e2e8f0',background:'#f8fafc'}}><b style={{fontSize:11,color:'#334155'}}>Move selected page</b><div style={{display:'flex',alignItems:'center',gap:6,fontSize:11}}><span style={{whiteSpace:'nowrap'}}>Page {page} to</span><input aria-label="Move selected page to position" type="number" min={1} max={document.pages} value={moveDestinationInput} onChange={event=>setMoveDestinationInput(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'){const destination=Number(moveDestinationInput);if(Number.isInteger(destination)&&destination>=1&&destination<=document.pages&&destination!==page)void movePageToPosition(page,destination);else setStatus('Enter a different destination page between 1 and '+document.pages+'.');}}} style={{width:58,minWidth:0,padding:'5px',border:'1px solid #cbd5e1',borderRadius:5,fontSize:12}}/><button type="button" disabled={busy||!Number.isInteger(Number(moveDestinationInput))||Number(moveDestinationInput)<1||Number(moveDestinationInput)>document.pages||Number(moveDestinationInput)===page} onClick={()=>void movePageToPosition(page,Number(moveDestinationInput))} style={{flex:1,padding:'6px 8px',border:0,borderRadius:5,background:'#2563eb',color:'#fff',fontSize:11,fontWeight:600,cursor:'pointer'}}>Move page</button></div><small style={{fontSize:10,color:'#64748b'}}>Drop a PDF on a thumbnail’s upper half to insert above, or lower half to insert below. Drag thumbnails to reorder.</small></div>{Array.from({length:document.pages},(_,index)=><div key={index+1} className={'page-mini-wrap'+(pdfDropTarget?.page===index+1?' pdf-insert-'+pdfDropTarget.side:'')} draggable={!busy} onDragStart={event=>{if(busy){event.preventDefault();return;}pageDragRef.current=index+1;event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',String(index+1));}} onDragOver={event=>{const external=Array.from(event.dataTransfer.types).includes('Files');if(!external&&!pageDragRef.current)return;event.preventDefault();event.stopPropagation();if(busy){event.dataTransfer.dropEffect='none';return;}if(external){event.dataTransfer.dropEffect='copy';const rect=event.currentTarget.getBoundingClientRect();const side=event.clientY<rect.top+rect.height/2?'above':'below';setPdfDropTarget(old=>old?.page===index+1&&old.side===side?old:{page:index+1,side});}else event.dataTransfer.dropEffect='move';}} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setPdfDropTarget(old=>old?.page===index+1?null:old);}} onDrop={event=>{event.preventDefault();event.stopPropagation();setPdfDropTarget(null);const files=Array.from(event.dataTransfer.files);if(files.length){pageDragRef.current=null;const rect=event.currentTarget.getBoundingClientRect();void insertDroppedPdfs(files,index+1,event.clientY<rect.top+rect.height/2?'above':'below');return;}const from=pageDragRef.current;pageDragRef.current=null;if(from&&from!==index+1&&!busy)void movePageToPosition(from,index+1);}} onDragEnd={()=>{pageDragRef.current=null;setPdfDropTarget(null);}} title="Drop a PDF on the upper half to insert before this page, or lower half to insert after. Drag a thumbnail to reorder."><button className={page===index+1?'page-mini active':'page-mini'} onContextMenu={event=>{event.preventDefault();setPageContextMenu({x:event.clientX,y:event.clientY,page:index+1});}} onClick={()=>navigateToPage(index+1)}><span className="page-mini-preview"><canvas aria-label={'Preview of PDF page '+(index+1)} ref={node=>{if(node)thumbnailCanvasRefs.current.set(index+1,node);else thumbnailCanvasRefs.current.delete(index+1);}}/></span><b>{index+1}</b></button><div className="page-order-controls"><button type="button" title="Move page up" aria-label={'Move page '+(index+1)+' up'} disabled={busy||index===0} onClick={()=>void movePageToPosition(index+1,index)}>↑</button><button type="button" title="Move page down" aria-label={'Move page '+(index+1)+' down'} disabled={busy||index===document.pages-1} onClick={()=>void movePageToPosition(index+1,index+2)}>↓</button></div></div>)}<small>{document.pages} page(s) · Drop PDF files above/below a thumbnail to insert pages; drag existing thumbnails to reorder.</small></div> : <div className="thumbnail-empty"><StudioIcon name="pages" size={34}/><p>No PDF open</p><small>Page previews appear here.</small></div>)}
         {pageContextMenu && <div style={{position:'fixed',left:Math.min(pageContextMenu.x,window.innerWidth-220),top:Math.min(pageContextMenu.y,window.innerHeight-150),zIndex:1000,background:'#fff',border:'1px solid #cbd5e1',boxShadow:'0 8px 24px rgba(15,23,42,.18)',borderRadius:8,padding:10,width:205}} onContextMenu={e=>e.preventDefault()}>
           <b style={{display:'block',fontSize:12,marginBottom:8}}>Page {pageContextMenu.page}</b>
           <button type="button" style={{width:'100%',padding:7,marginBottom:6}} onClick={()=>{const from=pageContextMenu.page;setPageContextMenu(null);const raw=window.prompt('Place selected page '+from+' BEFORE which page number? Enter 1-'+(document?.pages||1)+'.',''+Math.max(1,from-1));if(raw===null)return;const before=Number(raw);if(!Number.isInteger(before)||before<1||before>(document?.pages||0)){setStatus('Enter a valid page number.');return;}if(from===before){setStatus('The selected page is already that page. Choose another page.');return;}const destination=from<before?before-1:before;void movePageToPosition(from,destination);}}>↑ Move before page number…</button>
@@ -5392,6 +5555,10 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: (prepared?: PreparedNativ
       {!showLeftPanel&&<button className="panel-restore left" type="button" title="Show left panel" aria-label="Show left panel" onClick={()=>setShowLeftPanel(true)}>▤</button>}
       {ocrCompareMode && document && <OcrOriginalPane file={document.file} page={page} onClose={()=>setOcrCompareMode(false)}/>}
       <article className="studio-viewer">
+        {browsing ? <>
+          <div className="large-sheet" style={{pointerEvents:busy?'none':undefined}}>{browsing.surface}</div>
+          <div className="large-navigation" style={{pointerEvents:busy?'none':undefined}}>{browsing.navigation}</div>
+        </> : <>
         <div className={'studio-scroll'+(tool==='select'?' pan-mode':'')+(isPanning?' is-panning':'')} onDragOver={event=>{if(!document&&Array.from(event.dataTransfer.types||[]).includes('Files')){event.preventDefault();event.dataTransfer.dropEffect='copy';}}} onDrop={event=>{if(!document&&event.dataTransfer.files?.length){event.preventDefault();event.stopPropagation();const file=Array.from(event.dataTransfer.files).find(item=>item.type==='application/pdf'||item.name.toLowerCase().endsWith('.pdf'));if(file){void openPdf(file);}else{setStatus('Please drop a PDF file.');}}}} onPointerDownCapture={beginPagePan} onPointerMoveCapture={movePagePan} onPointerUpCapture={endPagePan} onPointerCancelCapture={endPagePan} onScroll={syncPageFromContinuousScroll} onWheelCapture={event=>{if(event.ctrlKey||event.metaKey){event.preventDefault();event.stopPropagation();setZoom(value=>Math.max(25,Math.min(300,value+(event.deltaY<0?10:-10))));}}}>
           {document ? (continuousView && continuousUrl ? <div className="page-scroll continuous-pages" ref={stageRef} style={{transform:'translate3d('+panOffset.x+'px,'+panOffset.y+'px,0)'}} onScroll={syncPageFromContinuousScroll}>{Array.from({length:document.pages},(_,idx)=>{const pageNo=idx+1;return <div key={pageNo} className="continuous-page-wrap"><div className="continuous-page-stage" data-page={pageNo} style={{cursor:tool==='whiteout'?WHITEOUT_CURSOR:tool==='erase'?ERASER_CURSOR:undefined}} onPointerDown={beginDrawing} onPointerMove={continueDrawing} onPointerUp={()=>{finishFormatPainterSourceSelection();finishDrawing();}} onPointerCancel={()=>{finishFormatPainterSourceSelection();finishDrawing();}} onContextMenu={event=>{event.preventDefault();const point=normalizedPoint(event);if(!point)return;const rect=event.currentTarget.getBoundingClientRect();const target=event.target as HTMLElement;const hitEl=target.closest('[data-source-hit-id]') as HTMLElement|null;const hit=(hitEl?continuousHits.find(h=>h.id===hitEl.getAttribute('data-source-hit-id')):null)||continuousHits.find(h=>h.page===pageNo&&point.x>=h.x&&point.x<=h.x+h.w&&point.y>=h.y&&point.y<=h.y+h.h)||null;const annotationEl=target.closest('.pdf-annotation') as HTMLElement|null;const annotation=(annotationEl?annotations.find(a=>a.id===annotationEl.getAttribute('data-annotation-id')):null)||annotations.find(a=>a.page===pageNo&&point.x>=a.x&&point.x<=a.x+a.w&&point.y>=a.y&&point.y<=a.y+a.h)||null;setPage(pageNo);setContextMenu({x:event.clientX-rect.left,y:event.clientY-rect.top,hit,annotation,point});}} onClick={event=>{if(contextMenu){setContextMenu(null);return;}if((event.target as HTMLElement).closest('.pdf-annotation,button,textarea,input'))return;const point=normalizedPoint(event);if(!point)return;if(tool==='text'){const id=crypto.randomUUID();setAnnotations(old=>[...old,{id,page:pageNo,text:'Type here',x:point.x,y:point.y,w:.34,h:.12,font,size:fontSize,color:fontColor,styleId:activeStyle.id,bold:activeStyle.bold,italic:activeStyle.italic,underline:activeStyle.underline,align:activeStyle.align}]);setSelectedId(id);setPage(pageNo);setTool('edit');}else if(tool==='comment'){setPage(pageNo);addCommentAt(point,pageNo);}else if(tool==='edit'){const hit=continuousHits.filter(item=>item.page===pageNo).map(item=>{const dx=point.x<item.x?item.x-point.x:point.x>item.x+item.w?point.x-(item.x+item.w):0;const dy=point.y<item.y?item.y-point.y:point.y>item.y+item.h?point.y-(item.y+item.h):0;return {item,distance:Math.hypot(dx,dy)};}).filter(entry=>entry.distance<=.012).sort((a,b)=>a.distance-b.distance)[0]?.item;if(hit){setPage(pageNo);editExistingText(hit);}}}}><canvas ref={node=>{if(node)continuousCanvasRefs.current.set(pageNo,node);else continuousCanvasRefs.current.delete(pageNo);}}/><svg className="freehand-layer" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-label="Freehand drawing overlay" style={{position:'absolute',inset:0,width:'100%',height:'100%',pointerEvents:'none',overflow:'visible'}}>{strokes.filter(stroke=>stroke.page===pageNo).map(stroke=><polyline key={stroke.id} points={stroke.points.map(p=>(p.x*1000)+','+(p.y*1000)).join(' ')} fill="none" stroke={stroke.color} strokeOpacity={stroke.opacity??1} strokeWidth={stroke.width*1.6} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke"/>)}</svg>{searchHighlights.filter(hit=>hit.page===pageNo).map(hit=><div key={hit.id} className="pdf-search-highlight" style={{position:'absolute',left:(hit.x*100)+'%',top:(hit.y*100)+'%',width:(hit.w*100)+'%',height:(hit.h*100)+'%',background:'rgba(255,220,0,.48)',outline:'1px solid rgba(220,150,0,.9)',pointerEvents:'none',zIndex:8}}/>)}{(tool==='edit'||tool==='select'||tool==='select-text')&&continuousHits.filter(hit=>hit.page===pageNo&&!annotations.some(a=>a.sourceHitId===hit.id)).map(hit=><span key={hit.id} className="source-text-hit" data-source-hit-id={hit.id} style={{position:'absolute',left:(hit.x*100)+'%',top:(hit.y*100)+'%',width:(hit.w*100)+'%',height:(hit.h*100)+'%',zIndex:9,pointerEvents:'auto',background:(formatPainterSourceHit?.id===hit.id||formatPainterSourceHit?.id.includes(hit.id))?'rgba(59,130,246,.28)':'transparent',outline:(formatPainterSourceHit?.id===hit.id||formatPainterSourceHit?.id.includes(hit.id))?'1px solid rgba(37,99,235,.85)':'none',border:0,padding:0,cursor:tool==='select-text'?'text':'text',color:tool==='select-text'?'rgba(0,0,0,0.01)':'transparent',userSelect:tool==='select-text'?'text':'none',WebkitUserSelect:tool==='select-text'?'text':'none',whiteSpace:'pre-wrap',touchAction:tool==='select-text'?'auto':'none'}} title={'Original text: '+hit.text+' | Size: '+hit.fontSize.toFixed(1)+' pt | Font: '+(hit.fontFamily||hit.fontName||(hit.id.startsWith('ocr-')?'OCR – font not embedded in scan':'Unknown'))+' | Style: '+(hit.bold?'Bold':'Regular')+(hit.italic?' Italic':'')+' | Click to edit'} onPointerDown={e=>{if(tool==='select-text'){e.stopPropagation();return;}if(formatPainterActive){e.stopPropagation();}else if(tool==='select'||tool==='edit'){beginFormatPainterSourceSelection(hit,e);}else e.stopPropagation();}} onPointerEnter={e=>extendFormatPainterSourceSelection(hit,e)} onClick={e=>{e.stopPropagation();if(tool==='select-text'){return;}if(formatPainterActive){applyFormatPainterToHit(hit);return;}if(tool==='select'){if(formatPainterDidDragRef.current){formatPainterDidDragRef.current=false;return;}setFormatPainterSourceHit(hit);setEditingTextId(null);setPage(pageNo);setStatus('Source text selected. Click Format Painter, then click the destination text.');}else if(tool==='edit'){if(formatPainterDidDragRef.current){formatPainterDidDragRef.current=false;return;}if(window.getSelection()?.toString().trim())return;setPage(pageNo);editExistingText(hit);}}}>{hit.text}</span>) }{annotations.filter(a=>a.page===pageNo&&a.coverOriginal&&a.sourceRect).map(renderSourceMasks)}{annotations.filter(a=>a.page===pageNo&&!a.deletedOriginal).map(a=>a.kind==='whiteout' ? <div key={a.id} data-annotation-id={a.id} className={'pdf-annotation pdf-whiteout '+(selectedId===a.id?'selected':'')} title="Whiteout area" onClick={e=>{e.stopPropagation();setSelectedId(a.id);}} style={{position:'absolute',left:(a.x*100)+'%',top:(a.y*100)+'%',width:(a.w*100)+'%',height:(a.h*100)+'%',background:'#fff',border:selectedId===a.id?'1px dashed #2878d0':'1px solid transparent',boxSizing:'border-box',zIndex:10,cursor:'pointer',pointerEvents:tool==='text'?'none':'auto'}}/> : <div key={a.id} data-annotation-id={a.id} className={'pdf-annotation '+(selectedId===a.id?'selected':'')+(a.sourceHitId?' source-text-edit'+(a.coverOriginal?' covered-original':''):'')} title={'Edited text: '+(a.text||'(empty)')+' | Size: '+a.size.toFixed(1)+' pt | Font: '+(a.sourceFontFamily||a.sourceFontName||a.font||'Unknown')+' | Weight: '+(a.bold?'Bold':'Regular')+(a.italic?' Italic':'')+(a.sourceHitId?' | Original: '+(a.originalText||'')+' | Original size/style: '+(a.sourceFontSize??a.size).toFixed(1)+' pt, '+(a.bold?'Bold':'Regular')+(a.italic?' Italic':''):'')} style={{left:(a.x*100)+'%',top:(a.y*100)+'%',width:(a.w*100)+'%',height:(a.h*100)+'%',zIndex:12,cursor:tool==='select'?'grab':'default',touchAction:tool==='select'?'none':'auto',userSelect:tool==='select'?'none':'auto',fontFamily:a.font,fontSize:(a.size*(pageMetricsRef.current.get(pageNo)?.scale||fitZoom*zoom/10000))+'px',color:a.color,fontWeight:a.bold?'700':'400',fontStyle:a.italic?'italic':'normal',textDecoration:[a.underline?'underline':'',a.strikeout?'line-through':''].filter(Boolean).join(' ')||'none',textAlign:a.align||'left','--source-mask-color':a.maskColor||'#ffffff'} as React.CSSProperties} onPointerDownCapture={e=>{if(tool==='select'&&!formatPainterActive)beginMove(e,a);}} onClick={e=>{e.stopPropagation();setPage(pageNo);if(formatPainterActive){applyFormatPainter(a);return;}setSelectedId(a.id);if(tool==='select'){setEditingTextId(null);setFormatPainterSourceHit(null);}else{setEditingTextId(a.id);setFormatPainterSourceHit(null);setTool('edit');}}}>{a.kind==='image'&&a.imageData&&<img src={a.imageData} alt="Pasted image" draggable={false} style={{position:'absolute',inset:0,width:'100%',height:'100%',objectFit:'contain',pointerEvents:'none',zIndex:2}}/>}{a.kind==='image'&&selectedId===a.id&&<button type="button" title="Drag the four corner handles to crop this image" onPointerDown={e=>{e.preventDefault();e.stopPropagation();}} onClick={e=>{e.preventDefault();e.stopPropagation();openImageCrop(a);}} style={{position:'absolute',top:-27,left:0,zIndex:50,padding:'3px 9px',border:'1px solid #2878d0',borderRadius:5,background:'#fff',color:'#1d4ed8',fontSize:11,fontWeight:600,cursor:'pointer',whiteSpace:'nowrap'}}>✂ Crop Image</button>}<div className={"annotation-drag-strip"+(tool==="select"?" move-enabled":"")} role="button" aria-label="Drag text box to move" title="Drag here to move this text box" onPointerDown={event=>{if(tool==='select'&&event.button===0&&!formatPainterActive)beginMove(event,a);}}/>{editingTextId===a.id ? <textarea autoFocus value={a.text} readOnly={tool!=='edit'} onChange={e=>updateAnnotation(a.id,{text:e.target.value})} onKeyDown={e=>{if(e.key===" "||e.key==="Backspace"){e.stopPropagation();}}} onBlur={e=>updateAnnotation(a.id,{text:e.currentTarget.value})} onPointerDown={e=>{if(tool!=='edit'&&e.button===0)beginMove(e,a)}} onFocus={e=>{if(a.coverOriginal)e.currentTarget.select();}} aria-label="Editable PDF text box" style={{display:'block',width:'100%',height:'100%',boxSizing:'border-box',margin:0,padding:0,border:selectedId===a.id?'1px solid #2878d0':'1px solid transparent',outline:'none',background:'transparent',color:a.color,fontFamily:a.font,fontSize:'inherit',fontWeight:a.bold?'700':'400',fontStyle:a.italic?'italic':'normal',textDecoration:[a.underline?'underline':'',a.strikeout?'line-through':''].filter(Boolean).join(' ')||'none',textAlign:a.align||'left',lineHeight:String(a.lineSpacing??1.18),opacity:a.opacity??1,resize:'none',overflow:'hidden',whiteSpace:'pre'}}/> : <div className="committed-text" style={{display:'block',width:'100%',height:'100%',whiteSpace:'pre-wrap',overflow:'hidden',overflowWrap:'anywhere',background:'transparent',color:a.color,fontFamily:a.font,fontSize:'inherit',fontWeight:a.bold?'700':'400',fontStyle:a.italic?'italic':'normal',textDecoration:[a.underline?'underline':'',a.strikeout?'line-through':''].filter(Boolean).join(' ')||'none',textAlign:a.align||'left',lineHeight:String(a.lineSpacing??1.18),opacity:a.opacity??1,verticalAlign:'top'}}>{a.text}</div>}{editingTextId===a.id && (['n','s','e','w','ne','nw','se','sw'] as const).map(edge=><button key={edge} type="button" aria-label={'Resize text box '+edge} className={'resize-handle resize-'+edge} onPointerDown={event=>beginResize(event,a,edge)}/>)}{editingTextId===a.id && <button type="button" aria-label="Fit text box to its text" title="Resize this box to fit its text" onPointerDown={e=>{e.preventDefault();e.stopPropagation();}} onClick={e=>{e.preventDefault();e.stopPropagation();fitSelectedBoxToText();}} style={{position:'absolute',top:-23,right:0,zIndex:40,padding:'2px 7px',border:'1px solid #2878d0',borderRadius:4,background:'#fff',color:'#1d4ed8',fontSize:10,fontWeight:600,lineHeight:'14px',cursor:'pointer',whiteSpace:'nowrap'}}>Fit to text</button>}{editingTextId===a.id && <button type="button" className="text-edit-done" onClick={e=>{e.stopPropagation();const liveText=e.currentTarget.parentElement?.querySelector('textarea')?.value??a.text;finishTextEdit(a,liveText);}}>Done</button>}{editingTextId===a.id && <span className="resize-label">Drag to resize</span>}</div>)}{whiteoutDraft && tool==='whiteout' && whiteoutDragRef.current?.page===pageNo && <div className="pdf-whiteout-draft" style={{position:'absolute',left:(whiteoutDraft.x*100)+'%',top:(whiteoutDraft.y*100)+'%',width:(whiteoutDraft.w*100)+'%',height:(whiteoutDraft.h*100)+'%',background:'#fff',border:'1px dashed #2878d0',pointerEvents:'none',zIndex:20}}/>}{<svg className="comment-connectors" viewBox="0 0 1000 1000" preserveAspectRatio="none" style={{position:'absolute',inset:0,width:'100%',height:'100%',pointerEvents:'none',overflow:'visible',zIndex:11}}>{comments.filter(c=>c.page===pageNo).map(c=>{const bx=(c.boxX??Math.min(.74,Math.max(.02,c.x+.02)))*1000;const by=(c.boxY??Math.min(.88,Math.max(.02,c.y+.01)))*1000;const d='M '+(c.x*1000)+' '+(c.y*1000)+' L '+(bx+120)+' '+(by+35);return <g key={c.id}><path d={d} stroke="#d28b27" strokeOpacity="0.001" strokeWidth="24" fill="none" style={{pointerEvents:'stroke',cursor:'grab',touchAction:'none'}} onPointerDown={e=>beginConnectorMove(e,c)} aria-label="Drag comment connector"/><path d={d} stroke="#d28b27" strokeWidth="2.4" fill="none" strokeDasharray="6 5" style={{pointerEvents:'none'}}/><circle cx={c.x*1000} cy={c.y*1000} r="8" fill="#d28b27" stroke="#fff" strokeWidth="3" style={{pointerEvents:'none'}}/></g>})}</svg>}{comments.filter(c=>c.page===pageNo).map((c,i)=><div key={c.id} className={'comment-note '+(selectedCommentId===c.id?'selected-comment':'')} style={{'--comment-x':((c.boxX??Math.min(.74,Math.max(.02,c.x+.02)))*100)+'%','--comment-y':((c.boxY??Math.min(.88,Math.max(.02,c.y+.01)))*100)+'%',background:c.boxColor||'#fff7d6',color:c.textColor||'#222222',fontFamily:c.fontFamily||'Helvetica',fontSize:(c.fontSize||11)+'px',fontWeight:c.bold?'700':'400',fontStyle:c.italic?'italic':'normal',outline:selectedCommentId===c.id?'2px solid #2878d0':'none',touchAction:'none',userSelect:'none'} as React.CSSProperties} onClick={e=>{e.stopPropagation();setSelectedCommentId(c.id);setSelectedId(null);}} onPointerDown={e=>beginCommentMove(e,c)} title="Drag anywhere on this comment box to move it"><b className="comment-drag-handle">Comment {i+1} · Page {pageNo} <span>↕ Move</span></b><span>{c.text}</span><button type="button" className="comment-delete-button" aria-label="Delete comment" title="Delete comment" style={{position:'absolute',right:6,top:6,zIndex:50,display:'inline-flex',alignItems:'center',justifyContent:'center',minWidth:24,height:24,padding:'2px 7px',border:'1px solid #dc2626',borderRadius:5,background:'#fff',color:'#b91c1c',fontSize:11,fontWeight:700,cursor:'pointer',pointerEvents:'auto',touchAction:'manipulation'}} onPointerDown={e=>{e.preventDefault();e.stopPropagation();}} onMouseDown={e=>{e.preventDefault();e.stopPropagation();}} onClick={e=>{e.preventDefault();e.stopPropagation();setComments(old=>old.filter(v=>v.id!==c.id));setSelectedCommentId(old=>old===c.id?null:old);setStatus('Comment deleted.');}}>Delete</button></div>)}{contextMenu&&page===pageNo&&<div className="pdf-context-menu" style={{left:Math.max(8,contextMenu.x),top:Math.max(8,contextMenu.y)}} onClick={e=>e.stopPropagation()}>{tool!=='select'&&(contextMenu.annotation||contextMenu.hit)&&<button type="button" onClick={()=>{const hit=contextMenu.hit;const ann=contextMenu.annotation;setContextMenu(null);setPage(pageNo);if(ann){setSelectedId(ann.id);setEditingTextId(ann.id);setTool('edit');}else if(hit)editExistingText(hit);}}>✎ Edit Text</button>}{tool!=='select'&&<button type="button" onClick={()=>{const point=contextMenu.point;setContextMenu(null);setPage(pageNo);const id=crypto.randomUUID();setAnnotations(old=>[...old,{id,page:pageNo,text:'Type here',x:point.x,y:point.y,w:.34,h:.12,font,size:fontSize,color:fontColor,styleId:activeStyle.id,bold:activeStyle.bold,italic:activeStyle.italic,underline:activeStyle.underline,align:activeStyle.align}]);setSelectedId(id);setEditingTextId(id);setTool('edit');}}>T Add Text</button>}<button type="button" onClick={()=>{const point=contextMenu.point;setContextMenu(null);setPage(pageNo);addCommentAt(point,pageNo);}}>▤ Add Comment</button>{contextMenu.annotation&&<><button type="button" onClick={()=>{copiedAnnotationRef.current={...contextMenu.annotation!};setSelectedId(contextMenu.annotation!.id);setContextMenu(null);setStatus('Text box copied. Press Ctrl+V to paste.');}}>▣ Copy</button><button type="button" disabled={!copiedAnnotationRef.current} onClick={()=>{const point=contextMenu.point;setContextMenu(null);pasteCopiedAnnotation(point);}}>▣ Paste</button><button type="button" onClick={()=>{const id=contextMenu.annotation!.id;deleteTextBox(id);}}>⌫ Delete Text</button></>}{contextMenu.hit&&<button type="button" onClick={()=>{const hit=contextMenu.hit!;setContextMenu(null);markNativeTextDeleted(hit);}}>⌫ Delete Original Text</button>}<button type="button" onClick={()=>setContextMenu(null)}>Cancel</button></div>}</div></div>})}</div> : <div className="page-scroll" ref={stageRef}><div className="pdf-page-stage" style={{transform:'translate3d('+panOffset.x+'px,'+panOffset.y+'px,0)',cursor:tool==='whiteout'?WHITEOUT_CURSOR:tool==='erase'?ERASER_CURSOR:undefined}} onContextMenu={event=>{event.preventDefault();const point=normalizedPoint(event);if(!point)return;const target=event.target as HTMLElement;const annotationEl=target.closest('.pdf-annotation') as HTMLElement|null;const annotation=(annotationEl?annotations.find(a=>a.id===annotationEl.getAttribute('data-annotation-id')):null)||annotations.find(a=>a.page===page&&point.x>=a.x&&point.x<=a.x+a.w&&point.y>=a.y&&point.y<=a.y+a.h)||null;const hitEl=target.closest('[data-source-hit-id]') as HTMLElement|null;const hit=(hitEl?textHits.find(h=>h.id===hitEl.getAttribute('data-source-hit-id')):null)||textHits.find(h=>h.page===page&&point.x>=h.x&&point.x<=h.x+h.w&&point.y>=h.y&&point.y<=h.y+h.h)||null;const rect=event.currentTarget.getBoundingClientRect();setContextMenu({x:event.clientX-rect.left,y:event.clientY-rect.top,hit,annotation,point});}} onClick={handleStageClick} onPointerDown={beginDrawing} onPointerMove={continueDrawing} onPointerUp={()=>{finishFormatPainterSourceSelection();finishDrawing();}} onPointerCancel={()=>{finishFormatPainterSourceSelection();finishDrawing();}}>
             <canvas ref={canvasRef}/>{searchHighlights.filter(hit=>hit.page===page).map(hit=><div key={hit.id} className="pdf-search-highlight" style={{position:'absolute',left:(hit.x*100)+'%',top:(hit.y*100)+'%',width:(hit.w*100)+'%',height:(hit.h*100)+'%',background:'rgba(255,220,0,.48)',outline:'1px solid rgba(220,150,0,.9)',pointerEvents:'none',zIndex:8}}/>)}
@@ -5416,6 +5583,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: (prepared?: PreparedNativ
           </div>}
         </div>
         <div className="studio-statusbar"><span>{status || (document?'Page '+page+' of '+document.pages:'Ready')}</span>{downloadFallback&&<a className="download-retry-link" href={downloadFallback.url} download={downloadFallback.name} onClick={()=>setStatus('Browser download requested for '+downloadFallback.name+'.')}>⬇ Download ready · {downloadFallback.name}</a>}<div className="bottom-page-nav"><button disabled={!document} title="First page" aria-label="First page" onClick={()=>navigateToPage(1)}>⏮</button><button disabled={!document||page<=1} title="Previous page" aria-label="Previous page" onClick={()=>navigateToPage(page-1)}>◀</button><label>Page <input aria-label="Go to page" type="number" min={1} max={document?.pages||1} disabled={!document} value={document?pageNumberInput:"1"} onChange={e=>setPageNumberInput(e.target.value)} onBlur={()=>commitPageNumber()} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();commitPageNumber();e.currentTarget.blur();}}}/> / {document?.pages||'–'}</label><button disabled={!document||page>=(document?.pages||1)} title="Next page" aria-label="Next page" onClick={()=>navigateToPage(page+1)}>▶</button><button disabled={!document} title="Last page" aria-label="Last page" onClick={()=>navigateToPage(document?.pages||1)}>⏭</button></div><span className="bottom-zoom">⌕　{Math.round(fitZoom*zoom/100)}%　<button disabled={!document} onClick={()=>setZoom(100)}>⛶</button></span></div>
+        </>}
       </article>
 
       {showRightPanel&&<div className="panel-resizer right-resizer" style={{gridColumn:showLeftPanel?'5':'2'}} role="separator" aria-orientation="vertical" aria-label="Resize properties panel" title="Drag to resize properties panel" onPointerDown={event=>{event.preventDefault();setResizingPanel('right')}} />}
@@ -5476,7 +5644,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: (prepared?: PreparedNativ
         </div>
       </section>
     </div>}
-    <footer className="studio-footer"><span role="status">{status}</span><span>ProPDF Studio</span></footer>
+    <footer className="studio-footer"><span role="status">{browsing?.status||status}</span><span>ProPDF Studio</span></footer>
   </main>;
 }
 export default function App() {
