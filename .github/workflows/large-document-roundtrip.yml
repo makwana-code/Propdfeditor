@@ -35,7 +35,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $run = gh api "repos/${{ github.repository }}/actions/runs/$env:RUN_ID" | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $run.conclusion -ne 'success' -or $run.head_sha -ne $env:REVISION -or $run.name -ne 'ProPDF Studio Offline Windows Build') { throw 'Unexpected Windows package source' }
-          $file = git hash-object --no-filters -- desktop/native-page-access.cjs
+          # Compare the committed blob. The Windows worktree may have CRLF line endings.
+          git diff --exit-code HEAD -- desktop/native-page-access.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Modified page service worktree' }
+          $file = git rev-parse HEAD:desktop/native-page-access.cjs
           if ($LASTEXITCODE -ne 0 -or $file -ne '678133fadd1e8e61f774b59fad2986a339d1a368') { throw 'Unexpected page service version' }
       - uses: actions/download-artifact@v4
         with:
