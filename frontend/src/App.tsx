@@ -3226,10 +3226,7 @@ function WebApp({ onOpenLargePdf }: { onOpenLargePdf?: (prepared?: PreparedNativ
       setStatus(file.name + ' · ' + parsed.getPageCount() + ' pages. '+(prefs.startTool==='edit'?'Edit Text is active: click existing PDF text.':prefs.startTool==='select'?'Hand / Move is active.':'Select Text is active.'));
     } catch (error) {
       setStatus(desktop && error instanceof Error ? 'Could not open PDF: ' + error.message : 'Could not open this PDF. It may be damaged or password protected.');
-    } finally {
-      openingLocalFile.current = false;
-      await outlineTask?.destroy().catch(()=>undefined);
-    }
+    } finally { await outlineTask?.destroy().catch(()=>undefined); openingLocalFile.current = false; }
   }
 
   function normalizedPoint(event: { clientX: number; clientY: number; currentTarget?: EventTarget | null }) {
