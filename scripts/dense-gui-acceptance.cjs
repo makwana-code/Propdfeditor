@@ -269,6 +269,11 @@ const page=await waitForPage(child);
 
 const budget=12*GiB;
 assert.ok(peakPrivateBytes<=budget&&peakWorkingSetBytes<=budget,'Sampled process-tree memory exceeded 12 GiB');
+if (process.env.PROPDF_SCAN_EVERY_PAGE==='1') {
+  const library=path.join(path.dirname(process.env.PROPDF_NATIVE_EXE),'pdfium.dll');
+  execFileSync('python',[path.join(__dirname,'check-dense-pages.py'),library,pdf,String(count)],
+    {windowsHide:true,stdio:'inherit',timeout:90*60*1000});
+}
 console.log(JSON.stringify({passed:true,sizeBytes:size,pageCount:150000,peakPrivateBytes,peakWorkingSetBytes,navigationSamples:largeNavigation,physicalWindowsCertified:false,allOperationsCertified:false}));
 }finally{
 if(child?.pid){try{execFileSync('taskkill',['/pid',String(child.pid),'/T','/F'],{stdio:'ignore'});}catch{}}
