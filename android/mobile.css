@@ -1,0 +1,39 @@
+html,body,#root,body .app-shell.pdf-studio{height:100%!important;min-height:0!important;max-height:100%!important;width:100%;min-width:0;overflow:hidden!important}
+body .app-shell.pdf-studio{display:flex!important;flex-direction:column!important}
+.pdf-studio .studio-workspace{display:flex!important;position:relative;min-height:0!important;overflow:hidden!important;flex:1 1 0!important}
+.pdf-studio .studio-viewer{width:100%;min-height:0;flex:1 1 0}
+.pdf-studio .studio-scroll{min-width:0;flex:1 1 0}
+.pdf-studio .studio-header{gap:8px;padding:0 10px;flex-shrink:0}
+.pdf-studio .studio-document-tab{display:flex;min-width:0;max-width:55vw;flex:1;overflow:hidden}
+.studio-document-tab span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.studio-document-tab button{min-width:34px}
+.pdf-studio .studio-menubar{padding:2px 6px;min-height:41px}
+.pdf-studio .studio-tabs{width:100%;gap:2px}
+.pdf-studio .studio-tabs button{flex:none;min-height:36px}
+.pdf-studio .studio-tool-search,.cloud-account,.pdf-studio [data-tool="Print"],.pdf-studio [data-tool="Protect PDF"],.pdf-studio [data-tool="Save to cloud"],.pdf-studio .panel-resizer{display:none!important}
+.pdf-studio .studio-pages,.pdf-studio .studio-thumbnails,.pdf-studio .studio-properties{display:flex!important;position:absolute!important;inset:0 auto 0 0;z-index:101!important;margin:0;max-height:100%;height:100%;flex-direction:column;overflow:auto!important;box-shadow:0 6px 16px #10213b33}
+.pdf-studio .studio-pages{width:92px}
+.pdf-studio .studio-pages button{min-height:48px;flex-shrink:0}
+.pdf-studio .studio-thumbnails{left:92px;width:min(255px,calc(100% - 92px))}
+.pdf-studio .studio-properties{left:auto;right:0;width:min(315px,95vw);z-index:103!important}
+.pdf-studio .panel-inline-toggle{height:36px;width:36px}
+.pdf-studio .panel-restore{position:absolute!important;top:50%;height:46px;width:22px!important;background:#e1edffdd;color:#174ca7;z-index:80!important}
+.panel-restore.left{left:0}.panel-restore.right{right:0}
+.pdf-studio .studio-statusbar {display:flex!important;flex-wrap:wrap;height:auto!important;min-height:0!important;padding:4px 7px!important;gap:3px!important;flex-shrink:0}
+.pdf-studio .studio-statusbar>span:first-child{display:block!important;flex:1 0 100%;width:100%;font-size:12px;white-space:normal!important;max-height:46px;overflow:auto!important}
+.pdf-studio .studio-statusbar .bottom-page-nav{margin:auto!important;position:static!important;transform:none!important;display:flex!important;gap:5px!important}
+.pdf-studio .bottom-page-nav button{min-width:30px;min-height:30px}
+.pdf-studio .bottom-zoom{display:none!important}
+.pdf-studio .studio-home.studio-empty{gap:14px;padding:15px 12px}
+.pdf-studio .studio-home-brand{display:none}
+.pdf-studio .studio-home-sub{gap:6px;font-size:11px;flex-wrap:wrap;justify-content:center}
+.pdf-studio .studio-dropzone{padding:14px 8px;gap:8px}
+.pdf-studio .studio-dropzone h2{font-size:20px}
+.pdf-studio .studio-home-buttons{gap:7px;width:100%}
+.pdf-studio .studio-home-buttons button{padding:10px;font-size:13px;min-height:44px}
+.pdf-studio .studio-quick-actions{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:100%}
+.pdf-studio .studio-quick{min-width:0;white-space:normal;justify-content:center;align-items:center;display:flex;flex-direction:column;gap:6px;text-align:center;padding:10px 6px}
+.pdf-studio .studio-quick small{white-space:normal;font-size:11px}
+.pdf-studio .studio-recent-heading{flex-wrap:wrap;gap:5px}
+.pdf-studio .studio-modal section{max-height:88vh;max-width:94vw;overflow:auto}
+@media(max-height:480px){.pdf-studio .studio-header{display:none}.pdf-studio .studio-menubar{min-height:34px}.pdf-studio .studio-statusbar>span:first-child{max-height:18px}}

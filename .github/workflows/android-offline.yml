@@ -1,0 +1,52 @@
+name: ProPDF Studio Android offline
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/propdf-android-offline]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android-offline.yml'
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Prepare local editor and icon tools
+        run: |
+          python3 -m pip install --user --break-system-packages Pillow
+          cd frontend
+          npm install --no-audit --no-fund
+          npm run typecheck
+      - name: Compile and verify Android application and local OCR resources
+        run: bash android/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: propdf-android-offline
+          path: output/*.apk
+          compression-level: 0
+          if-no-files-found: error
+      - name: Enable emulator acceleration
+        run: sudo chmod 666 /dev/kvm
+      - name: Install, launch, create and save on Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: python3 android/smoke.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-smoke
+          path: evidence/
+          if-no-files-found: ignore
