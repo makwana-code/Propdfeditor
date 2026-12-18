@@ -20,7 +20,8 @@ body .app-shell.pdf-studio{display:flex!important;flex-direction:column!importan
 .pdf-studio .panel-restore{position:absolute!important;top:50%;height:46px;width:22px!important;background:#e1edffdd;color:#174ca7;z-index:80!important}
 .panel-restore.left{left:0}.panel-restore.right{right:0}
 .pdf-studio .studio-statusbar {display:flex!important;flex-wrap:wrap;height:auto!important;min-height:0!important;padding:4px 7px!important;gap:3px!important;flex-shrink:0}
-.pdf-studio .studio-statusbar>span:first-child{display:block!important;flex:1 0 100%;width:100%;font-size:12px;white-space:normal!important;max-height:46px;overflow:auto!important}
+.pdf-studio .studio-footer{display:none!important}
+.pdf-studio .studio-statusbar>span:first-child{display:block!important;flex:1 0 100%!important;width:100%;font-size:12px;white-space:normal!important;max-height:46px;overflow:auto!important;line-height:16px}
 .pdf-studio .studio-statusbar .bottom-page-nav{margin:auto!important;position:static!important;transform:none!important;display:flex!important;gap:5px!important}
 .pdf-studio .bottom-page-nav button{min-width:30px;min-height:30px}
 .pdf-studio .bottom-zoom{display:none!important}

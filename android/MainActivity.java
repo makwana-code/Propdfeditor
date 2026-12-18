@@ -7,6 +7,7 @@ import android.os.*;
 import android.util.Base64;
 import android.view.*;
 import android.webkit.*;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 import java.io.*;
 import java.util.*;
@@ -22,15 +23,20 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         web = new WebView(this);
         web.setBackgroundColor(0xfff0f4fa);
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(0xff081d3b);
+        frame.addView(web, new FrameLayout.LayoutParams(-1, -1));
         if (Build.VERSION.SDK_INT >= 35) {
-            web.setOnApplyWindowInsetsListener((v, insets) -> {
+            // A WebView can draw behind its own padding. Constrain its parent instead.
+            frame.setOnApplyWindowInsetsListener((v, insets) -> {
                 android.graphics.Insets b = insets.getInsets(WindowInsets.Type.systemBars()
                         | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
                 v.setPadding(b.left,b.top,b.right,b.bottom);
                 return WindowInsets.CONSUMED;
             });
         }
-        setContentView(web);
+        setContentView(frame);
+        frame.requestApplyInsets();
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);

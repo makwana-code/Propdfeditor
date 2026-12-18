@@ -11,6 +11,7 @@ const app = (a,b) => replace('src/App.tsx',a,b);
 app('let savedToFile = false;', 'let savedToFile = await (window as any).saveAndroidFile(pdfBlob, downloadName);');
 app('if (originalEdits.length && !isDesktopOffline &&', 'if (originalEdits.length && !isDesktopOffline && !(window as any).ProPDFStorage &&');
 app('Open or Drop PDF Here','Work on a PDF');
+app('</div>}\\n            <svg className="comment-connectors"', '</div>} <svg className="comment-connectors"');
 app('Drag &amp; drop a PDF file, or click below to open.','Choose a file from your phone or start a blank page.');
 app("title:'Protect PDF',desc:'Password & permissions'", "title:'Redact PDF',desc:'Make a flattened copy'");
 app('OK = Save changes to the opened PDF file.', 'OK = Choose a folder for the edited copy.');
