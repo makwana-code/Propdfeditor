@@ -8,7 +8,24 @@ const {editablePage,replacePage}=require('../desktop/native-page-access.cjs');
 const {runBoundedQpdf}=require('../desktop/native-overlay-export.cjs');
 const GiB=1024**3, requested=Number(process.argv[2]),exe=process.env.PROPDF_NATIVE_EXE;
 assert.ok([10,30].includes(requested));
-const dir=fs.mkdtempSync(path.join(os.tmpdir(),'propdf-page-copy-'));
+// Some hosted images put %TEMP% on the smaller system drive. Allow
+// independent volumes for source and export, including the runner work drive.
+function scratch(){
+  const volumes=new Map();
+  for(const root of [process.env.RUNNER_TEMP,process.env.GITHUB_WORKSPACE,os.tmpdir(),process.cwd()].filter(Boolean)){
+    const disk=fs.statfsSync(root);
+    const drive=path.parse(path.resolve(root)).root.toLowerCase();
+    if(!volumes.has(drive))volumes.set(drive,{root,free:disk.bavail*disk.bsize});
+  }
+  const options=[...volumes.values()].sort((a,b)=>b.free-a.free);
+  console.log('Free scratch GiB:',options.map(v=>[path.parse(v.root).root,Math.floor(v.free/GiB)]));
+  const source=options[0],target=source.free>=(requested*2+2)*GiB?source:options[1];
+  assert.ok(source.free>=(requested+1)*GiB && target && target.free>=(requested+1)*GiB,'Insufficient disk across scratch volumes for dense source and output');
+  const dir=fs.mkdtempSync(path.join(source.root,'propdf-page-copy-'));
+  const out=source===target?dir:fs.mkdtempSync(path.join(target.root,'propdf-page-result-'));
+  return {dir,out};
+}
+const {dir,out}=scratch();
 const pdf=path.join(dir,'dense.pdf');
 const dimension=2048,imageLength=dimension*dimension*3,count=Math.ceil(requested*GiB/imageLength);
 const fontId=3+count*3,xrefId=fontId+1;
@@ -77,8 +94,6 @@ function generate() {
 
 
 async function main(){
-  const disk=fs.statfsSync(dir);
-  assert.ok(disk.bavail*disk.bsize >= (requested*2+2)*GiB,'Insufficient disk for dense source and output');
   generate();
   const baseline=fs.statSync(pdf,{bigint:true});
   assert.ok(baseline.size>=BigInt(requested*GiB));
@@ -90,7 +105,7 @@ async function main(){
     assert.equal(stat.ino,baseline.ino);
   };
   const options={source:pdf,index:1,root:dir,native,qpdf,verify};
-  const selected=path.join(dir,'selected.pdf'),edited=path.join(dir,'edited.pdf'),output=path.join(dir,'complete.pdf');
+  const selected=path.join(dir,'selected.pdf'),edited=path.join(dir,'edited.pdf'),output=path.join(out,'complete.pdf');
   const sample=async(file,index)=>{
     const ppm=path.join(dir,'check.ppm');
     await native(['render',file,String(index),ppm]);
@@ -113,4 +128,6 @@ async function main(){
   await verify();
   console.log(JSON.stringify({passed:true,sourceBytes:Number(baseline.size),outputBytes:fs.statSync(output).size,pageCount:count,editedPage:2,checkedPages:indices.map(i=>i+1)}));
 }
-main().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:3}));
+main().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>{
+  for(const folder of new Set([dir,out]))fs.rmSync(folder,{recursive:true,force:true,maxRetries:3});
+});
