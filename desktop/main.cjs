@@ -263,23 +263,28 @@ ipcMain.handle('desktop:route-local-pdf', async (event, filePath, expectedBytes,
       path.extname(filePath).toLowerCase() !== '.pdf' || typeof forceNative !== 'boolean') {
     throw new Error('Choose a local PDF file.');
   }
-  const stat = await fs.stat(filePath);
-  if (!stat.isFile() || !Number.isSafeInteger(expectedBytes) || expectedBytes !== stat.size) {
-    throw new Error('The selected PDF changed. Please select it again.');
-  }
-  const pageCount = await nativePageCount(filePath);
-  if (!forceNative && stat.size < 1024 ** 3 && pageCount <= 5000) return null;
-  return openLocalDocument(filePath, { stat, pageCount });
+  return openLocalDocument(filePath, { expectedBytes, forceNative });
 });
 
-async function openLocalDocument(filePath, inspected = null) {
+async function openLocalDocument(filePath, route = null) {
   let handle = await fs.open(filePath, 'r');
   try {
     const originalStat = await handle.stat();
     if (!originalStat.isFile()) throw new Error('The selected path is not a file.');
-    if (inspected && (originalStat.size !== inspected.stat.size || originalStat.mtimeMs !== inspected.stat.mtimeMs ||
-        originalStat.ino !== inspected.stat.ino || originalStat.dev !== inspected.stat.dev)) {
-      throw new Error('The PDF changed while opening. Please select it again.');
+    let pageCount;
+    if (route) {
+      if (!Number.isSafeInteger(route.expectedBytes) || originalStat.size !== route.expectedBytes) {
+        throw new Error('The selected PDF changed. Please select it again.');
+      }
+      // Compare open handles only. stat(path) and fstat(handle) can report
+      // different volume identifiers on Windows for the very same PDF.
+      const baseline = await handle.stat({ bigint: true });
+      pageCount = await nativePageCount(filePath);
+      if (!route.forceNative && originalStat.size < 1024 ** 3 && pageCount <= 5000) {
+        await handle.close();
+        return null;
+      }
+      await assertOpenFileIdentity(handle, filePath, baseline);
     }
     const sessionJournalPath = getSessionJournalPath(app.getPath('userData'), filePath);
     const recovery = await recoverDocumentSession({
@@ -311,10 +316,10 @@ async function openLocalDocument(filePath, inspected = null) {
       redoStack
     };
     // Recovery can point to a different revision with a different page count.
-    const pageCount = inspected ? (recoveredSession ? await nativePageCount(currentPath) : inspected.pageCount) : null;
+    if (route && recoveredSession) pageCount = await nativePageCount(currentPath);
     openDocuments.set(id, document);
     return {
-      ...(inspected ? { pageCount } : {}),
+      ...(route ? { pageCount } : {}),
       documentId: id,
       name: path.basename(currentPath),
       sizeBytes: stat.size,

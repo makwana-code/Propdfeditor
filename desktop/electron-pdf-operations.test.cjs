@@ -361,6 +361,8 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   });
 
   let page = await waitForPage(child);
+  // Catch route and handle-identity failures before starting Windows packaging.
+  await require('./large-open-regression.cjs')(page.webSocketDebuggerUrl, userData, evaluate);
   const first = await evaluate(page.webSocketDebuggerUrl, '(async () => { const opened = await window.proPdfDesktop.openPdf(); const info = await window.proPdfDesktop.getPdfInfo(opened.documentId); const edit = await window.proPdfDesktop.addText(opened.documentId, 0, 35, 65, 14, "E2E INSERTED TEXT"); const text = await window.proPdfDesktop.extractPdfPageText(opened.documentId, 0); return { opened, info, edit, text }; })()');
   assert.equal(first.info.pageCount, 2);
   assert.equal(first.edit.pageCount, 2);
