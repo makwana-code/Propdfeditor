@@ -154,6 +154,36 @@ async function evaluate(url, expression, timeoutMs = 20000) {
 }
 
 
+// Route a real disk-backed file into the same input used by Home and the ribbon.
+// This test runs after the separate Windows native dialog path has rendered.
+async function selectOrdinaryPdf(url, file) {
+  const socket = new WebSocket(url);
+  try {
+    await new Promise((resolve,reject) => {
+      const timer=setTimeout(()=>reject(Error('Open input connection timed out')),10000);
+      socket.addEventListener('open',()=>{clearTimeout(timer);resolve();},{once:true});
+      socket.addEventListener('error',()=>{clearTimeout(timer);reject(Error('Cannot connect to renderer'));},{once:true});
+    });
+    let sequence=0;
+    const call = (method,params={})=>new Promise((resolve,reject)=>{
+      const id=++sequence;
+      const timer=setTimeout(()=>reject(Error(method+' timed out')),30000);
+      const receive=event=>{
+        const response=JSON.parse(event.data);
+        if(response.id!==id)return;
+        clearTimeout(timer);socket.removeEventListener('message',receive);
+        if(response.error)reject(Error(response.error.message));else resolve(response.result);
+      };
+      socket.addEventListener('message',receive);
+      socket.send(JSON.stringify({id,method,params}));
+    });
+    const {root}=await call('DOM.getDocument');
+    const {nodeId}=await call('DOM.querySelector',{nodeId:root.nodeId,selector:'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])'});
+    assert.ok(nodeId,'Ordinary PDF chooser missing');
+    await call('DOM.setFileInputFiles',{nodeId,files:[file]});
+  } finally { socket.close(); }
+}
+
 async function main(){
 let child;
 try{
@@ -184,6 +214,23 @@ const page=await waitForPage(child);
   const dialogDone=new Promise((resolve,reject)=>{dialogDriver.once('error',reject);dialogDriver.once('exit',code=>code===0?resolve():reject(Error('Native dialog driver failed: '+code)));});
   const openClick=evaluate(page.webSocketDebuggerUrl,`(async()=>{for(let i=0;i<100;i++){const b=document.querySelector('.native-studio-header button:nth-of-type(2)');if(b&&b.textContent.trim()==='Open PDF'&&!b.disabled){b.click();return true;}await new Promise(r=>setTimeout(r,100));}throw Error('Native Open PDF button missing');})()`,60000);
   await Promise.all([openClick,dialogDone]);
+  if (process.env.PROPDF_VERIFY_DEFAULT_OPEN==='1') {
+    await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+      const wait=async f=>{for(let i=0;i<900;i++){if(f())return;await new Promise(r=>setTimeout(r,100));}throw Error('Cannot switch from native Open to ordinary Open: '+document.body.innerText.slice(-600));};
+      await wait(()=>document.querySelector('input[aria-label="Page number"][max="150000"]:enabled') &&
+        document.querySelector('main[data-native-preview-ready="true"] img[alt="PDF page 1"]')?.naturalWidth>0);
+      document.querySelector('.native-studio-header button').click();
+      await wait(()=>document.querySelector('.studio-home-buttons .studio-primary'));
+      window.wholeFileReads=0;
+      const read=File.prototype.arrayBuffer;
+      File.prototype.arrayBuffer=function(...args){
+        if(this.size>=30*1024**3) {window.wholeFileReads++;throw Error('Full PDF read attempted');}
+        return read.apply(this,args);
+      };
+      return true;
+    }.toString()+')()',190000);
+    await selectOrdinaryPdf(page.webSocketDebuggerUrl,pdf);
+  }
   largeNavigation=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
     const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-1000));};
     const pages=[1,75000,150000,2,149999,150000,1,75000,150000];
@@ -200,6 +247,10 @@ const page=await waitForPage(child);
     }
     return samples;
   }.toString()+')()',240000);
+  if (process.env.PROPDF_VERIFY_DEFAULT_OPEN==='1') {
+    assert.equal(await evaluate(page.webSocketDebuggerUrl,'window.wholeFileReads'),0);
+    console.log('30 GiB / 150,000 pages passed through native dialog and ordinary Open input with no whole-file read.');
+  }
   } finally { sampling=false; await sampleDuring; }
   if(samplingError)throw samplingError;
   memorySamples.push({phase:'after-navigation',...await sampleTree()});
