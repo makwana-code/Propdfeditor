@@ -1,0 +1,59 @@
+name: ProPDF Studio large document save and reopen
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/offline-30gb-150k-pages]
+    paths:
+      - '.github/workflows/large-document-roundtrip.yml'
+      - 'scripts/check-large-edit.cjs'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  reopen:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [10, 30, 150000]
+    env:
+      RUN_ID: '50260790978'
+      REVISION: '540c219deb7d9efa253be2f5b8b4f569f7674b51'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check package identity and service revision
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $run = gh api "repos/${{ github.repository }}/actions/runs/$env:RUN_ID" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.conclusion -ne 'success' -or $run.head_sha -ne $env:REVISION -or $run.name -ne 'ProPDF Studio Offline Windows Build') { throw 'Unexpected Windows package source' }
+          $file = git hash-object --no-filters -- desktop/native-page-access.cjs
+          if ($LASTEXITCODE -ne 0 -or $file -ne '678133fadd1e8e61f774b59fad2986a339d1a368') { throw 'Unexpected page service version' }
+      - uses: actions/download-artifact@v4
+        with:
+          name: propdf-studio-offline-windows-xref64-candidate
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: package
+      - name: Check bundled runtime and exercise the exported PDF
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = (Resolve-Path 'package/win-unpacked/resources/app.asar.unpacked/native/bin').Path
+          $env:PROPDF_NATIVE_EXE = Join-Path $bin 'propdf-native.exe'
+          $env:PROPDF_NATIVE_MEMORY_LIMIT_BYTES = [string]([long]12 * 1GB)
+          if ((Get-FileHash (Join-Path $bin 'pdfium.dll')).Hash -ne 'C53BA0DF360118C7EAE13B80A341414E80DF3C25F073CDABE2FFEE30980DE747') { throw 'Unverified PDFium' }
+          if (${{ matrix.fixture }} -eq 150000) {
+            node desktop/native/large-page-edit-acceptance.cjs
+          } else {
+            node scripts/check-large-edit.cjs ${{ matrix.fixture }}
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Save and reopen failed' }
