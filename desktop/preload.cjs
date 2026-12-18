@@ -6,6 +6,12 @@ contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
   protectNativePdf: (documentId, options) => ipcRenderer.invoke('desktop:protect-native-pdf', documentId, options),
   getSystemInfo: () => ipcRenderer.invoke('desktop:get-system-info'),
   openPdf: () => ipcRenderer.invoke('desktop:open-pdf'),
+  routeLocalPdf: async (file, forceNative = false) => {
+    const localPath = webUtils.getPathForFile(file);
+    // Documents created in memory (blank, merged, etc.) have no path.
+    if (!localPath) return null;
+    return ipcRenderer.invoke('desktop:route-local-pdf', localPath, file.size, forceNative);
+  },
   savePdfCopy: (documentId, printPreview = false) => ipcRenderer.invoke('desktop:save-pdf-copy', documentId, printPreview),
   addText: (documentId, pageIndex, x, y, fontSize, text, style) =>
     ipcRenderer.invoke('desktop:add-text', documentId, pageIndex, x, y, fontSize, text, style),

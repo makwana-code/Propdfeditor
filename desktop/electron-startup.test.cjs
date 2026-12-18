@@ -152,5 +152,8 @@ test('Electron renderer starts and mounts the ProPDF React application', async t
   assert.equal(brand.protectApi,'function');
   assert.equal(brand.nativeProtectApi,'function');
   assert.equal(brand.cloud,false,'Offline application must not show cloud sign-in.');
-  if (packagedExecutable) console.log('Packaged executable launched; React, preload IPC and bundled OCR worker loaded.');
+  if (packagedExecutable) {
+    console.log('Packaged executable launched; React, preload IPC and bundled OCR worker loaded.');
+    await require('./large-open-regression.cjs')(page.webSocketDebuggerUrl, userData, evaluateInPage);
+  }
 });

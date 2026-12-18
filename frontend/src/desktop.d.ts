@@ -35,6 +35,10 @@ declare global {
       splitPages(documentId: string, firstPage: number, lastPage: number): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
       deletePage(documentId: string, pageIndex: number): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
       reorderPages(documentId: string, pageOrder: number[]): Promise<null | { name: string; sizeBytes: number; pageCount: number }>;
+      routeLocalPdf(file: File, forceNative?: boolean): Promise<null | {
+        documentId: string; name: string; sizeBytes: number; modifiedMs: number;
+        recoveredSession: boolean; canUndo: boolean; canRedo: boolean; pageCount: number;
+      }>;
       openPdf(): Promise<null | {
         documentId: string;
         name: string;

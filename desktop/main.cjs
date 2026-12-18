@@ -252,11 +252,35 @@ ipcMain.handle('desktop:open-pdf', async (event) => {
   });
   if (selection.canceled || !selection.filePaths[0]) return null;
 
-  const filePath = selection.filePaths[0];
+  return openLocalDocument(selection.filePaths[0]);
+});
+
+// The path comes from Electron's webUtils for an actual user-selected File.
+// Ask PDFium for the page count before copying any document bytes into React.
+ipcMain.handle('desktop:route-local-pdf', async (event, filePath, expectedBytes, forceNative) => {
+  assertTrustedSender(event);
+  if (typeof filePath !== 'string' || !path.isAbsolute(filePath) ||
+      path.extname(filePath).toLowerCase() !== '.pdf' || typeof forceNative !== 'boolean') {
+    throw new Error('Choose a local PDF file.');
+  }
+  const stat = await fs.stat(filePath);
+  if (!stat.isFile() || !Number.isSafeInteger(expectedBytes) || expectedBytes !== stat.size) {
+    throw new Error('The selected PDF changed. Please select it again.');
+  }
+  const pageCount = await nativePageCount(filePath);
+  if (!forceNative && stat.size < 1024 ** 3 && pageCount <= 5000) return null;
+  return openLocalDocument(filePath, { stat, pageCount });
+});
+
+async function openLocalDocument(filePath, inspected = null) {
   let handle = await fs.open(filePath, 'r');
   try {
     const originalStat = await handle.stat();
     if (!originalStat.isFile()) throw new Error('The selected path is not a file.');
+    if (inspected && (originalStat.size !== inspected.stat.size || originalStat.mtimeMs !== inspected.stat.mtimeMs ||
+        originalStat.ino !== inspected.stat.ino || originalStat.dev !== inspected.stat.dev)) {
+      throw new Error('The PDF changed while opening. Please select it again.');
+    }
     const sessionJournalPath = getSessionJournalPath(app.getPath('userData'), filePath);
     const recovery = await recoverDocumentSession({
       journalPath: sessionJournalPath,
@@ -286,8 +310,11 @@ ipcMain.handle('desktop:open-pdf', async (event) => {
       undoStack,
       redoStack
     };
+    // Recovery can point to a different revision with a different page count.
+    const pageCount = inspected ? (recoveredSession ? await nativePageCount(currentPath) : inspected.pageCount) : null;
     openDocuments.set(id, document);
     return {
+      ...(inspected ? { pageCount } : {}),
       documentId: id,
       name: path.basename(currentPath),
       sizeBytes: stat.size,
@@ -300,7 +327,7 @@ ipcMain.handle('desktop:open-pdf', async (event) => {
     await handle.close().catch(() => {});
     throw error;
   }
-});
+}
 
 ipcMain.handle('desktop:save-pdf-copy', async (event, documentId, printPreview = false) => {
   const document = getDocument(event, documentId);
@@ -1259,13 +1286,17 @@ ipcMain.handle('desktop:close-pdf', async (event, documentId) => {
 });
 
 
-ipcMain.handle('desktop:get-pdf-info', async (event, documentId) => {
-  const document = getDocument(event, documentId);
-  const output = await runNativeEngine(['info', document.path]);
+async function nativePageCount(filePath) {
+  const output = await runNativeEngine(['info', filePath]);
   let info;
   try { info = JSON.parse(output); } catch { throw new Error('Native PDF engine returned invalid metadata.'); }
   if (!Number.isSafeInteger(info.pageCount) || info.pageCount < 1) throw new Error('PDF page count is invalid.');
-  return { pageCount: info.pageCount };
+  return info.pageCount;
+}
+
+ipcMain.handle('desktop:get-pdf-info', async (event, documentId) => {
+  const document = getDocument(event, documentId);
+  return { pageCount: await nativePageCount(document.path) };
 });
 
 const pageTextCache = new Map();
