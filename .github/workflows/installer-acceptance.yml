@@ -6,7 +6,7 @@ on:
       build_run_id:
         description: Successful offline Windows build run ID
         required: true
-        default: '50260790978'
+        default: '50792675041'
         type: string
       artifact_name:
         description: Package artifact name (candidate or legacy)
@@ -46,7 +46,7 @@ jobs:
       - name: Wait for successful candidate and published package
         shell: pwsh
         env:
-          BUILD_RUN: ${{ inputs.build_run_id || '50260790978' }}
+          BUILD_RUN: ${{ inputs.build_run_id || '50792675041' }}
           PACKAGE_ARTIFACT: ${{ inputs.artifact_name || 'propdf-studio-offline-windows-xref64-candidate' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -59,6 +59,7 @@ jobs:
             if ($env:BUILD_RUN -eq '49988982262' -and $run.head_sha -ne '03a6413bce4dab21b517ee9e64d7b3c49706ea2e') { throw 'Unexpected #422 candidate revision.' }
             if ($env:BUILD_RUN -eq '50093441200' -and $run.head_sha -ne 'fbcabec8f3ff0d62fe3e9ad057e442c18a5460a4') { throw 'Unexpected #441 candidate revision.' }
             if ($env:BUILD_RUN -eq '50260790978' -and $run.head_sha -ne '540c219deb7d9efa253be2f5b8b4f569f7674b51') { throw 'Unexpected #445 candidate revision.' }
+            if ($env:BUILD_RUN -eq '50792675041' -and $run.head_sha -ne '71b7181becbe879740084bce3fcd3e0397c755eb') { throw 'Unexpected #447 candidate revision.' }
             if ($env:BUILD_RUN -eq '50226919788' -and $run.head_sha -ne 'b367d356809280cc270eb7e612ae7de3689ce539') { throw 'Unexpected #444 candidate revision.' }
           if ($env:BUILD_RUN -eq '50001469529' -and $run.head_sha -ne '1def219505c578e40c1b278abf308feb4f656f2a') { throw 'Unexpected #430 candidate revision.' }
             if ($run.status -eq 'completed') {
@@ -76,12 +77,12 @@ jobs:
         with:
           name: ${{ inputs.artifact_name || 'propdf-studio-offline-windows-xref64-candidate' }}
           path: installer-artifact
-          run-id: ${{ inputs.build_run_id || '50260790978' }}
+          run-id: ${{ inputs.build_run_id || '50792675041' }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Checkout native smoke and renderer test for selected package
         shell: pwsh
         env:
-          BUILD_RUN: ${{ inputs.build_run_id || '50260790978' }}
+          BUILD_RUN: ${{ inputs.build_run_id || '50792675041' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if ($env:BUILD_RUN -notmatch '^\d+$') { throw "Invalid build run ID." }
@@ -96,13 +97,14 @@ jobs:
           if ($env:BUILD_RUN -eq '49988982262' -and $run.head_sha -ne '03a6413bce4dab21b517ee9e64d7b3c49706ea2e') { throw 'Unexpected verified #422 source revision.' }
           if ($env:BUILD_RUN -eq '50093441200' -and $run.head_sha -ne 'fbcabec8f3ff0d62fe3e9ad057e442c18a5460a4') { throw 'Unexpected #441 candidate revision.' }
           if ($env:BUILD_RUN -eq '50260790978' -and $run.head_sha -ne '540c219deb7d9efa253be2f5b8b4f569f7674b51') { throw 'Unexpected #445 candidate revision.' }
+          if ($env:BUILD_RUN -eq '50792675041' -and $run.head_sha -ne '71b7181becbe879740084bce3fcd3e0397c755eb') { throw 'Unexpected #447 candidate revision.' }
           if ($env:BUILD_RUN -eq '50226919788' -and $run.head_sha -ne 'b367d356809280cc270eb7e612ae7de3689ce539') { throw 'Unexpected #444 candidate revision.' }
           if ($env:BUILD_RUN -eq '50001469529' -and $run.head_sha -ne '1def219505c578e40c1b278abf308feb4f656f2a') { throw 'Unexpected verified #430 source revision.' }
           git fetch --no-tags origin $run.head_sha
           if ($LASTEXITCODE -ne 0) { throw "Could not fetch package source revision." }
           git checkout $run.head_sha -- desktop/native/smoke-test.cjs desktop/electron-startup.test.cjs
           if ($LASTEXITCODE -ne 0) { throw "Could not restore matching acceptance tests." }
-          if ($env:BUILD_RUN -eq '50260790978' -or $env:BUILD_RUN -eq '50226919788') {
+          if ($env:BUILD_RUN -eq '50792675041' -or $env:BUILD_RUN -eq '50260790978' -or $env:BUILD_RUN -eq '50226919788') {
             git checkout $run.head_sha -- desktop/large-open-regression.cjs
             if ($LASTEXITCODE -ne 0) { throw "Could not restore the large PDF opening regression." }
           }
@@ -110,9 +112,9 @@ jobs:
         shell: pwsh
         env:
           PACKAGE_ARTIFACT: ${{ inputs.artifact_name || 'propdf-studio-offline-windows-xref64-candidate' }}
-          BUILD_RUN: ${{ inputs.build_run_id || '50260790978' }}
+          BUILD_RUN: ${{ inputs.build_run_id || '50792675041' }}
         run: |
-          ./scripts/test-windows-installer.ps1 -PackageDirectory installer-artifact -RequirePatchedRuntime:($env:PACKAGE_ARTIFACT -eq 'propdf-studio-offline-windows-xref64-candidate') -RequireNewBranding:($env:BUILD_RUN -eq '50260790978' -or $env:BUILD_RUN -eq '50226919788' -or $env:BUILD_RUN -eq '50093441200') -RequireQpdf:($env:BUILD_RUN -eq '50260790978' -or $env:BUILD_RUN -eq '50226919788' -or $env:BUILD_RUN -eq '50093441200' -or $env:BUILD_RUN -eq '50001469529' -or $env:BUILD_RUN -eq '49988982262' -or $env:BUILD_RUN -eq '49982518600' -or $env:BUILD_RUN -eq '49979136527' -or $env:BUILD_RUN -eq '49978927561' -or $env:BUILD_RUN -eq '49972050344' -or $env:BUILD_RUN -eq '49969208428' -or $env:BUILD_RUN -eq '49851518337' -or $env:BUILD_RUN -eq '49739117726')
+          ./scripts/test-windows-installer.ps1 -PackageDirectory installer-artifact -RequirePatchedRuntime:($env:PACKAGE_ARTIFACT -eq 'propdf-studio-offline-windows-xref64-candidate') -RequireNewBranding:($env:BUILD_RUN -eq '50792675041' -or $env:BUILD_RUN -eq '50260790978' -or $env:BUILD_RUN -eq '50226919788' -or $env:BUILD_RUN -eq '50093441200') -RequireQpdf:($env:BUILD_RUN -eq '50792675041' -or $env:BUILD_RUN -eq '50260790978' -or $env:BUILD_RUN -eq '50226919788' -or $env:BUILD_RUN -eq '50093441200' -or $env:BUILD_RUN -eq '50001469529' -or $env:BUILD_RUN -eq '49988982262' -or $env:BUILD_RUN -eq '49982518600' -or $env:BUILD_RUN -eq '49979136527' -or $env:BUILD_RUN -eq '49978927561' -or $env:BUILD_RUN -eq '49972050344' -or $env:BUILD_RUN -eq '49969208428' -or $env:BUILD_RUN -eq '49851518337' -or $env:BUILD_RUN -eq '49739117726')
       - name: Upload acceptance results
         if: always()
         uses: actions/upload-artifact@v4

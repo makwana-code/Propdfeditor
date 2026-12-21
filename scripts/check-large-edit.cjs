@@ -111,6 +111,25 @@ async function main(){
     await native(['render',file,String(index),ppm]);
     return crypto.createHash('sha256').update(fs.readFileSync(ppm)).digest('hex');
   };
+  // Exercise the same export service the desktop ribbon invokes, including
+  // page references beyond the traditional 32-bit PDF offset range.
+  const {exportPages}=require('../desktop/page-export.cjs');
+  const middle=Math.floor(count/2)+1;
+  const split=path.join(out,'part.pdf'),last=path.join(out,'part-002.pdf'),extract=path.join(out,'extract.pdf');
+  const sections=await exportPages(options,[[1,2],[count]],split);
+  assert.equal(sections.files,2);assert.equal(sections.pageCount,3);
+  const result=await exportPages(options,[[count,middle,2]],extract);
+  assert.equal(result.files,1);assert.equal(result.pageCount,3);
+  for(const [file,expected] of [[split,[1,2]],[last,[count]],[extract,[count,middle,2]]]){
+    assert.equal(JSON.parse(await native(['info',file])).pageCount,expected.length);
+    for(const [i,number] of expected.entries()){
+      assert.ok((await native(['text',file,String(i)])).includes('DENSE-PAGE-'+String(number).padStart(6,'0')));
+      assert.equal(await sample(file,i),await sample(pdf,number-1));
+    }
+    fs.unlinkSync(file);
+  }
+  await verify();
+  console.log(requested+' GiB Split and ordered Extract passed with text and pixel comparisons.');
   fs.writeFileSync(selected,await editablePage(options));
   assert.match(await native(['text',selected,'0']),/DENSE-PAGE-000002/);
   const marker='PAGE-TWO-UPDATED';

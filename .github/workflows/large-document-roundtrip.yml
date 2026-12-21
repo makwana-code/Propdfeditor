@@ -18,8 +18,8 @@ jobs:
       matrix:
         fixture: [10, 30, 150000]
     env:
-      RUN_ID: '50260790978'
-      REVISION: '540c219deb7d9efa253be2f5b8b4f569f7674b51'
+      RUN_ID: '50792675041'
+      REVISION: '71b7181becbe879740084bce3fcd3e0397c755eb'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,10 +36,12 @@ jobs:
           $run = gh api "repos/${{ github.repository }}/actions/runs/$env:RUN_ID" | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $run.conclusion -ne 'success' -or $run.head_sha -ne $env:REVISION -or $run.name -ne 'ProPDF Studio Offline Windows Build') { throw 'Unexpected Windows package source' }
           # Compare the committed blob. The Windows worktree may have CRLF line endings.
-          git diff --exit-code HEAD -- desktop/native-page-access.cjs
+          git diff --exit-code HEAD -- desktop/native-page-access.cjs desktop/page-export.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Modified page service worktree' }
+          $export = git rev-parse HEAD:desktop/page-export.cjs
+          if ($LASTEXITCODE -ne 0 -or $export -ne 'f211f8420a4ab970475ada7ac8e6081a3754ac55') { throw 'Unexpected export service version' }
           $file = git rev-parse HEAD:desktop/native-page-access.cjs
-          if ($LASTEXITCODE -ne 0 -or $file -ne '678133fadd1e8e61f774b59fad2986a339d1a368') { throw 'Unexpected page service version' }
+          if ($LASTEXITCODE -ne 0 -or $file -ne 'c4067f2bbe23ea22440d42693605715afa7221f2') { throw 'Unexpected page service version' }
       - uses: actions/download-artifact@v4
         with:
           name: propdf-studio-offline-windows-xref64-candidate
