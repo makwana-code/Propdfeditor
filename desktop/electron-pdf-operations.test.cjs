@@ -1774,8 +1774,43 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   assert.deepEqual(await fs.readFile(splitFile),mergeSecondBefore);
   console.log('Full Editor merge/split output, Ctrl+D download, Ctrl+S confirmation/cancellation and source preservation passed.');
 
-
-
-
-
+  await killTree(child);
+  const largeSource=path.join(userData,'ordinary-open-23382.pdf');
+  const largeOriginal=await fs.readFile(largeSource);
+  const section=save('chapters.pdf'), ordered=save('ordered-pages.pdf');
+  child=launchElectron(save('large-page-tools'),largeSource,[section,ordered]);
+  page=await waitForPage(child);
+  await setBrowserFile(page.webSocketDebuggerUrl,sourcePicker,largeSource);
+  await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const wait=async fn=>{
+      for(let i=0;i<600;i++){
+        const value=fn();
+        if(value)return value;
+        const error=document.querySelector('main [role=alert]')?.textContent;
+        if(error)throw Error(error);
+        await new Promise(r=>setTimeout(r,100));
+      }
+      throw Error('Large selection: '+document.body.innerText.slice(-600));
+    };
+    await wait(()=>document.querySelector('main[data-native-preview-ready="true"] [aria-label="Page number"][max="23382"]'));
+    const request=async(tool,value,expected)=>{
+      const button=await wait(()=>document.querySelector('[data-tool="'+tool+'"] button:enabled'));
+      button.click();
+      const field=await wait(()=>document.querySelector('dialog[open] input'));
+      field.value=value;field.form.requestSubmit();
+      await wait(()=>document.querySelector('.studio-footer')?.textContent.includes(expected));
+    };
+    await request('Split','1-2, 23382','Saved 3 page(s) in 2 PDF(s)');
+    await request('Extract','23382, 2','Saved 2 page(s) in 1 PDF(s)');
+    return true;
+  }.toString()+')()',180000);
+  const widthAt=(file,i)=>JSON.parse(execFileSync(nativeExe,['render',file,String(i),save('order-check.ppm')],{encoding:'utf8'})).width;
+  assert.equal(infoOf(section).pageCount,2);
+  assert.equal(widthAt(section,1),301);
+  assert.equal(widthAt(save('chapters-002.pdf'),0),300+23381%61);
+  assert.equal(infoOf(ordered).pageCount,2);
+  assert.equal(widthAt(ordered,0),300+23381%61);
+  assert.equal(widthAt(ordered,1),301);
+  assert.deepEqual(await fs.readFile(largeSource),largeOriginal);
+  console.log('23,382-page Split and Extract ribbon, first/second/last page identity, new output files and original preservation passed.');
 });

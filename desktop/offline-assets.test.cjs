@@ -525,3 +525,25 @@ test('Mixed native and OCR search chooses the matching text layer and releases e
   assert.match(section,/chooseMixedSearchSource\(nativeText,ocrText,tokens,normalizeSearch\)/);
   assert.match(section,/finally \{ pdfPage\.cleanup\(\); \}/);
 });
+
+test('Uneven scan illumination, inverted paper and confidence review preserve positions',async()=>{
+  const {stripTypeScriptTypes}=require('node:module');
+  const source=await fs.readFile(path.join(ROOT,'frontend','src','nativeOcrWorker.ts'),'utf8');
+  const {flattenPaper,scanQuality}=require('node:vm').runInNewContext(stripTypeScriptTypes(source.slice(source.indexOf('function flattenPaper(')))+'\n({flattenPaper,scanQuality})');
+  for(const inverted of [false,true]){
+    const w=900,h=90,data=new Uint8ClampedArray(4*w*h);
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+      const v=120+125*x/w-(y>=41&&y<=45&&x%60<30?48:0);
+      data.set([inverted?255-v:v,0,0,255],4*(w*y+x));
+      data[4*(w*y+x)+1]=data[4*(w*y+x)+2]=data[4*(w*y+x)];
+    }
+    flattenPaper(data,w,h);
+    for(const x of [10,250,610,850]){
+      assert.ok(data[4*(w*43+x)]<150);
+      assert.ok(data[4*(w*32+x)]>200);
+      assert.equal(data[4*(w*43+x)+3],255);
+    }
+  }
+  const quality=scanQuality({blocks:[{paragraphs:[{lines:[{words:[{text:'TEST',confidence:95},{text:'350',confidence:30}]}]}]}]});
+  assert.equal(quality.letters,7);assert.equal(quality.weak,1);
+});

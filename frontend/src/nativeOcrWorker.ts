@@ -69,7 +69,7 @@ export async function createNativeOcrWorker(language: string, progress: Progress
         const original=scanQuality(first.data);
         first.quality={...original,passes:1,enhanced:false};
         if(typeof createImageBitmap!=='function'||!output.blocks||
-           (original.confidence>=85 && original.weak<2 && original.letters>0))return first;
+           (original.confidence>=85 && original.weak<2 && original.letters>=24))return first;
         progress('checking faint text and uneven lighting');
         const cleaned=await improvedScan(image).catch(()=>null);
         if(!cleaned||closed||cleaned.byteLength>40*1024*1024)return first;
@@ -79,7 +79,7 @@ export async function createNativeOcrWorker(language: string, progress: Progress
         const second=await request('recognize',{image:cleaned,options:retry,output},[cleaned.buffer]);
         const adjusted=scanQuality(second.data);
         first.quality.passes=2;
-        if(adjusted.letters<original.letters*.8 || adjusted.confidence<Math.max(35,original.confidence-3) ||
+        if(adjusted.letters<original.letters*.8 || adjusted.confidence<Math.max(35,original.confidence-(adjusted.letters>original.letters*2?20:3)) ||
            adjusted.score<=original.score*1.015)return first;
         second.quality={...adjusted,passes:2,enhanced:true};
         return second;
