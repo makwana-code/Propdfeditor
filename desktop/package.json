@@ -1,6 +1,6 @@
 {
   "name": "propdf-studio-offline",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "ProPDF Studio Windows desktop application",
   "main": "main.cjs",
@@ -29,6 +29,7 @@
       "session-journal.cjs",
       "native-work-queue.cjs",
       "native-page-access.cjs",
+      "page-export.cjs",
       "native-text-overlay.cjs",
       "native-overlay-inspection.cjs",
       "native-overlay-export.cjs",

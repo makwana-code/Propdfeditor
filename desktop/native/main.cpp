@@ -1599,6 +1599,10 @@ int wmain(int argc, wchar_t** argv) {
       }
       scale = std::min(dpi / 72.0, std::sqrt(8000000.0 / (pageWidth * pageHeight)));
     }
+    // The preview and OCR share the same raster budget. Keep page-space
+    // dimensions unchanged so that annotations still use PDF points.
+    scale = std::min(scale, std::sqrt(8000000.0 / (pageWidth * pageHeight)));
+    scale = std::min(scale, 8192.0 / std::max(pageWidth, pageHeight));
     const int width = std::max(1, (int)std::floor(pageWidth * scale));
     const int height = std::max(1, (int)std::floor(pageHeight * scale));
     if (width < 1 || height < 1 || (uint64_t)width * (uint64_t)height > 8000000ULL) {

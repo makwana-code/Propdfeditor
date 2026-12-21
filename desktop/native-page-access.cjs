@@ -12,7 +12,7 @@ function checkIndex(index, count) {
 
 // PDFium indexes from zero. QPDF ranges start at one. Never guess a different
 // index if a damaged page tree gives the two parsers different page counts.
-async function withSinglePage({ source, index, root, native, qpdf, verify }, use) {
+async function withSinglePage({ source, index, root, native, qpdf, verify, preview = false }, use) {
   const count = JSON.parse(await native(['info', source])).pageCount;
   checkIndex(index, count);
   const result = await qpdf(['--warning-exit-0', '--show-npages', source]);
@@ -23,7 +23,10 @@ async function withSinglePage({ source, index, root, native, qpdf, verify }, use
   try {
     await qpdf(['--warning-exit-0', '--empty', '--object-streams=disable', '--stream-data=preserve',
       '--pages', source, String(index + 1), '--', single]);
-    if (JSON.parse(await native(['info', single])).pageCount !== 1) throw Error('Page isolation failed.');
+    const isolatedCount = preview
+      ? Number((await qpdf(['--warning-exit-0','--show-npages',single])).stdout.trim())
+      : JSON.parse(await native(['info', single])).pageCount;
+    if (isolatedCount !== 1) throw Error('Page isolation failed.');
     await verify();
     return await use(single);
   } finally {

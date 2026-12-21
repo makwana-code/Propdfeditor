@@ -1639,8 +1639,9 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     keys('Delete',false);await wait(()=>boxes().length===1,'Delete shortcut failed');
     keys('z');await wait(()=>boxes().length===2,'Ctrl+Z did not restore deleted object');
     await tab('Home');await tool('Comment');
-    const prompt=window.prompt;window.prompt=()=> 'UI CONNECTOR TEST';
-    try{clickPage(.72,.25);}finally{window.prompt=prompt;}
+    clickPage(.72,.25);
+    const comment=await wait(()=>document.querySelector('dialog[open] input'),'Comment dialog missing');
+    comment.value='UI CONNECTOR TEST';comment.form.requestSubmit();
     await wait(()=>stage()?.querySelector('.comment-note')?.textContent.includes('UI CONNECTOR TEST'),'Comment not created');
     await wait(()=>stage()?.querySelector('.comment-connectors path[stroke-dasharray]')||stage()?.querySelector('[aria-label="Drag dotted comment connector"]'),'Connector not rendered');
     await tab('Edit');await tool('Hand / Move');
@@ -1700,7 +1701,8 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   await fs.copyFile(fixture,pageToolsSource);
   const pageToolsBefore=await fs.readFile(pageToolsSource);
   const mergeSecondBefore=await fs.readFile(splitFile);
-  child=launchElectron(save('page-tools-profile'),pageToolsSource,[]);
+  const uiSplitOutput=save('ui-split-result.pdf'), uiExtractOutput=save('ui-extracted.pdf');
+  child=launchElectron(save('page-tools-profile'),pageToolsSource,[uiSplitOutput,uiExtractOutput]);
   page=await waitForPage(child);
   await setBrowserFile(page.webSocketDebuggerUrl,sourcePicker,pageToolsSource);
   await evaluate(page.webSocketDebuggerUrl,'('+async function(){
@@ -1730,27 +1732,37 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     const b=await wait(()=>{const v=document.querySelector('[data-tool="Merge"] button');return v&&!v.disabled&&v.textContent.includes('Merge 2 PDFs')?v:null;},'Merge button did not accept second PDF');
     b.click();
     await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('Successfully merged 2 PDFs into 3 pages.'),'Merge UI did not produce three pages');
-    const oldClick=HTMLAnchorElement.prototype.click,oldPrompt=window.prompt,oldConfirm=window.confirm;
+    const oldClick=HTMLAnchorElement.prototype.click,oldConfirm=window.confirm;
     const downloads={};
     HTMLAnchorElement.prototype.click=function(){if(this.href.startsWith('blob:')&&this.download.endsWith('.pdf')){downloads[this.download]=fetch(this.href).then(r=>r.arrayBuffer());return;}return oldClick.call(this);};
     const encode=async(name)=>{const pending=await wait(()=>downloads[name],'Download missing '+name);const bytes=new Uint8Array(await pending);if(bytes.length<100||new TextDecoder().decode(bytes.subarray(0,5))!=='%PDF-')throw Error('Invalid PDF output '+name);let raw='';for(let i=0;i<bytes.length;i+=16384)raw+=String.fromCharCode(...bytes.subarray(i,i+16384));return btoa(raw);};
     try{
-      window.prompt=()=> '2';
-      const split=await wait(()=>{const e=document.querySelector('[data-tool="Split"] button');return e&&!e.disabled?e:null;},'Split control missing');
-      split.click();
-      const splitBytes=await encode('extracted-pages.pdf');
-      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('Created a PDF with 1 selected edited page(s).'),'Split did not complete');
+      const choose=async(tool,value,status)=>{
+        const button=await wait(()=>{const e=document.querySelector('[data-tool="'+tool+'"] button');return e&&!e.disabled?e:null;},tool+' control missing');
+        button.click();
+        const input=await wait(()=>document.querySelector('dialog[open] input'),tool+' dialog missing');
+        input.value='0-4';input.form.requestSubmit();
+        if(!input.closest('dialog[open]')?.querySelector('[role=alert]')?.textContent)throw Error('Invalid pages accepted');
+        input.value=value;input.form.requestSubmit();
+        await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes(status),tool+' export did not complete');
+      };
+      await choose('Split','2, 1-1','Saved 2 page(s) in 2 PDF(s)');
+      await choose('Extract','3, 1','Saved 2 page(s) in 1 PDF(s)');
       let confirmation='';
       window.confirm=message=>{confirmation=String(message);return false;};
       key('s');await wait(()=>confirmation.includes('Do you really want to save changes')&&document.querySelector('.studio-statusbar')?.textContent.includes('Save cancelled.'),'Ctrl+S confirmation/cancellation failed');
       key('d');
       const mergedBytes=await encode('merged-page-tools-source-edited.pdf');
       await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('Download started:'),'Ctrl+D did not complete');
-      return {splitBytes,mergedBytes};
-    }finally{HTMLAnchorElement.prototype.click=oldClick;window.prompt=oldPrompt;window.confirm=oldConfirm;}
+      return {mergedBytes};
+    }finally{HTMLAnchorElement.prototype.click=oldClick;window.confirm=oldConfirm;}
   }.toString()+')()',180000);
-  const uiSplitOutput=save('ui-split-result.pdf'),uiMergedOutput=save('ui-merged-result.pdf');
-  await fs.writeFile(uiSplitOutput,Buffer.from(pageOutputs.splitBytes,'base64'));
+  const uiMergedOutput=save('ui-merged-result.pdf');
+  assert.match(textOf(save('ui-split-result-002.pdf'),0),/PAGE ONE/);
+  assert.equal(infoOf(uiExtractOutput).pageCount,2);
+  assert.match(textOf(uiExtractOutput,0),/PAGE TWO/);
+  assert.match(textOf(uiExtractOutput,1),/PAGE ONE/);
+  console.log('Split and Extract real modal input, validation and Windows file export with correct order passed.');
   await fs.writeFile(uiMergedOutput,Buffer.from(pageOutputs.mergedBytes,'base64'));
   assert.equal(infoOf(uiSplitOutput).pageCount,1);
   assert.match(textOf(uiSplitOutput,0),/PAGE TWO/);

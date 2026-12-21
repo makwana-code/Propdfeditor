@@ -1,3 +1,5 @@
+import {visiblePages} from './visiblePages';
+import {askStudio,selectPages,pageGroups} from './studioDialog';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { pageNumberToIndex, resizeImageRect, screenPointToPdfPoint, screenRectToPdfRect, normalizeOcrWordBox, ocrWordCoveredByEdit } from './desktopGeometry';
@@ -501,7 +503,7 @@ function officeXmlEscape(value: string) {
   return value.replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[char] as string))
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
 }
-function makeOfficeZip(files: Array<{name:string;content:string}>) {
+function makeOfficeZip(files: Array<{name:string;content:string|Uint8Array}>) {
   const encoder = new TextEncoder();
   const crc32 = (bytes: Uint8Array) => {
     let crc = 0xffffffff;
@@ -516,7 +518,7 @@ function makeOfficeZip(files: Array<{name:string;content:string}>) {
   let offset = 0;
   for (const file of files) {
     const name = encoder.encode(file.name);
-    const data = encoder.encode(file.content);
+    const data = typeof file.content==='string'?encoder.encode(file.content):file.content;
     const crc = crc32(data);
     const local = new Uint8Array(30 + name.length + data.length);
     const lv = new DataView(local.buffer);
@@ -701,7 +703,46 @@ function createWordBlob(pages: WordExportPage[]) {
 
 type NativeDesktopDocument = { documentId: string; name: string; sizeBytes: number; modifiedMs: number; recoveredSession: boolean; canUndo: boolean; canRedo: boolean };
 
-function ppmToDataUrl(bytes: Uint8Array) {
+function rasterScale(width:number,height:number,requested:number){
+  if(!Number.isFinite(width*height)||width<=0||height<=0)throw Error('Invalid PDF page dimensions.');
+  return Math.min(requested,8192/Math.max(width,height),Math.sqrt(7900000/(width*height)));
+}
+
+// Recover a single selected page with the bundled PDF.js worker. Isolation
+// validates the page index against both parsers before transferring any bytes.
+async function readRaster(api:NonNullable<Window['proPdfDesktop']>,id:string,index:number,dpi?:number){
+  try{
+    const result=await api.renderPdfPage(id,index,dpi);
+    if(result.metadata.page!==index)throw Error('Unexpected page returned.');
+    return result;
+  }catch(error){
+    const reason=String(error);
+    if(/changed|session|outside document|out.of.range|counts disagree|unexpected page/i.test(reason))throw error;
+    const data=await api.previewPage(id,index);
+    const task=pdfjs.getDocument({data:new Uint8Array(data),isEvalSupported:false});
+    const canvas=document.createElement('canvas');
+    try{
+      const pdf=await task.promise;
+      if(pdf.numPages!==1)throw Error('Could not isolate the requested page.');
+      const pdfPage=await pdf.getPage(1);
+      const base=pdfPage.getViewport({scale:1});
+      const viewport=pdfPage.getViewport({scale:rasterScale(base.width,base.height,(dpi||96)/72)});
+      canvas.width=Math.max(1,Math.floor(viewport.width));
+      canvas.height=Math.max(1,Math.floor(viewport.height));
+      const context=canvas.getContext('2d');
+      if(!context)throw Error('Cannot allocate preview.');
+      await pdfPage.render({canvasContext:context,viewport}).promise;
+      const png=canvas.toDataURL('image/png');
+      if(!png.startsWith('data:image/png'))throw Error('Preview unavailable.');
+      return {data:png,metadata:{width:canvas.width,height:canvas.height,widthPoints:base.width,heightPoints:base.height,page:index,format:'png'}};
+    }finally{
+      canvas.width=canvas.height=0;
+      await task.destroy().catch(()=>undefined);
+    }
+  }
+}
+function ppmToDataUrl(bytes: Uint8Array|string) {
+  if(typeof bytes==='string')return bytes;
   let cursor = 0;
   const readToken = () => {
     while (cursor < bytes.length) {
@@ -1148,26 +1189,18 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
       setBusy(false);
     }
   }
-  async function splitSelectedPages() {
-    if (!opened) return;
-    const match = splitRangeInput.trim().match(/^(\d+)\s*-\s*(\d+)$/);
-    if (!match) { setError('Enter page range like 1-5.'); return; }
-    const first = Number(match[1]);
-    const last = Number(match[2]);
-    if (first < 1 || last < first || last > pageCount) {
-      setError('Page range must be between 1 and ' + pageCount + '.');
-      return;
-    }
-    setBusy(true); setError('');
-    try {
-      const saved = await api.splitPages(opened.documentId, first, last);
-      if (!saved) return;
-      setStatus('Exported selected pages · ' + saved.name + ' · ' + saved.pageCount + ' pages. Original remains unchanged.');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
+  async function splitSelectedPages(split?:boolean) {
+    if(!opened||busy||textBusy)return;
+    setError('');
+    try{
+      const groups=split===undefined?pageGroups(splitRangeInput,pageCount,false):
+        await selectPages(split,pageCount,page+1,true);
+      if(!groups)return;
+      setBusy(true);setStatus('Exporting selected pages…');
+      const saved=await api.exportPages(opened.documentId,groups);
+      setStatus(saved?'Saved '+saved.pageCount+' page(s) in '+saved.files+' PDF(s) · '+saved.name:'Export cancelled.');
+    }catch(e){setError(e instanceof Error?e.message:String(e));setStatus('Page export failed.');}
+    finally{setBusy(false);}
   }
   async function extractCurrentPageText() {
     if (!opened || busy || textBusy) return;
@@ -1250,7 +1283,7 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
       for(let index=first-1;index<last;index++){
         if(stopped())break;
         setStatus('Offline OCR · processing page '+(index+1)+' of '+last+' ('+completed+'/'+(last-first+1)+' completed)');
-        const result=await api.renderPdfPage(opened.documentId,index,300);
+        const result=await readRaster(api,opened.documentId,index,300);
         if(stopped())break;
         await worker.setParameters({user_defined_dpi:String(Math.max(1,Math.round(72*result.metadata.width/result.metadata.widthPoints)))});
         const dataUrl=ppmToDataUrl(result.data);
@@ -1277,7 +1310,7 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
     let worker: any = null;
     try {
       worker = await createNativeOcrWorker(ocrLanguage, stage => { if(ocrRevision===ocrRevisionRef.current)setStatus('Offline OCR · '+stage); });
-      const raster = await api.renderPdfPage(opened.documentId,page,300);
+      const raster = await readRaster(api,opened.documentId,page,300);
       if (ocrRevision !== ocrRevisionRef.current) return;
       await worker.setParameters({ preserve_interword_spaces: '1', user_defined_dpi: String(Math.max(1,Math.round(72*raster.metadata.width/raster.metadata.widthPoints))) });
       const result: any = await worker.recognize(ppmToDataUrl(raster.data), {}, {text:true,blocks:true});
@@ -1289,7 +1322,7 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
       setOcrBoxesByPage(previous=>({...previous,[page]:boxes}));
       setExtractedText(recognized);
       setStatus(recognized
-        ? 'Offline OCR complete · page ' + (page + 1) + ' · ' + recognized.length.toLocaleString() + ' characters recognized. OCR text is available for page search and copy.'
+        ? 'Offline OCR complete · page ' + (page + 1) + ' · ' + recognized.length.toLocaleString() + ' characters recognized. OCR text is available for page search and copy. '+(result.quality?.weak||0)+' low-confidence word(s) to review.'
         : 'Offline OCR completed · no readable text detected on page ' + (page + 1) + '.');
     } catch (e) {
       if (ocrRevision === ocrRevisionRef.current) setError('Offline OCR failed: ' + (e instanceof Error ? e.message : String(e)));
@@ -1300,7 +1333,7 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
   }
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (editingPage) return;
+      if (editingPage || window.document.querySelector('dialog[open]')) return;
       if (opened && !busy && !textBusy && !event.altKey && (event.ctrlKey || event.metaKey)) {
         const active = event.target as HTMLElement|null;
         if (active?.matches('input,textarea,select,[contenteditable]')) return;
@@ -1463,7 +1496,7 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
       setPreview(''); setPageDimensions(null); setPreviewIdentity('');
       setBusy(true);
       if (shouldAnnouncePage) setStatus('Loading page ' + (page+1) + ' of ' + pageCount.toLocaleString() + '…');
-      api.renderPdfPage(opened.documentId, page).then(result => {
+      readRaster(api,opened.documentId, page).then(result => {
         if (!active || request !== requestRef.current) return;
         const dataUrl = ppmToDataUrl(result.data);
         setPageDimensions({ width: result.metadata.width, height: result.metadata.height, widthPoints: result.metadata.widthPoints, heightPoints: result.metadata.heightPoints });
@@ -1484,7 +1517,7 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
         // keeps this prefetch bounded even when the document has 150k pages.
         const neighbour = page + 1 < pageCount ? page + 1 : page - 1;
         if (!initial && neighbour >= 0 && !pageCacheRef.current.has(neighbour)) {
-          void api.renderPdfPage(opened.documentId, neighbour).then(prefetched => {
+          void readRaster(api,opened.documentId, neighbour).then(prefetched => {
             if (!active || request !== requestRef.current || pageCacheRef.current.has(neighbour)) return;
             pageCacheRef.current.set(neighbour, {
               dataUrl: ppmToDataUrl(prefetched.data),
@@ -1525,7 +1558,7 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
         if(!active)return;
         try{
           const cached=pageCacheRef.current.get(index);
-          const rendered=cached?{url:cached.dataUrl,width:cached.metadata.width,height:cached.metadata.height}:await api.renderPdfPage(opened.documentId,index).then(result=>({url:ppmToDataUrl(result.data),width:result.metadata.width,height:result.metadata.height}));
+          const rendered=cached?{url:cached.dataUrl,width:cached.metadata.width,height:cached.metadata.height}:await readRaster(api,opened.documentId,index).then(result=>({url:ppmToDataUrl(result.data),width:result.metadata.width,height:result.metadata.height}));
           if(!active)return;
           setAdjacentNative(old=>old.identity===identity?{identity,pages:[...old.pages,{index,...rendered}]}:old);
         }catch{/* Selected page remains editable even if a neighbour fails. */}
@@ -1687,7 +1720,7 @@ function DesktopPdfWorkspace({ onBack, initial }: { onBack: () => void; initial:
       'Print':()=>void saveCopy(true), 'Undo':()=>void undoPdfEdit(), 'Redo':()=>void redoPdfEdit(),
       'Rotate':()=>void rotateCurrentPage(1), 'Insert':()=>void insertNativePdf('below'),
       'Delete':()=>void deleteCurrentPage(), 'Reorder':()=>showTools('Pages'),
-      'Split':()=>showTools('Pages'), 'Extract':()=>showTools('Pages'), 'Merge':()=>void mergePdfFiles(),
+      'Split':()=>void splitSelectedPages(true), 'Extract':()=>void splitSelectedPages(false), 'Merge':()=>void mergePdfFiles(),
       'Add PDFs':()=>void mergePdfFiles(), 'PDF to Excel':()=>showTools('Convert'),
       'PDF to Word':()=>showTools('Convert'), 'OCR all pages':()=>showTools('OCR'),
       'Protect PDF':()=>setNativeProtect(true), 'Secure Redact':()=>showTools('Protect'),
@@ -2557,7 +2590,11 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       loadingTask=null;
       try{await task?.destroy();}catch{/* cancellation must not mask render errors */}
     };
-    async function renderPage() {      if (!document) return;
+    async function renderPage() {
+      if (!document || (continuousView && continuousUrl)) return;
+      const screen=canvasRef.current;
+      if(screen){screen.width=1;screen.height=1;}
+      setTextHits([]);
       try {
         loadingTask = pdfjs.getDocument({ data: new Uint8Array(document.bytes.slice(0)) });
         const pdf = await loadingTask.promise;
@@ -2575,9 +2612,9 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
-        const dpr = window.devicePixelRatio || 1;
-        canvas.width = Math.round(viewport.width * dpr);
-        canvas.height = Math.round(viewport.height * dpr);
+        const dpr = rasterScale(viewport.width,viewport.height,window.devicePixelRatio || 1);
+        canvas.width = Math.max(1,Math.round(viewport.width * dpr));
+        canvas.height = Math.max(1,Math.round(viewport.height * dpr));
         canvas.style.width = viewport.width + 'px';
         canvas.style.height = viewport.height + 'px';
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -2585,7 +2622,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
         await activeRender.promise;
         activeRender=null;
         if(cancelled)return;
-        const content = await pdfPage.getTextContent();
+        const content = await pdfPage.getTextContent().catch(()=>({items:[],styles:{}}));
         const rawHits: PdfTextHit[] = (content.items as any[])
           .filter(item => typeof item.str === 'string' && item.str.trim() && Array.isArray(item.transform))
           .map((item:any,index:number) => {
@@ -2630,6 +2667,26 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
 
         }
       } catch (error) {
+        if(cancelled)return;
+        if(screen&&window.proPdfDesktop&&document.bytes.byteLength<=192*1024**2){
+          try{
+            const bmp=await window.proPdfDesktop.renderPreviewBytes(new Uint8Array(document.bytes),page-1);
+            if(cancelled)return;
+            const image=new Image();
+            image.src=ppmToDataUrl(bmp.data);
+            await image.decode();
+            if(cancelled||screen!==canvasRef.current)return;
+            const scale=Math.min(900,Math.max(300,(stageRef.current?.clientWidth||760)-40))*zoom/100/bmp.metadata.widthPoints;
+            const width=bmp.metadata.widthPoints*scale,height=bmp.metadata.heightPoints*scale;
+            screen.width=image.naturalWidth;screen.height=image.naturalHeight;
+            screen.style.width=width+'px';screen.style.height=height+'px';
+            screen.getContext('2d')!.drawImage(image,0,0);
+            pageSizeRef.current={width,height};
+            pageMetricsRef.current.set(page,{width,height,scale});
+            setStatus('Page '+page+' loaded with the alternate renderer. Use OCR for scanned text.');
+            return;
+          }catch{/* Show the primary error if both readers fail. */}
+        }
         if(!cancelled)setStatus(error instanceof Error ? error.message : 'Unable to render PDF page.');
       }finally{
         activeRender=null;
@@ -2642,10 +2699,11 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       activeRender?.cancel();
       void releaseLoadingTask();
     };
-  }, [document, page, zoom, ocrWords]);
+  }, [document, page, zoom, ocrWords, continuousView, continuousUrl]);
 
   useEffect(() => {
-    if (!document) return;
+    if (!document || activePanel!=='pages'||!showLeftPanel) return;
+    const viewportAbort=new AbortController();
     let cancelled = false;
     let loadingTask:ReturnType<typeof pdfjs.getDocument>|null=null;
     let activeRender:ReturnType<Awaited<ReturnType<Awaited<ReturnType<typeof pdfjs.getDocument>['promise']>['getPage']>>['render']>|null=null;
@@ -2658,7 +2716,8 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       try {
         loadingTask = pdfjs.getDocument({ data: new Uint8Array(document!.bytes.slice(0)) });
         const pdf = await loadingTask.promise;
-        for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+        for await(const pageNumber of visiblePages(thumbnailCanvasRefs.current,pdf.numPages,viewportAbort.signal,true)) {
+          try{
           if (cancelled) return;
           let canvas = thumbnailCanvasRefs.current.get(pageNumber);
           for (let attempt = 0; !canvas && attempt < 30 && !cancelled; attempt++) {
@@ -2683,7 +2742,9 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
           activeRender=pdfPage.render({ canvasContext: context, viewport });
           await activeRender.promise;
           activeRender=null;
+          pdfPage.cleanup();
           if(cancelled)return;
+          }catch{if(cancelled)return;activeRender=null;}
         }
       } catch (error) {
         if (!cancelled) setStatus(error instanceof Error ? 'Page thumbnails could not be rendered: ' + error.message : 'Page thumbnails could not be rendered.');
@@ -2694,15 +2755,16 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     }
     void renderPageThumbnails();
     return () => {
-      cancelled=true;
+      cancelled=true;viewportAbort.abort();
       activeRender?.cancel();
       void releaseLoadingTask();
     };
-  }, [document]);
+  }, [document,activePanel,showLeftPanel]);
 
   useEffect(() => {
-    if (!continuousView || !document) return;
+    if (!continuousView || !document || !continuousUrl) return;
     const currentDocument = document;
+    const viewportAbort=new AbortController();
     let cancelled = false;
     let loadingTask:ReturnType<typeof pdfjs.getDocument>|null=null;
     let activeRender:ReturnType<Awaited<ReturnType<Awaited<ReturnType<typeof pdfjs.getDocument>['promise']>['getPage']>>['render']>|null=null;
@@ -2715,8 +2777,10 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       try {
         loadingTask = pdfjs.getDocument({ data: new Uint8Array(currentDocument.bytes.slice(0)) });
         const pdf = await loadingTask.promise;
-        const allHits: PdfTextHit[] = [];
-        for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+        const byPage=new Map<number,PdfTextHit[]>();
+        setContinuousHits([]);
+        for await(const pageNumber of visiblePages(continuousCanvasRefs.current,pdf.numPages,viewportAbort.signal,false)) {
+          try{
           if (cancelled) return;
           // React may still be attaching refs for a long document when this
           // effect starts. Wait for each page canvas instead of silently skipping it.
@@ -2734,9 +2798,9 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
           const fitScale = availableWidth / base.width;
           const viewport = pdfPage.getViewport({ scale: fitScale * zoom / 100 });
           pageMetricsRef.current.set(pageNumber, { width: viewport.width, height: viewport.height, scale: viewport.scale });
-          const dpr = Math.min(1.25, window.devicePixelRatio || 1);
-          canvas.width = Math.round(viewport.width * dpr);
-          canvas.height = Math.round(viewport.height * dpr);
+          const dpr = rasterScale(viewport.width,viewport.height,Math.min(1.25,window.devicePixelRatio||1));
+          canvas.width = Math.max(1,Math.round(viewport.width * dpr));
+          canvas.height = Math.max(1,Math.round(viewport.height * dpr));
           canvas.style.width = viewport.width + 'px';
           canvas.style.height = viewport.height + 'px';
           const slot = canvas.closest('.continuous-page-stage') as HTMLElement|null;
@@ -2748,7 +2812,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
           await activeRender.promise;
           activeRender=null;
           if(cancelled)return;
-          const content = await pdfPage.getTextContent();
+          const content = await pdfPage.getTextContent().catch(()=>({items:[],styles:{}}));
           const pageHits:PdfTextHit[]=[];
           (content.items as any[]).filter(item => typeof item.str === 'string' && item.str.trim() && Array.isArray(item.transform)).forEach((item:any,index:number) => {
              const fontMeta = readPdfFontMetadata(pdfPage, item, content.styles);
@@ -2763,16 +2827,23 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
             const right=Math.min(viewport.width,Math.max(...corners.map(p=>p[0]))+pad), bottom=Math.min(viewport.height,Math.max(...corners.map(p=>p[1]))+pad);
             pageHits.push({id:pageNumber+'-'+index,page:pageNumber,text:item.str,x:left/viewport.width,y:top/viewport.height,w:Math.max(1/viewport.width,(right-left)/viewport.width),h:Math.max(1/viewport.height,(bottom-top)/viewport.height),baseline:Math.abs(uxY)<.02&&uxX>.99?y0/viewport.height:undefined,fontSize:glyphHeight/Math.max(.01,viewport.scale),fontName:fontMeta.fontName,fontFamily:fontMeta.fontFamily,bold:fontMeta.bold,italic:fontMeta.italic,underline:fontMeta.underline,align:'left'});
           });
-          allHits.push(...groupNativeHits(pageHits,viewport.width,viewport.height,viewport.scale));
-        }
-        if (!cancelled) {
-          // Scanned pages still get selectable word targets when OCR has already been run.
-          // Include OCR word targets even on mixed pages that already contain native text.
-          Object.entries(ocrWords).forEach(([pageKey, words]) => {
-            const pageNumber = Number(pageKey);
+          if(cancelled)return;
+          const allHits=groupNativeHits(pageHits,viewport.width,viewport.height,viewport.scale);
+          const words=ocrWords[pageNumber]||[];
             groupOcrWordsToLines(words).forEach((line, index) => allHits.push({ id:'ocr-line-'+pageNumber+'-'+index, page:pageNumber, text:line.text, x:line.x, y:line.y, w:line.w, h:line.h, cleanBackground:line.cleanBackground, fontSize:Math.max(7, Math.min(24, line.h * (pageMetricsRef.current.get(pageNumber)?.height || 700) * .72 / Math.max(.01, pageMetricsRef.current.get(pageNumber)?.scale || 1))) }));
-          });
-          setContinuousHits(allHits);
+          byPage.set(pageNumber,allHits);
+          if(pdf.numPages>12){
+            for(const key of byPage.keys()){
+              if(key!==pageNumber&&continuousCanvasRefs.current.get(key)?.width===1)byPage.delete(key);
+            }
+          }
+          setContinuousHits([...byPage.values()].flat());
+          pdfPage.cleanup();
+          }catch(e){
+            if(cancelled)return;
+            activeRender=null;
+            setStatus('Page '+pageNumber+' could not render. Switch to single-page view to retry.');
+          }
         }
       } catch (error) {
         if (!cancelled) setStatus(error instanceof Error ? error.message : 'Unable to render continuous PDF pages.');
@@ -2783,11 +2854,11 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     }
     void renderAllPages();
     return () => {
-      cancelled=true;
+      cancelled=true;viewportAbort.abort();
       activeRender?.cancel();
       void releaseLoadingTask();
     };
-  }, [continuousView, document, zoom, ocrWords]);
+  }, [continuousView, continuousUrl, document, zoom, ocrWords]);
 
   useEffect(() => {
     if (!resizingPanel) return;
@@ -2836,6 +2907,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     }
     window.addEventListener('paste', onPaste, true);
     function onKey(event: KeyboardEvent) {
+      if(window.document.querySelector('dialog[open]'))return;
       if (browsing) return;
       const target = event.target as HTMLElement | null;
       const isTyping = !!target && (
@@ -3318,15 +3390,18 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       continuousCanvasRefs.current.clear();
       outlineTask = pdfjs.getDocument({data:new Uint8Array(bytes.slice(0))});
       const pdfView = await outlineTask.promise;
-      const outline = await pdfView.getOutline();
+      const outline = await pdfView.getOutline().catch(()=>null);
       const entries:Array<{title:string;page:number}> = [];
       const visit = async (nodes:any[]) => { for (const node of nodes || []) { let target:any=node.dest; if (typeof target === 'string') target=await pdfView.getDestination(target); let targetPage=1; if (Array.isArray(target) && target[0]) { try { targetPage=(await pdfView.getPageIndex(target[0]))+1; } catch {} } entries.push({title:String(node.title||'Untitled bookmark'),page:targetPage}); if (node.items?.length) await visit(node.items); } };
-      await visit(outline || []); setBookmarks(entries); setSearchResults([]); setSearchHighlights([]); setTextHits([]);
+      await visit(outline || []).catch(()=>undefined); setBookmarks(entries); setSearchResults([]); setSearchHighlights([]); setTextHits([]);
       setPage(1); setZoom(prefs.zoom); setActivePanel('pages'); setTool(prefs.startTool); const cleanSnapshot: EditorSnapshot = recoveredSnapshot || {annotations:[],comments:[],strokes:[]}; setAnnotations(cleanSnapshot.annotations); setComments(cleanSnapshot.comments); setStrokes(cleanSnapshot.strokes); setOcrPages({}); setOcrWords({}); setFullOcrRange(''); undoRef.current=[]; redoRef.current=[]; lastSnapshotRef.current=cleanSnapshot; setSelectedId(null); setEditingTextId(null); setHistoryItems([{id:crypto.randomUUID(),label:recoveredSnapshot?'Recovered local edits':'Document opened',createdAt:Date.now(),snapshot:cleanSnapshot}]); copiedAnnotationRef.current=null;
       setRibbonTab('Home');
       if(prefs.recentFiles)setRecentFiles(old=>[{file,pages:pageCount,opened:Date.now()},...old.filter(x=>x.file.name!==file.name||x.file.size!==file.size||x.file.lastModified!==file.lastModified)].slice(0,8));
       setStatus(file.name + ' · ' + parsed.getPageCount() + ' pages. '+(prefs.startTool==='edit'?'Edit Text is active: click existing PDF text.':prefs.startTool==='select'?'Hand / Move is active.':'Select Text is active.'));
     } catch (error) {
+      if(desktop&&onOpenLargePdf){
+        try{if(await routeIfLarge(true))return;}catch{/* retain the original diagnostic */}
+      }
       setStatus(desktop && error instanceof Error ? 'Could not open PDF: ' + error.message : 'Could not open this PDF. It may be damaged or password protected.');
     } finally { await outlineTask?.destroy().catch(()=>undefined); openingLocalFile.current = false; }
   }
@@ -3549,9 +3624,9 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     setStatus('Original text marked for deletion. Download the PDF to apply it.');
   }
 
-  function addCommentAt(point: {x:number;y:number}, targetPage = page) {
+  async function addCommentAt(point: {x:number;y:number}, targetPage = page) {
     // Ask for the note only after the user has chosen the exact page position.
-    const entered = commentDraft.trim() || window.prompt('Enter your comment:')?.trim() || '';
+    const entered = commentDraft.trim() || (await askStudio('Comment', '', {title:'Add comment',action:'Add'}))?.trim() || '';
     if (!entered) {
       setTool('select');
       setCommentDraft('');
@@ -3587,7 +3662,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       const pdf = await ocrPdfTask.promise;
       // Share the bounded app-local OCR transport with the native workspace.
       // This avoids worker-side asset fetch and propagates initialization failures.
-      let completedPages=0;
+      let completedPages=0,enhancedPages=0,reviewWords=0;
       const batchCount=range.last-range.first+1;
       worker=await createNativeOcrWorker(ocrLanguage, stage=>{
         setStatus('Offline OCR · page '+Math.min(range.last,range.first+completedPages)+' of '+pdf.numPages+' · '+stage);
@@ -3635,6 +3710,8 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
         processedContext.putImageData(pixels, 0, 0);
         await worker.setParameters({user_defined_dpi:String(Math.max(1,Math.round(72*safeScale)))});
         const result: any = await worker.recognize(processed.toDataURL('image/png'), {}, {text:true,blocks:true});
+        if(result.quality?.enhanced)enhancedPages++;
+        reviewWords+=result.quality?.weak||0;
         const text = result.data.text.trim();
         if (text) extracted[pageNumber] = text;
         // Keep individual word boxes, not only whole-line boxes. Their x/y/width
@@ -3704,7 +3781,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       if(Object.keys(positionedWords).length&&document.file.size<=OCR_COMPARE_MAX_BYTES)setOcrCompareMode(true);
       const recognizedInBatch=Object.keys(extracted).filter(key=>!outsideRange(key)).length;
       const batchWords=Object.entries(positionedWords).filter(([key])=>!outsideRange(key)).reduce((n,[,words])=>n+words.length,0);
-      setStatus('OCR complete: '+recognizedInBatch+' pages recognized. '+batchWords+' words grouped into editable line regions. '+(range.partial?'Selected pages '+range.first+'–'+range.last+' processed; other OCR pages retained. ':'')+'Edit mode is active; click a recognized text line to replace it.');
+      setStatus('OCR complete: '+recognizedInBatch+' pages recognized. '+batchWords+' words grouped into editable line regions. '+enhancedPages+' enhanced page(s). '+reviewWords+' low-confidence word(s) to review. '+(range.partial?'Selected pages '+range.first+'–'+range.last+' processed; other OCR pages retained. ':'')+'Edit mode is active; click a recognized text line to replace it.');
     } catch (error) {
       setStatus(error instanceof Error ? 'OCR failed: ' + error.message : 'OCR failed.');
     } finally {
@@ -5029,21 +5106,39 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     const userPassword=pdfPassword,owner=ownerPassword;setProtectDialog(false);setPdfPassword('');setOwnerPassword('');
     await exportPdf(false,null,async blob=>{if(isDesktopOffline){if(blob.size>100*1024*1024)throw Error('Local password protection supports PDFs up to 100 MiB.');if(!window.proPdfDesktop)throw Error('Local encryption engine unavailable.');const saved=await window.proPdfDesktop.protectPdf(new Uint8Array(await blob.arrayBuffer()),{userPassword,ownerPassword:owner,print:protectPrint,copy:protectCopy,edit:protectEdit});setStatus(saved?'AES-256 password-protected PDF saved locally. Original unchanged.':'Password protection cancelled.');return;}if(blob.size>4000000)throw Error('Password protection supports exported PDFs up to 4 MB.');const form=new FormData();form.append('file',blob,'document.pdf');form.append('userPassword',userPassword);form.append('ownerPassword',owner);form.append('print',String(protectPrint));form.append('copy',String(protectCopy));form.append('edit',String(protectEdit));const res=await fetch('/api/protect-pdf',{method:'POST',body:form});if(!res.ok||!res.headers.get('content-type')?.includes('application/pdf'))throw Error('Password protection failed. The original PDF is unchanged.');const result=await res.blob();if(result.size<100)throw Error('Invalid protected PDF.');downloadStudioFile(result,document.file.name.replace(/\.pdf$/i,'-protected.pdf'));setStatus('Password-protected PDF downloaded. Original remains unchanged.');});
   }
-  async function splitPdf() {
-    if (!document) { setStatus('Open a PDF before splitting.'); return; }
-    const input = window.prompt('Enter pages/ranges to extract (example: 1-3,5):', '1-' + document.pages);
-    if (input === null) return;
-    try {
-      const indices = new Set<number>();
-      for (const part of input.split(',')) {
-        const pieces = part.trim().split('-'); const first = Number(pieces[0]); const last = Number(pieces[1] || pieces[0]);
-        if (!Number.isInteger(first) || !Number.isInteger(last) || first < 1 || last > document.pages || first > last) throw new Error('Enter valid page numbers within this PDF.');
-        for (let n = first; n <= last; n++) indices.add(n - 1);
+  async function splitPdf(split:boolean) {
+    if (!document || busy) return;
+    const groups = await selectPages(split,document.pages,page);
+    if(!groups)return;
+    const save=async(blob:Blob)=>{
+      if(window.proPdfDesktop && blob.size<=256*1024**2){
+        const saved=await window.proPdfDesktop.exportPages(null,groups,new Uint8Array(await blob.arrayBuffer()));
+        setStatus(saved?'Saved '+saved.pageCount+' page(s) in '+saved.files+' PDF(s) · '+saved.name:'Export cancelled.');
+        return;
       }
-      if (!indices.size) throw new Error('Select at least one page.');
-      setBusy(true); setStatus('Splitting PDF…');
-      await exportPdf(false,null,async blob=>{const source=await PDFDocument.load(await blob.arrayBuffer());const output=await PDFDocument.create();const pages=await output.copyPages(source,[...indices].sort((a,b)=>a-b));pages.forEach(p=>output.addPage(p));const bytes=await output.save();downloadStudioFile(new Blob([new Uint8Array(bytes)],{type:'application/pdf'}),'extracted-pages.pdf');setStatus('Created a PDF with '+pages.length+' selected edited page(s).');});
-    } catch (error) { setStatus(error instanceof Error ? error.message : 'Split failed.'); } finally { setBusy(false); }
+      const source=await PDFDocument.load(await blob.arrayBuffer());
+      const files=[];
+      let size=0;
+      for(const group of groups){
+        const output=await PDFDocument.create();
+        const pages=await output.copyPages(source,group.map(n=>n-1));
+        pages.forEach(p=>output.addPage(p));
+        const content=await output.save();
+        size+=content.length;
+        if(size>512*1024**2&&groups.length>1)throw Error('Split fewer pages per batch to reduce memory use.');
+        files.push({name:'Part-'+String(files.length+1).padStart(3,'0')+'.pdf',content});
+      }
+      if(files.length===1)downloadStudioFile(new Blob([new Uint8Array(files[0].content)],{type:'application/pdf'}),'extracted-pages.pdf');
+      else downloadStudioFile(makeOfficeZip(files),'split-pages.zip');
+      setStatus('Created '+files.length+' PDF(s) from selected pages.');
+    };
+    try {
+      setBusy(true);setStatus('Exporting selected pages…');
+      if(!annotations.length&&!comments.length&&!strokes.length&&!Object.keys(ocrWords).length)
+        await save(new Blob([document.bytes],{type:'application/pdf'}));
+      else await exportPdf(false,null,save);
+    }catch(e){setStatus(e instanceof Error?e.message:'Page export failed.');}
+    finally{setBusy(false);}
   }
 
   async function rotatePages(mode: 'all' | 'current' | 'custom') {
@@ -5055,7 +5150,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       // The active page is the page the user is viewing/has selected.
       pagesToRotate = [Math.min(document.pages, Math.max(1, page))];
     } else {
-      const entry = window.prompt(
+      const entry = await askStudio(
         'Enter page numbers or ranges to rotate clockwise by 90°. Examples: 1-5 or 1, 3, 7 or 1-3, 8, 10-12',
         String(page)
       );
@@ -5110,7 +5205,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     if (!document) return;
     if (document.pages <= 1) { setStatus('A PDF must contain at least one page.'); return; }
 
-    const entry = pageToDelete !== undefined ? String(pageToDelete) : window.prompt(
+    const entry = pageToDelete !== undefined ? String(pageToDelete) : await askStudio(
       'Enter page numbers or ranges to delete. Examples: 1-15 or 1, 2, 5, 15 or 1-3, 8, 10-12',
       String(page)
     );
@@ -5421,7 +5516,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     const title:Record<string,string>={'OCR all pages':'OCR range','Add PDFs':'Add PDFs','Merge':'Merge PDFs','Page':'Previous page','Zoom':'100%'};
     const action=browsing.actions[label];
     return <button type="button" className="toolbar-button"
-      disabled={busy||browsing.locked||!browsing.ready||(label==='Undo'&&!browsing.canUndo)||(label==='Redo'&&!browsing.canRedo)}
+      disabled={busy||browsing.locked||(!browsing.ready&&!['Split','Extract','Page','Next page','Save','Save As','Download'].includes(label))||(label==='Undo'&&!browsing.canUndo)||(label==='Redo'&&!browsing.canRedo)}
       onClick={()=>{if(action)action();else void startPageEdit(label);}}>{title[label]||label}</button>;
   }
   return <main data-native-document-name={large?.file.name} data-native-preview-ready={browsing?String(browsing.ready):undefined} className={'app-shell pdf-studio studio-workspace-'+prefs.workspace+(prefs.compactRibbon?' studio-compact-ribbon':'')+(insertingPdf?' studio-inserting-pdf':'')}>
@@ -5475,9 +5570,9 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       {!large&&showRibbonTool("Rotate all",["Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Rotate all"><StudioIcon name="rotate"/><button className="toolbar-button" disabled={!document||busy} onClick={()=>void rotatePages('all')}>Rotate all pages</button></div>}
       {(!large||browsing)&&showRibbonTool("Insert",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Insert"><StudioIcon name="add"/>{ribbonCommand("Insert",<button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>void appendBlankStudio()} title="Append a blank A4 page; use Reorder to reposition it.">Insert</button>)}</div>}
       {(!large||browsing)&&showRibbonTool("Delete",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Delete"><StudioIcon name="delete"/>{ribbonCommand("Delete",<button className="toolbar-button" disabled={!document||document.pages<=1||busy} onClick={()=>void deleteCurrentPage()}>Delete</button>)}</div>}
-      {(!large||browsing)&&showRibbonTool("Extract",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Extract"><StudioIcon name="extract"/>{ribbonCommand("Extract",<button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>void splitPdf()} >Extract</button>)}</div>}
+      {(!large||browsing)&&showRibbonTool("Extract",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Extract"><StudioIcon name="extract"/>{ribbonCommand("Extract",<button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>void splitPdf(false)} >Extract</button>)}</div>}
       {(!large||browsing)&&showRibbonTool("Reorder",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Reorder"><StudioIcon name="pages"/>{ribbonCommand("Reorder",<button type="button" className="toolbar-button" disabled={!document||busy} onClick={()=>{setShowLeftPanel(true);setActivePanel('pages');setStatus('Drag thumbnails or use Move selected page.');}} >Reorder</button>)}</div>}
-      {(!large||browsing)&&showRibbonTool("Split",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Split"><StudioIcon name="split"/>{ribbonCommand("Split",<button className="toolbar-button" disabled={!document} onClick={()=>void splitPdf()}>Split</button>)}</div>}
+      {(!large||browsing)&&showRibbonTool("Split",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Split"><StudioIcon name="split"/>{ribbonCommand("Split",<button className="toolbar-button" disabled={!document||busy} onClick={()=>void splitPdf(true)}>Split</button>)}</div>}
       {(!large||browsing)&&showRibbonTool("Add PDFs",["Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Add PDFs"><StudioIcon name="merge"/>{ribbonCommand("Add PDFs",<label className="toolbar-button merge-file-picker">＋ Add PDFs to merge<input type="file" accept="application/pdf,.pdf" multiple disabled={busy} onChange={event=>{const incoming=Array.from(event.target.files||[]);setMergeFiles(old=>{const seen=new Set(old.map(file=>file.name+'|'+file.size+'|'+file.lastModified));const additions=incoming.filter(file=>{const key=file.name+'|'+file.size+'|'+file.lastModified;if(seen.has(key))return false;seen.add(key);return true;});const next=[...old,...additions];if(next.length>19){setStatus('Maximum 20 PDFs total, including the currently open PDF. Only the first 19 additional PDFs are kept.');return next.slice(0,19);}return next;});event.currentTarget.value='';}} /></label>)}</div>}
       {(!large||browsing)&&showRibbonTool("Merge",["Home","Pages"])&&<div className="ribbon-item ribbon-icon-item" data-tool="Merge"><StudioIcon name="merge"/>{ribbonCommand("Merge",<button className="toolbar-button" disabled={!document||mergeFiles.length<1||busy} onClick={()=>void mergePdfs()}>{document && mergeFiles.length > 0 ? 'Merge ' + (mergeFiles.length + 1) + ' PDFs' : 'Merge PDFs'}</button>)}</div>}
       {showRibbonTool("PDF to Excel",["Convert"])&&<div className="ribbon-item ribbon-icon-item" data-tool="PDF to Excel"><StudioIcon name="convert"/>{ribbonCommand("PDF to Excel",<button className="toolbar-button" disabled={!document||busy} title="Extract PDF text into an Excel workbook" onClick={()=>void convertPdfToOffice('xlsx')}>PDF to Excel</button>)}</div>}
@@ -5523,9 +5618,9 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
         {activePanel==='pages' && !browsing && (document ? <div className="page-mini-list"><div style={{display:'flex',flexDirection:'column',gap:6,padding:'9px',borderBottom:'1px solid #e2e8f0',background:'#f8fafc'}}><b style={{fontSize:11,color:'#334155'}}>Move selected page</b><div style={{display:'flex',alignItems:'center',gap:6,fontSize:11}}><span style={{whiteSpace:'nowrap'}}>Page {page} to</span><input aria-label="Move selected page to position" type="number" min={1} max={document.pages} value={moveDestinationInput} onChange={event=>setMoveDestinationInput(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'){const destination=Number(moveDestinationInput);if(Number.isInteger(destination)&&destination>=1&&destination<=document.pages&&destination!==page)void movePageToPosition(page,destination);else setStatus('Enter a different destination page between 1 and '+document.pages+'.');}}} style={{width:58,minWidth:0,padding:'5px',border:'1px solid #cbd5e1',borderRadius:5,fontSize:12}}/><button type="button" disabled={busy||!Number.isInteger(Number(moveDestinationInput))||Number(moveDestinationInput)<1||Number(moveDestinationInput)>document.pages||Number(moveDestinationInput)===page} onClick={()=>void movePageToPosition(page,Number(moveDestinationInput))} style={{flex:1,padding:'6px 8px',border:0,borderRadius:5,background:'#2563eb',color:'#fff',fontSize:11,fontWeight:600,cursor:'pointer'}}>Move page</button></div><small style={{fontSize:10,color:'#64748b'}}>Drop a PDF on a thumbnail’s upper half to insert above, or lower half to insert below. Drag thumbnails to reorder.</small></div>{Array.from({length:document.pages},(_,index)=><div key={index+1} className={'page-mini-wrap'+(pdfDropTarget?.page===index+1?' pdf-insert-'+pdfDropTarget.side:'')} draggable={!busy} onDragStart={event=>{if(busy){event.preventDefault();return;}pageDragRef.current=index+1;event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',String(index+1));}} onDragOver={event=>{const external=Array.from(event.dataTransfer.types).includes('Files');if(!external&&!pageDragRef.current)return;event.preventDefault();event.stopPropagation();if(busy){event.dataTransfer.dropEffect='none';return;}if(external){event.dataTransfer.dropEffect='copy';const rect=event.currentTarget.getBoundingClientRect();const side=event.clientY<rect.top+rect.height/2?'above':'below';setPdfDropTarget(old=>old?.page===index+1&&old.side===side?old:{page:index+1,side});}else event.dataTransfer.dropEffect='move';}} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setPdfDropTarget(old=>old?.page===index+1?null:old);}} onDrop={event=>{event.preventDefault();event.stopPropagation();setPdfDropTarget(null);const files=Array.from(event.dataTransfer.files);if(files.length){pageDragRef.current=null;const rect=event.currentTarget.getBoundingClientRect();void insertDroppedPdfs(files,index+1,event.clientY<rect.top+rect.height/2?'above':'below');return;}const from=pageDragRef.current;pageDragRef.current=null;if(from&&from!==index+1&&!busy)void movePageToPosition(from,index+1);}} onDragEnd={()=>{pageDragRef.current=null;setPdfDropTarget(null);}} title="Drop a PDF on the upper half to insert before this page, or lower half to insert after. Drag a thumbnail to reorder."><button className={page===index+1?'page-mini active':'page-mini'} onContextMenu={event=>{event.preventDefault();setPageContextMenu({x:event.clientX,y:event.clientY,page:index+1});}} onClick={()=>navigateToPage(index+1)}><span className="page-mini-preview"><canvas aria-label={'Preview of PDF page '+(index+1)} ref={node=>{if(node)thumbnailCanvasRefs.current.set(index+1,node);else thumbnailCanvasRefs.current.delete(index+1);}}/></span><b>{index+1}</b></button><div className="page-order-controls"><button type="button" title="Move page up" aria-label={'Move page '+(index+1)+' up'} disabled={busy||index===0} onClick={()=>void movePageToPosition(index+1,index)}>↑</button><button type="button" title="Move page down" aria-label={'Move page '+(index+1)+' down'} disabled={busy||index===document.pages-1} onClick={()=>void movePageToPosition(index+1,index+2)}>↓</button></div></div>)}<small>{document.pages} page(s) · Drop PDF files above/below a thumbnail to insert pages; drag existing thumbnails to reorder.</small></div> : <div className="thumbnail-empty"><StudioIcon name="pages" size={34}/><p>No PDF open</p><small>Page previews appear here.</small></div>)}
         {pageContextMenu && <div style={{position:'fixed',left:Math.min(pageContextMenu.x,window.innerWidth-220),top:Math.min(pageContextMenu.y,window.innerHeight-150),zIndex:1000,background:'#fff',border:'1px solid #cbd5e1',boxShadow:'0 8px 24px rgba(15,23,42,.18)',borderRadius:8,padding:10,width:205}} onContextMenu={e=>e.preventDefault()}>
           <b style={{display:'block',fontSize:12,marginBottom:8}}>Page {pageContextMenu.page}</b>
-          <button type="button" style={{width:'100%',padding:7,marginBottom:6}} onClick={()=>{const from=pageContextMenu.page;setPageContextMenu(null);const raw=window.prompt('Place selected page '+from+' BEFORE which page number? Enter 1-'+(document?.pages||1)+'.',''+Math.max(1,from-1));if(raw===null)return;const before=Number(raw);if(!Number.isInteger(before)||before<1||before>(document?.pages||0)){setStatus('Enter a valid page number.');return;}if(from===before){setStatus('The selected page is already that page. Choose another page.');return;}const destination=from<before?before-1:before;void movePageToPosition(from,destination);}}>↑ Move before page number…</button>
-           <button type="button" style={{width:'100%',padding:7,marginBottom:6}} onClick={()=>{const from=pageContextMenu.page;setPageContextMenu(null);const raw=window.prompt('Place selected page '+from+' AFTER which page number? Enter 1-'+(document?.pages||1)+'.',''+Math.min(document?.pages||1,from+1));if(raw===null)return;const after=Number(raw);if(!Number.isInteger(after)||after<1||after>(document?.pages||0)){setStatus('Enter a valid page number.');return;}if(from===after){setStatus('Choose a different page number.');return;}void movePageAfter(from,after);}}>↓ Move after page number…</button>
-           <button type="button" style={{width:'100%',padding:7,marginBottom:6}} onClick={()=>{const from=pageContextMenu.page;setPageContextMenu(null);const raw=window.prompt('Move page '+from+' to which final position? Enter 1-'+(document?.pages||1)+'.',''+Math.min(document?.pages||1,from+1));if(raw===null)return;const to=Number(raw);if(!Number.isInteger(to)||to<1||to>(document?.pages||0)){setStatus('Enter a valid destination page number.');return;}void movePageToPosition(from,to);}}>↕ Move to exact position…</button>
+          <button type="button" style={{width:'100%',padding:7,marginBottom:6}} onClick={async()=>{const from=pageContextMenu.page;setPageContextMenu(null);const raw=await askStudio('Place selected page '+from+' BEFORE which page number? Enter 1-'+(document?.pages||1)+'.',''+Math.max(1,from-1));if(raw===null)return;const before=Number(raw);if(!Number.isInteger(before)||before<1||before>(document?.pages||0)){setStatus('Enter a valid page number.');return;}if(from===before){setStatus('The selected page is already that page. Choose another page.');return;}const destination=from<before?before-1:before;void movePageToPosition(from,destination);}}>↑ Move before page number…</button>
+           <button type="button" style={{width:'100%',padding:7,marginBottom:6}} onClick={async()=>{const from=pageContextMenu.page;setPageContextMenu(null);const raw=await askStudio('Place selected page '+from+' AFTER which page number? Enter 1-'+(document?.pages||1)+'.',''+Math.min(document?.pages||1,from+1));if(raw===null)return;const after=Number(raw);if(!Number.isInteger(after)||after<1||after>(document?.pages||0)){setStatus('Enter a valid page number.');return;}if(from===after){setStatus('Choose a different page number.');return;}void movePageAfter(from,after);}}>↓ Move after page number…</button>
+           <button type="button" style={{width:'100%',padding:7,marginBottom:6}} onClick={async()=>{const from=pageContextMenu.page;setPageContextMenu(null);const raw=await askStudio('Move page '+from+' to which final position? Enter 1-'+(document?.pages||1)+'.',''+Math.min(document?.pages||1,from+1));if(raw===null)return;const to=Number(raw);if(!Number.isInteger(to)||to<1||to>(document?.pages||0)){setStatus('Enter a valid destination page number.');return;}void movePageToPosition(from,to);}}>↕ Move to exact position…</button>
           <button type="button" style={{width:'100%',padding:7}} onClick={()=>{const target=pageContextMenu.page;setPageContextMenu(null);navigateToPage(target);}}>Go to this page</button>
           <button type="button" style={{width:'100%',padding:7,marginTop:6}} disabled={busy||!document||document.pages<=1} onClick={()=>{const target=pageContextMenu.page;setPageContextMenu(null);void deleteCurrentPage(target);}}>Delete this page</button>
           <button type="button" style={{width:'100%',padding:7,marginTop:6}} onClick={()=>setPageContextMenu(null)}>Cancel</button>
@@ -5547,7 +5642,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
         {activePanel==='outline' && <div className="nav-results"><b>Document outline</b>{bookmarks.length?bookmarks.map((item,i)=><button key={i} onClick={()=>setPage(item.page)}>{item.title}<small>Page {item.page}</small></button>):<p>This PDF does not contain a built-in outline. Use Search to find headings and topics across all pages.</p>}</div>}
         {activePanel==='search' && <div className="nav-results search-panel"><b>Find in document</b><div className="search-inline"><input value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')void runSearch()}} placeholder="Search text…"/><button onClick={()=>void runSearch()} disabled={busy}>Find</button></div>{searchResults.map((item,i)=><button key={i} onClick={()=>setPage(item.page)}><span>{item.text}</span><small>Page {item.page}</small></button>)}{searchResults.length===0&&<p>Enter a word or phrase and select Find.</p>}</div>}
         {activePanel==='history' && <div className="nav-results edit-history-panel"><div className="history-heading"><b>Edit History</b><button type="button" disabled={!historyItems.length} onClick={()=>{setHistoryItems([]);setStatus('Edit history list cleared. Current PDF edits are unchanged.');}}>Clear list</button></div><p>Choose a previous step to restore that version. Deleting an entry only removes it from this history list.</p>{historyItems.slice().reverse().map(item=><div className="history-item" key={item.id}><div><b>{item.label}</b><small>{new Date(item.createdAt).toLocaleTimeString()}</small></div><button type="button" onClick={()=>restoreHistoryItem(item)}>Restore</button><button type="button" aria-label={'Delete '+item.label+' from history'} onClick={()=>setHistoryItems(old=>old.filter(entry=>entry.id!==item.id))}>×</button></div>)}{!historyItems.length&&<p>No history entries yet.</p>}</div>}
-        {activePanel==='ocr' && <div className="nav-results ocr-panel"><b>Scanned PDF OCR</b><p>Reconstruct scanned text as visible PDF text objects where paper is clean. Photos, stamps, signatures and coloured artwork are preserved from the scan. Original stays left; edit recognized text on the right. Exact fonts and complex layouts may need manual correction.</p><label className="ocr-field">OCR language<select value={ocrLanguage} disabled={busy} onChange={event=>setOcrLanguage(event.target.value)}><option value="eng">English</option><option value="hin">Hindi</option><option value="guj">Gujarati</option><option value="eng+hin">English + Hindi</option><option value="eng+guj">English + Gujarati</option><option value="eng+hin+guj">English + Hindi + Gujarati</option></select></label><label className="ocr-field">Recognition quality<select value={ocrScale} disabled={busy} onChange={event=>setOcrScale(Number(event.target.value))}><option value={2}>Standard (2×)</option><option value={2.5}>High (2.5×)</option><option value={3}>Very High (3×)</option></select></label><label className="ocr-field">Page layout<select aria-label="Full editor OCR page layout" value={fullOcrLayout} disabled={busy} onChange={event=>{const value=event.target.value;if(value==='11'||value==='3'||value==='6')setFullOcrLayout(value);}}><option value="11">Sparse text / forms</option><option value="3">Automatic page layout / columns</option><option value="6">Single text block</option></select></label><label className="ocr-field">OCR page range (optional)<input aria-label="Full editor OCR page range" value={fullOcrRange} onChange={event=>setFullOcrRange(event.target.value)} disabled={busy} placeholder="All pages, or 1-10"/></label><label className="ocr-field">Optional Unicode OCR export fonts<input type="file" accept=".ttf,.otf" multiple disabled={busy} onChange={event=>{void chooseOcrExportFonts(event.target.files);event.target.value='';}}/></label><p>{ocrExportFonts.length?ocrExportFonts.map(item=>item.name).join(', '):'Searchable OCR export needs no extra font. For visible Hindi/Gujarati text edits, select a local font that supports the script.'}</p>{ocrExportFonts.length>0&&<button type="button" disabled={busy} onClick={()=>setOcrExportFonts([])}>Clear OCR fonts</button>}<button type="button" className="ocr-run-button" disabled={!document||busy} onClick={()=>void runOcr()}>{busy?'Processing OCR…':'Scan & Create Editable PDF'}</button>{Object.keys(ocrWords).length>0&&document&&<button type="button" disabled={busy||document.file.size>OCR_COMPARE_MAX_BYTES} title={document.file.size>OCR_COMPARE_MAX_BYTES?'Comparison supports PDFs up to 100 MiB':'Compare original scan and editable page'} onClick={()=>setOcrCompareMode(v=>!v)}>{ocrCompareMode?'Close original comparison':'Compare original scan'}</button>}{busy&&<div className="ocr-progress"><div><span>OCR progress</span><b>{ocrProgress}%</b></div><div className="ocr-progress-track"><i style={{width:ocrProgress+'%'}}/></div></div>}<p>{Object.keys(ocrWords).length} page(s) have OCR text. Rebuilt text is real visible PDF text where safe to replace; image regions remain preserved. Select recognized words or lines on the right to edit.</p></div>}
+        {activePanel==='ocr' && <div className="nav-results ocr-panel"><b>Scanned PDF OCR</b><p>Reconstruct scanned text as visible PDF text objects where paper is clean. Photos, stamps, signatures and coloured artwork are preserved from the scan. Original stays left; edit recognized text on the right. Exact fonts and complex layouts may need manual correction.</p><label className="ocr-field">OCR language<select value={ocrLanguage} disabled={busy} onChange={event=>setOcrLanguage(event.target.value)}><option value="eng">English</option><option value="hin">Hindi</option><option value="guj">Gujarati</option><option value="eng+hin">English + Hindi</option><option value="eng+guj">English + Gujarati</option><option value="eng+hin+guj">English + Hindi + Gujarati</option></select></label><label className="ocr-field">Recognition quality<select value={ocrScale} disabled={busy} onChange={event=>setOcrScale(Number(event.target.value))}><option value={2}>Standard (2×)</option><option value={2.5}>High (2.5×)</option><option value={3}>Very High (3×)</option><option value={300/72}>Fine print (up to 300 dpi)</option></select></label><small>Faint scans are checked twice. Review names, numbers and low-confidence words.</small><label className="ocr-field">Page layout<select aria-label="Full editor OCR page layout" value={fullOcrLayout} disabled={busy} onChange={event=>{const value=event.target.value;if(value==='11'||value==='3'||value==='6')setFullOcrLayout(value);}}><option value="11">Sparse text / forms</option><option value="3">Automatic page layout / columns</option><option value="6">Single text block</option></select></label><label className="ocr-field">OCR page range (optional)<input aria-label="Full editor OCR page range" value={fullOcrRange} onChange={event=>setFullOcrRange(event.target.value)} disabled={busy} placeholder="All pages, or 1-10"/></label><label className="ocr-field">Optional Unicode OCR export fonts<input type="file" accept=".ttf,.otf" multiple disabled={busy} onChange={event=>{void chooseOcrExportFonts(event.target.files);event.target.value='';}}/></label><p>{ocrExportFonts.length?ocrExportFonts.map(item=>item.name).join(', '):'Searchable OCR export needs no extra font. For visible Hindi/Gujarati text edits, select a local font that supports the script.'}</p>{ocrExportFonts.length>0&&<button type="button" disabled={busy} onClick={()=>setOcrExportFonts([])}>Clear OCR fonts</button>}<button type="button" className="ocr-run-button" disabled={!document||busy} onClick={()=>void runOcr()}>{busy?'Processing OCR…':'Scan & Create Editable PDF'}</button>{Object.keys(ocrWords).length>0&&document&&<button type="button" disabled={busy||document.file.size>OCR_COMPARE_MAX_BYTES} title={document.file.size>OCR_COMPARE_MAX_BYTES?'Comparison supports PDFs up to 100 MiB':'Compare original scan and editable page'} onClick={()=>setOcrCompareMode(v=>!v)}>{ocrCompareMode?'Close original comparison':'Compare original scan'}</button>}{busy&&<div className="ocr-progress"><div><span>OCR progress</span><b>{ocrProgress}%</b></div><div className="ocr-progress-track"><i style={{width:ocrProgress+'%'}}/></div></div>}<p>{Object.keys(ocrWords).length} page(s) have OCR text. Rebuilt text is real visible PDF text where safe to replace; image regions remain preserved. Select recognized words or lines on the right to edit.</p></div>}
       </aside>
       <div className="panel-resizer left-resizer" role="separator" aria-orientation="vertical" aria-label="Resize navigation panel" title="Drag to resize navigation panel" onPointerDown={event=>{event.preventDefault();setResizingPanel('left')}} />
       </>}

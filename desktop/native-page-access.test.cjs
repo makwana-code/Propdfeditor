@@ -25,6 +25,22 @@ test('second page recovery, page editing and complete copy preserve page identit
   await qpdf(['--empty','--pages',...parts,'--',source]);
   const original=await fs.readFile(source);
   const normal={source,index:1,root,native,qpdf,verify:async()=>{}};
+  const {exportPages,selections}=require('./page-export.cjs');
+  assert.deepEqual(selections([[3,1,2]],3),[{range:'3,1-2',size:3}]);
+  for(const bad of [[],[[0]],[[4]],[[1],[1]],[[1.5]],[[1,'2']],[[]]])assert.throws(()=>selections(bad,3));
+  const first=path.join(root,'chapter.pdf'),second=path.join(root,'chapter-002.pdf');
+  const extracted=path.join(root,'extract.pdf');
+  const split=await exportPages(normal,[[1,2],[3]],first);
+  assert.equal(split.files,2);
+  assert.match(await native(['text',first,'1']),/SECOND/);
+  assert.match(await native(['text',second,'0']),/LAST/);
+  await assert.rejects(exportPages(normal,[[1]],first),/already exists/);
+  await exportPages(normal,[[3,1,2]],extracted);
+  for(const [i,label] of ['LAST','FIRST','SECOND'].entries())
+    assert.ok((await native(['text',extracted,String(i)])).includes(label));
+  assert.deepEqual(await fs.readFile(source),original);
+  for(const f of [first,second,extracted])await fs.unlink(f);
+  console.log('Split and ordered extract reopened, overlaps and overwrite rejected, original unchanged.');
   const output=path.join(root,'test.ppm');
   const direct=await readPage(normal,'render',[output]);
   assert.equal(direct.page,1);assert.equal(direct.width,340);assert.equal(direct.isolated,false);

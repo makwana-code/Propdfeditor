@@ -280,7 +280,7 @@ async function openLocalDocument(filePath, route = null) {
       // different volume identifiers on Windows for the very same PDF.
       const baseline = await handle.stat({ bigint: true });
       pageCount = await nativePageCount(filePath);
-      if (!route.forceNative && originalStat.size < 1024 ** 3 && pageCount <= 5000) {
+      if (!route.forceNative && originalStat.size < 192 * 1024 ** 2 && pageCount <= 5000) {
         await handle.close();
         return null;
       }
@@ -1408,6 +1408,56 @@ async function pageRequest(documentId, document, index) {
     }
   };
 }
+
+ipcMain.handle('desktop:export-pages', async (event, id, groups, bytes) => {
+  assertTrustedSender(event);
+  const doc = id===null ? null : getDocument(event,id);
+  if(!doc && (!(bytes instanceof Uint8Array) || bytes.length<100 || bytes.length>256*1024**2 ||
+      Buffer.from(bytes.subarray(0,5)).toString('ascii')!=='%PDF-')) throw Error('The edited PDF is invalid or exceeds 256 MiB.');
+  const request = doc ? await pageRequest(id,doc,0) : null;
+  const many = groups?.length>1;
+  const selected=await dialog.showSaveDialog(mainWindow,{
+    title:many?'Save first part · remaining parts will be numbered':'Save selected pages',
+    defaultPath:many?'Split.pdf':'Extracted pages.pdf',
+    filters:[{name:'PDF documents',extensions:['pdf']}]
+  });
+  if(selected.canceled||!selected.filePath)return null;
+  const dest=/\.pdf$/i.test(selected.filePath)?selected.filePath:selected.filePath+'.pdf';
+  if(doc)assertSafeExportDestination(doc,dest);
+  const {exportPages}=require('./page-export.cjs');
+  if(request)return exportPages(request,groups,dest);
+  const dir=await fs.mkdtemp(path.join(app.getPath('temp'),'propdf-selection-'));
+  try{
+    const source=path.join(dir,'edited.pdf');
+    await fs.writeFile(source,bytes,{flag:'wx'});
+    const budget=Math.floor(Math.min(12*1024**3,os.totalmem()*0.75));
+    return await exportPages({source,native:runNativeEngine,verify:async()=>{},
+      qpdf:(args,timeout)=>enqueueNativeWork(()=>runBoundedQpdf(nativeEnginePath(),args,{budget,timeout}))
+    },groups,dest);
+  }finally{await fs.rm(dir,{recursive:true,force:true,maxRetries:3});}
+});
+
+// A preview must never replace an outstanding single-page edit token.
+ipcMain.handle('desktop:preview-bytes',async(event,bytes,index)=>{
+  assertTrustedSender(event);
+  if(!(bytes instanceof Uint8Array)||bytes.length>192*1024**2||!Number.isSafeInteger(index)||index<0||
+      !Buffer.from(bytes.subarray(0,1024)).includes('%PDF-'))throw Error('Invalid preview request.');
+  const dir=await fs.mkdtemp(path.join(app.getPath('temp'),'propdf-view-'));
+  try{
+    const source=path.join(dir,'view.pdf'),output=path.join(dir,'view.ppm');
+    await fs.writeFile(source,bytes,{flag:'wx'});
+    const metadata=JSON.parse(await runNativeEngine(['render',source,String(index),output,'120']));
+    if(metadata.page!==index||(await fs.stat(output)).size>32*1024**2)throw Error('Invalid preview.');
+    return {metadata,data:new Uint8Array(await fs.readFile(output))};
+  }finally{await fs.rm(dir,{recursive:true,force:true,maxRetries:3});}
+});
+
+ipcMain.handle('desktop:preview-page',async (event,id,index)=>{
+  const request=await pageRequest(id,getDocument(event,id),index);
+  const bytes=await pageAccess.editablePage({...request,preview:true});
+  await request.verify();
+  return bytes;
+});
 
 ipcMain.handle('desktop:editable-page', async (event, id, index) => {
   const doc = getDocument(event, id);

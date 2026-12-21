@@ -484,3 +484,15 @@
 .document-tools>button{background:transparent;border:0;color:#1b3859;font-size:22px;cursor:pointer}
 .document-tools>.native-ribbon{flex:1 1 auto;min-width:0}
 .native-studio-header .studio-document-tab button{color:white;background:transparent;border:none;cursor:pointer;white-space:nowrap}
+
+dialog.studio-question { border:0; border-radius:14px; padding:24px; width:min(420px,90vw); color:#152b4b; font:14px "Segoe UI",sans-serif; box-shadow:0 16px 70px #0b214440 }
+dialog.studio-question::backdrop { background:#04193277 }
+.studio-question form { display:grid; gap:10px }
+.studio-question h2 { margin:0 0 6px; font-size:21px }
+.studio-question label { font-weight:600 }
+.studio-question small { color:#42556f; font-size:13px; line-height:1.45 }
+.studio-question input { width:100%; padding:10px; border:1px solid #8da5bf; outline-color:#175ab4; border-radius:6px; font:inherit }
+.studio-question [role=alert] { color:#b42318 }
+.studio-question footer { display:flex; justify-content:flex-end; gap:8px }
+.studio-question button { cursor:pointer; background:white; font:inherit; font-weight:600; padding:9px 15px; border:1px solid #c2ccda; border-radius:7px; color:#152b4b }
+.studio-question button[type=submit] { background:#145bba; color:white; border-color:#145bba }

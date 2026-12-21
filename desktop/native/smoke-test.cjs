@@ -642,6 +642,12 @@ try {
   makePdf(cappedPdf,'','Helvetica','/MediaBox [0 0 2500 2500]');
   const cappedRender=JSON.parse(execFileSync(exe,['render',cappedPdf,'0',ocrRaster,'300'],{encoding:'utf8'}));
   if(cappedRender.width*cappedRender.height>8000000||cappedRender.width<2500||cappedRender.height<2500)throw new Error('OCR raster memory cap incorrect.');
+  const planPdf=path.join(dir,'oversize-drawing.pdf');
+  makePdf(planPdf,'','Helvetica','/MediaBox [0 0 5000 3500]');
+  const plan=JSON.parse(execFileSync(exe,['render',planPdf,'0',ocrRaster],{encoding:'utf8'}));
+  if(plan.width*plan.height>8000000||plan.width<3000||plan.widthPoints!==5000||plan.heightPoints!==3500)
+    throw Error('Oversized drawing did not fit the preview budget.');
+  console.log('17.5 MP engineering drawing preview fits 8 MP, original page coordinates preserved.');
   let invalidDpiRejected=false;
   try{execFileSync(exe,['render',pdf,'0',ocrRaster,'301'],{encoding:'utf8'});}catch(e){invalidDpiRejected=String(e.stderr).includes('INVALID_RENDER_DPI');}
   if(!invalidDpiRejected)throw new Error('Invalid OCR DPI was accepted.');

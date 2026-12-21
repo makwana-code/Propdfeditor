@@ -57,6 +57,9 @@ declare global {
       getPdfInfo(documentId: string): Promise<{ pageCount: number }>;
       inspectTextStyle(documentId:string,pageIndex:number,original:string):Promise<{font:string;fontSize:number;color:string}>;
       extractPdfPageText(documentId: string, pageIndex: number): Promise<string>;
+      renderPreviewBytes(bytes:Uint8Array,index:number):Promise<{data:Uint8Array;metadata:{widthPoints:number;heightPoints:number}}>;
+      previewPage(id:string,index:number):Promise<Uint8Array>;
+      exportPages(id:string|null,groups:number[][],bytes?:Uint8Array):Promise<null|{name:string;files:number;pageCount:number}>;
       editablePage(id:string,index:number):Promise<{bytes:Uint8Array;token:string}>;
       applyEditedPage(id:string,token:string,bytes:Uint8Array):Promise<null|{name:string;sizeBytes:number;pageCount:number}>;
       renderPdfPage(documentId: string, pageIndex: number, dpi?: number): Promise<{
