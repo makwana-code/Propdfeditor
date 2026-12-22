@@ -595,3 +595,31 @@ test('Scan cleanup protects neutral text, restored pixels and small glyphs',asyn
   assert.equal(filterInk(data,'dark',darkMarks(data,100,100)),80);
   assert.equal(data[28],0);
 });
+
+test('Universal cleanup preserves excluded pages and the geometry of a 60 page document',async()=>{
+  const lib=require('pdf-lib');
+  const src=await fs.readFile(path.join(ROOT,'frontend','src','markRemoval.ts'),'utf8');
+  const code=require('node:module').stripTypeScriptTypes(src.replace(/^import .*$/m,'').replace(/^export /gm,''));
+  const {universalCopy,inspect}=require('node:vm').runInNewContext(code+'\n({universalCopy,inspect})',{...lib,setTimeout,Uint8Array,ArrayBuffer});
+  const doc=await lib.PDFDocument.create(),ctx=doc.context;
+  const stamp=ctx.register(ctx.obj({Type:'Annot',Subtype:'Stamp',Rect:[0,0,85,55]}));
+  const list=ctx.register(ctx.obj([stamp]));
+  for(let i=1;i<=60;i++){
+    const p=doc.addPage([400+i,550]);p.setRotation(lib.degrees(i%4*90));
+    p.node.set(lib.PDFName.of('Annots'),list);
+  }
+  const input=new Uint8Array(await doc.save()).buffer;
+  const nums=[1,3,50,59,60];
+  for(const selected of [nums,Array.from({length:60},(_,i)=>i+1)]){
+    const out=await universalCopy(input,selected,()=>{});
+    assert.equal(out.marks,selected.length);
+    const result=await lib.PDFDocument.load(out.output);
+    assert.equal(result.getPageCount(),60);
+    for(let n=1;n<=60;n++){
+      assert.equal(inspect(result,n).marks.length,selected.includes(n)?0:1);
+      assert.equal(result.getPage(n-1).getWidth(),400+n);
+      assert.equal(result.getPage(n-1).getRotation().angle,n%4*90);
+    }
+  }
+  await assert.rejects(universalCopy(input,[1,61],()=>{}),/Invalid page/);
+});

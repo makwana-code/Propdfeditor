@@ -25,3 +25,12 @@ dialog.clean-marks{width:min(1240px,96vw);height:min(850px,92vh);border:0;border
 .cm-actions{display:flex;gap:6px}
 .clean-marks .cm-view{scrollbar-gutter:stable}
 .clean-marks .cm-view figure{align-self:flex-start}
+.clean-marks input[type=text]{width:100%;box-sizing:border-box;margin-top:7px;font:inherit;padding:10px;border-radius:6px;border:1px solid #96aecb}
+.clean-marks .cm-file{color:#155fc0;cursor:pointer;border:1px dashed #84a4cc;padding:9px;text-align:center;border-radius:6px}
+.cm-file input{display:none}
+.cm-name{overflow-wrap:anywhere}
+.cm-actions{align-items:center}
+.cm-actions label{flex:0 0 100px;text-align:center;margin:0}
+.cm-actions input{box-sizing:border-box;text-align:center}
+.clean-marks .cm-warning{color:#8a4607}
+.clean-marks .cm-view img{max-width:none}

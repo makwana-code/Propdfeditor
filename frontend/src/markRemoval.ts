@@ -213,9 +213,14 @@ function reachable(pdf:PDFDocument){
 
 export async function cleanCopy(bytes:ArrayBuffer,action:Action){
   const pdf=await PDFDocument.load(bytes.slice(0),{updateMetadata:false});
+  const before=reachable(pdf);
+  await editPage(pdf,action);
+  return finishCopy(pdf,before);
+}
+
+async function editPage(pdf:PDFDocument,action:Action){
   const {page,annotations,image,box,color}=action;
   const pg=pdf.getPage(page-1),ctx=pdf.context;
-  const before=reachable(pdf);
   const {marks,images}=inspect(pdf,page);
   const indices=new Set(annotations);
   if(!indices.size&&!image)throw Error('Select a mark.');
@@ -260,6 +265,10 @@ export async function cleanCopy(bytes:ArrayBuffer,action:Action){
     }
     resources.set(n('XObject'),objects);pg.node.set(n('Resources'),resources);
   }
+}
+
+async function finishCopy(pdf:PDFDocument,before:Set<PDFObject>){
+  const ctx=pdf.context;
   // Drop displaced annotation appearances and unshared image streams.
   const after=reachable(pdf);
   for(const [ref] of ctx.enumerateIndirectObjects())if(before.has(ref)&&!after.has(ref))ctx.delete(ref);
@@ -269,4 +278,125 @@ export async function cleanCopy(bytes:ArrayBuffer,action:Action){
   const geometry=(d:PDFDocument)=>d.getPages().map(p=>[p.getMediaBox(),p.getCropBox(),p.getRotation().angle]);
   if(JSON.stringify(geometry(check))!==JSON.stringify(geometry(pdf)))throw Error('Page geometry changed.');
   return out;
+}
+
+// Keep small glyphs, dark print edges and axis-aligned rules. Only consider
+// connected strokes on light paper. No geometric transforms or OCR reflow.
+export function universalInk(canvas:HTMLCanvasElement){
+  const w=canvas.width,h=canvas.height,N=w*h;
+  if(!N||N>16000000)throw Error('Image exceeds 16 megapixels.');
+  const ctx=canvas.getContext('2d',{willReadFrequently:true})!;
+  const bg=paper(ctx,{x:0,y:0,w,h});
+  if(bg<190)return 0;
+  const frame=ctx.getImageData(0,0,w,h),d=frame.data;
+  const labels=new Uint8Array(N);
+  let light=0;
+  for(let i=0;i<N;i++){
+    const k=4*i,r=d[k],g=d[k+1],b=d[k+2],hi=Math.max(r,g,b),lo=Math.min(r,g,b);
+    if(d[k+3]<250)continue;
+    if(lo>=bg-22){light++;continue;}
+    labels[i]=hi-lo>=24&&hi>=85?1:lo>=105&&hi-lo<24?2:hi<105?3:0;
+  }
+  if(light<N*.55)return 0;
+  const queue=new Int32Array(N);
+  let changed=0;
+  for(let i=0;i<N;i++){
+    const type=labels[i];if(!type)continue;
+    let a=w,b=h,c=0,e=0,length=1;
+    queue[0]=i;labels[i]=0;
+    for(let j=0;j<length;j++){
+      const q=queue[j],x=q%w,y=Math.floor(q/w);
+      a=Math.min(a,x);b=Math.min(b,y);c=Math.max(c,x);e=Math.max(e,y);
+      for(let yy=Math.max(0,y-1);yy<=Math.min(h-1,y+1);yy++)
+        for(let xx=Math.max(0,x-1);xx<=Math.min(w-1,x+1);xx++){
+          const m=yy*w+xx;
+          if(labels[m]===type){labels[m]=0;queue[length++]=m;}
+        }
+    }
+    const dx=c-a+1,dy=e-b+1,span=Math.max(dx,dy);
+    if(type===1){
+      if(length<8||span<6||length>N*.12)continue;
+    }else{
+      const scale=Math.min(w,h);
+      if(span<Math.max(20,scale*(type===2 ? .019 : .075))||Math.min(dx,dy)<Math.max(6,scale*.009)
+        ||dx>w*.62||dy>h*.45||length>dx*dy*.46||a===0||b===0||c===w-1||e===h-1)continue;
+      // Strong, straight horizontal or vertical edges suggest a table or box.
+      let ruled=false;
+      const rows=new Uint32Array(dy),cols=new Uint32Array(dx);
+      for(let j=0;j<length;j++){
+        const pos=queue[j];
+        if(++rows[Math.floor(pos/w)-b]>.84*dx||++cols[pos%w-a]>.84*dy){ruled=true;break;}
+      }
+      if(ruled)continue;
+    }
+    for(let j=0;j<length;j++){
+      const k=queue[j]*4;
+      d[k]=d[k+1]=d[k+2]=bg;
+    }
+    changed+=length;
+  }
+  if(changed)ctx.putImageData(frame,0,0);
+  return changed;
+}
+
+export async function universalCopy(bytes:ArrayBuffer,pages:number[],progress:(i:number)=>void){
+  const pdf=await PDFDocument.load(bytes.slice(0),{updateMetadata:false});
+  const ctx=pdf.context;
+  if(!pages.length||pages.some(p=>!Number.isInteger(p)||p<1||p>pdf.getPageCount()))throw Error('Invalid page selection.');
+  for(const [,v] of ctx.enumerateIndirectObjects()){
+    if(v instanceof PDFDict&&v.has(n('ByteRange'))&&v.has(n('Contents')))throw Error('Digitally signed PDF. Use an unsigned source.');
+  }
+  const before=reachable(pdf),changed:number[]=[],skipped:number[]=[];
+  const seen=new Map<PDFRawStream,PDFRef|null>();
+  let marks=0,scans=0;
+  for(const page of new Set(pages)){
+    progress(page);
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const info=inspect(pdf,page);
+    let edited=false;
+    if(info.marks.length){
+      await editPage(pdf,{page,annotations:info.marks.map(m=>m.index),color:'all'});
+      marks+=info.marks.length;edited=true;
+    }
+    const node=pdf.getPage(page-1).node;
+    // A lone small logo is not a page scan. Use page proportions as a
+    // conservative guard, and never rescale the image to match the page.
+    const {width:pw,height:ph}=pdf.getPage(page-1).getCropBox();
+    const img=info.images.find(({width,height})=>Math.min(width,height)>=180&&
+      Math.abs(Math.log((width/height)/(pw/ph)))<.23);
+    if(info.images.length>(img?1:0))skipped.push(page);
+    if(img){
+      try{
+        if(!seen.has(img.stream)){
+          const canvas=await scanCanvas(img);
+          try{
+            let ref:PDFRef|null=null;
+            if(universalInk(canvas)){
+              const {width,height}=canvas;
+              const data=canvas.getContext('2d')!.getImageData(0,0,width,height).data;
+              const rgb=new Uint8Array(width*height*3);
+              for(let i=0,j=0;i<data.length;i+=4){rgb[j++]=data[i];rgb[j++]=data[i+1];rgb[j++]=data[i+2];}
+              const replacement=ctx.flateStream(rgb,{Type:'XObject',Subtype:'Image',ColorSpace:'DeviceRGB',BitsPerComponent:8,Width:width,Height:height});
+              const interp=img.stream.dict.get(n('Interpolate'));if(interp)replacement.dict.set(n('Interpolate'),interp);
+              ref=ctx.register(replacement);
+            }
+            seen.set(img.stream,ref);
+          }finally{canvas.width=canvas.height=0;}
+        }
+        const ref=seen.get(img.stream);
+        if(ref){
+          const resources=node.Resources()!.clone(),objects=imageTable(pdf,page)!.clone();
+          objects.set(n(img.name),ref);resources.set(n('XObject'),objects);node.set(n('Resources'),resources);
+          scans++;edited=true;
+        }
+      }catch(e){
+        if(e instanceof RangeError)throw e;
+        if(!skipped.includes(page))skipped.push(page);
+      }
+    }
+    if(edited)changed.push(page);
+  }
+  if(!changed.length)throw Error('No supported marks detected.'+(skipped.length?' Check image formats on pages '+skipped.join(', ')+'.':''));
+  const output=await finishCopy(pdf,before);
+  return {output,changed,skipped,marks,scans};
 }

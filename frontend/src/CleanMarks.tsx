@@ -1,170 +1,162 @@
 import {useEffect,useRef,useState} from 'react';
-import {PDFDocument,PDFDict,PDFName} from 'pdf-lib';
+import {PDFDocument} from 'pdf-lib';
 import * as pdfjs from 'pdfjs-dist';
-import {cleanCopy,inspect,scanCanvas,type Box,type Ink,type Stroke} from './markRemoval';
+import {universalCopy,universalInk} from './markRemoval';
+import {pageGroups} from './studioDialog';
 import './cleanMarks.css';
 
-async function preview(bytes:ArrayBuffer,index:number){
-  const task=pdfjs.getDocument({data:new Uint8Array(bytes.slice(0)),isEvalSupported:false});
-  const canvas=document.createElement('canvas');
+type Props={source?:ArrayBuffer;current:number;count:number;large:boolean;close:()=>void;save:(b:ArrayBuffer)=>Promise<void>;download:(b:Blob,name:string)=>void};
+type Input={data:ArrayBuffer;name:string;count:number;photo:boolean};
+type Result={output:ArrayBuffer;changed:number[];skipped:number[];marks:number;scans:number};
+const openPdf=(data:ArrayBuffer)=>pdfjs.getDocument({data:new Uint8Array(data.slice(0)),isEvalSupported:false});
+async function verify(source:ArrayBuffer,result:Result,progress:(n:number)=>void){
+  const a=openPdf(source),b=openPdf(result.output);
+  async function fingerprint(doc:pdfjs.PDFDocumentProxy,num:number){
+    const p=await doc.getPage(num);
+    try{
+      const text=await p.getTextContent();
+      return JSON.stringify([p.view,p.rotate,p.userUnit,text.items.map((t:any)=>[t.str,t.transform,t.width,t.height])]);
+    }finally{p.cleanup();}
+  }
   try{
-    const pdf=await task.promise,p=await pdf.getPage(index);
-    const base=p.getViewport({scale:1});
-    const viewport=p.getViewport({scale:Math.min(2,1600/Math.max(base.width,base.height))});
-    canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
-    await p.render({canvasContext:canvas.getContext('2d')!,viewport}).promise;
-    const text=await p.getTextContent();
-    const fingerprint=JSON.stringify(text.items.map((t:any)=>[t.str,t.transform,t.width,t.height]));
-    const pixels=canvas.getContext('2d')!.getImageData(0,0,canvas.width,canvas.height).data;
-    const blank=!pixels.some((v,i)=>i%4!==3&&v<225);
-    return {url:canvas.toDataURL(),fingerprint,blank};
-  }finally{canvas.width=canvas.height=0;await task.destroy().catch(()=>{});}
+    const [left,right]=await Promise.all([a.promise,b.promise]);
+    for(const n of result.changed){
+      progress(n);
+      if(await fingerprint(left,n)!==await fingerprint(right,n))throw Error('Page '+n+' text or layout changed. Export blocked.');
+    }
+  }finally{await Promise.allSettled([a.destroy(),b.destroy()]);}
 }
 
-type Props={source:ArrayBuffer;current:number;count:number;large:boolean;close:()=>void;save:(b:ArrayBuffer)=>Promise<void>};
-export default function CleanMarks({source,current,count,large,close,save}:Props){
-  const dialog=useRef<HTMLDialogElement>(null);
-  const [bytes,setBytes]=useState(source),[page,setPage]=useState(current);
-  const [items,setItems]=useState<ReturnType<typeof inspect>>();
-  const [selected,setSelected]=useState<number[]>([]),[image,setImage]=useState('');
-  const [mode,setMode]=useState('marks'),[color,setColor]=useState<Ink>('all');
-  const [strokes,setStrokes]=useState<Stroke[]>([]),[protect,setProtect]=useState(false);
-  const [width,setWidth]=useState(12),[zoom,setZoom]=useState(1),[threshold,setThreshold]=useState(76);
-  const brush=color==='brush',drawing=brush||protect;
-  function clearArea(){setBox(undefined);setStrokes([]);setProtect(false);start.current=null;}
-  function bounds(){
-    if(!brush)return box;
-    if(!chosen||!strokes.some(s=>!s.protect))return;
-    let x=chosen.width,y=chosen.height,r=0,b=0;
-    for(const s of strokes)for(const [a,t] of s.points){
-      const d=Math.ceil(s.width/2)+1;
-      x=Math.min(x,a-d);y=Math.min(y,t-d);r=Math.max(r,a+d);b=Math.max(b,t+d);
-    }
-    x=Math.max(0,x);y=Math.max(0,y);
-    return {x,y,w:Math.min(chosen.width,r)-x,h:Math.min(chosen.height,b)-y};
-  }
-  const [before,setBefore]=useState<Awaited<ReturnType<typeof preview>>>();
-  const [after,setAfter]=useState<{bytes:ArrayBuffer;url:string}>();
-  const [scan,setScan]=useState(''),[box,setBox]=useState<Box>();
-  const [error,setError]=useState(''),[working,setWorking]=useState(false);
-  const [review,setReview]=useState(false);
-  const start=useRef<{x:number;y:number}|null>(null);
-  const chosen=items?.images.find(x=>x.name===image);
-  const reset=()=>{setAfter(undefined);setError('');setReview(false);};
-  useEffect(()=>{const node=dialog.current!;node.showModal();return ()=>node.close();},[]);
+async function renderPage(data:ArrayBuffer,num:number){
+  const task=openPdf(data),c=document.createElement('canvas');
+  try{
+    const pdf=await task.promise,p=await pdf.getPage(num);
+    const base=p.getViewport({scale:1});
+    const viewport=p.getViewport({scale:Math.min(2,1600/Math.max(base.width,base.height))});
+    c.width=Math.ceil(viewport.width);c.height=Math.ceil(viewport.height);
+    await p.render({canvasContext:c.getContext('2d')!,viewport}).promise;
+    return c.toDataURL();
+  }finally{c.width=c.height=0;await task.destroy().catch(()=>{});}
+}
+
+async function cleanPhoto(input:Input):Promise<Result>{
+  const bitmap=await createImageBitmap(new Blob([input.data]));
+  const c=document.createElement('canvas');
+  try{
+    if(bitmap.width*bitmap.height>16000000||Math.max(bitmap.width,bitmap.height)>16000)throw Error('Photo exceeds the 16 MP or 16,000 px limit.');
+    c.width=bitmap.width;c.height=bitmap.height;
+    c.getContext('2d',{willReadFrequently:true})!.drawImage(bitmap,0,0);
+    if(!universalInk(c))throw Error('No supported marks detected on light paper.');
+    const blob=await new Promise<Blob>((resolve,reject)=>c.toBlob(b=>b?resolve(b):reject(Error('Could not export PNG.')),'image/png'));
+    return {output:await blob.arrayBuffer(),changed:[1],marks:0,scans:1,skipped:[]};
+  }finally{bitmap.close();c.width=c.height=0;}
+}
+
+export default function CleanMarks({source,current,count,large,close,save,download}:Props){
+  const dialog=useRef<HTMLDialogElement>(null),stop=useRef(false);
+  const [input,setInput]=useState<Input|undefined>(source?{data:source,count,photo:false,name:''}:undefined);
+  const [selection,setSelection]=useState(String(current)),[index,setIndex]=useState(current);
+  const [result,setResult]=useState<Result>(),[view,setView]=useState<string[]>([]);
+  const [review,setReview]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState('');
+  const [zoom,setZoom]=useState(1);
+  const reset=()=>{setResult(undefined);setReview(false);setError('');};
+  useEffect(()=>{const d=dialog.current!;d.showModal();return ()=>d.close();},[]);
   useEffect(()=>{
+    setView([]);if(!input)return;
     let active=true;
-    setItems(undefined);setBefore(undefined);setImage('');setSelected([]);setMode('marks');reset();
-    void (async()=>{
-      const pdf=await PDFDocument.load(bytes.slice(0),{updateMetadata:false});
-      if(!active)return;
-      if(pdf.context.enumerateIndirectObjects().some(([,v])=>v instanceof PDFDict&&v.has(PDFName.of('ByteRange'))&&v.has(PDFName.of('Contents'))))
-        throw Error('Digitally signed PDF. Use an unsigned source to preserve signature verification.');
-      const details=inspect(pdf,page);
-      const view=await preview(bytes,page);
-      if(!active)return;
-      setItems(details);setBefore(view);
-      setSelected(details.marks.filter(m=>m.kind==='Stamp').map(m=>m.index));
-      if(!details.marks.length&&details.images.length){setMode('scan');setImage(details.images[0].name);}
-    })().catch(e=>{if(active)setError(e.message);});
-    return ()=>{active=false;};
-  },[bytes,page]);
-  useEffect(()=>{
-    let active=true;setScan('');clearArea();setZoom(1);
-    if(chosen&&mode==='scan')void scanCanvas(chosen).then(c=>{
-      if(active)setScan(c.toDataURL());c.width=c.height=0;
-    }).catch(e=>{if(active)setError(e.message);});
-    return ()=>{active=false;};
-  },[chosen,mode]);
-  const changed=bytes!==source;
-  const ready=!!before&&(mode==='marks'?!!selected.length:!!chosen&&(mode==='layer'||!!bounds()));
-  async function build(){
-    if(!before||!ready)return;
-    setWorking(true);reset();
+    const urls:string[]=[];
+    async function show(data:ArrayBuffer){
+      if(!input!.photo)return renderPage(data,index);
+      const url=URL.createObjectURL(new Blob([data]));urls.push(url);return url;
+    }
+    void Promise.all([show(input.data),...(result?[show(result.output)]:[])]).then(v=>{if(active)setView(v);})
+      .catch(e=>{if(active)setError(e.message);});
+    return ()=>{active=false;urls.forEach(url=>URL.revokeObjectURL(url));};
+  },[input,index,result]);
+  let pages:number[]=[],reason='';
+  if(input)try{
+    pages=/^all$/i.test(selection.trim())?Array.from({length:input.count},(_,i)=>i+1):pageGroups(selection,input.count,false)[0];
+  }catch(e){reason=(e as Error).message;}
+  async function choose(file?:File){
+    if(!file)return;
+    reset();setBusy('Opening…');setInput(undefined);
     try{
-      const output=await cleanCopy(bytes,{page,annotations:mode==='marks'?selected:[],image:mode==='marks'?undefined:image,box:mode==='scan'?bounds():undefined,color,strokes,threshold});
-      const view=await preview(output,page);
-      if(view.fingerprint!==before.fingerprint)throw Error('Text or positions changed. This edit was blocked.');
-      if(before.url===view.url)throw Error('No visible change. Try another selection.');
-      if(mode==='layer'&&view.blank)throw Error('This image contains the page. Use scan cleanup instead.');
-      setAfter({bytes:output,url:view.url});
-    }catch(e){setError((e as Error).message);}finally{setWorking(false);}
+      if(file.size>256*1024**2)throw Error('Open PDFs over 256 MiB in the main editor.');
+      const data=await file.arrayBuffer(),photo=!/\.pdf$/i.test(file.name);
+      if(photo&&!/\.(png|jpe?g|webp)$/i.test(file.name))throw Error('Choose a PDF, PNG, JPEG or WebP.');
+      const total=photo?1:(await PDFDocument.load(data.slice(0),{updateMetadata:false})).getPageCount();
+      setInput({data,count:total,photo,name:file.name});setSelection('1');setIndex(1);
+    }catch(e){setError((e as Error).message);}finally{setBusy('');}
+  }
+  async function build(){
+    if(!input||!pages.length)return;
+    reset();stop.current=false;setBusy('Preparing…');
+    function update(n:number,phase:string){
+      if(stop.current)throw Error('Cancelled. Original unchanged.');
+      setBusy(phase+' page '+n+' of '+input!.count);
+    }
+    try{
+      const r=input.photo?await cleanPhoto(input):await universalCopy(input.data,pages,n=>update(n,'Cleaning'));
+      if(!input.photo)await verify(input.data,r,n=>update(n,'Checking'));
+      if(!stop.current){setView([]);setIndex(r.changed[0]);setResult(r);}
+    }catch(e){setError((e as Error).message);}finally{setBusy('');}
   }
   async function finish(){
-    setWorking(true);
-    try{await save(after?.bytes||bytes);}catch(e){setError((e as Error).message);}finally{setWorking(false);}
+    if(!result||!input||!review)return;
+    setBusy('Saving…');
+    try{
+      if(!input.name)await save(result.output);
+      else{
+        const mime=input.photo?'image/png':'application/pdf';
+        download(new Blob([result.output],{type:mime}),input.name.replace(/\.[^.]+$/,'')+'-clean.'+(input.photo?'png':'pdf'));
+        close();
+      }
+    }catch(e){setError((e as Error).message);}finally{setBusy('');}
   }
-  function point(e:React.PointerEvent<HTMLDivElement>){
-    const r=e.currentTarget.getBoundingClientRect();
-    return {x:Math.round(Math.min(1,Math.max(0,(e.clientX-r.left)/r.width))*chosen!.width),
-      y:Math.round(Math.min(1,Math.max(0,(e.clientY-r.top)/r.height))*chosen!.height)};
-  }
-  const canSave=after?review:changed;
-  return <dialog className="clean-marks" ref={dialog} aria-label="Clean signatures and stamps" onCancel={e=>{e.preventDefault();if(!working)close();}}>
-    <header><strong>Clean signatures &amp; stamps</strong><button type="button" disabled={working} onClick={close}>Cancel</button></header>
+  const list=result?.changed||pages;
+  const at=list.indexOf(index);
+  return <dialog className="clean-marks" ref={dialog} aria-label="Universal cleanup" onCancel={e=>{e.preventDefault();if(!busy)close();else stop.current=true;}}>
+    <header><strong>Universal sign, stamp &amp; markup removal</strong>
+      <button onClick={()=>{if(busy)stop.current=true;else close();}}>{busy?'Stop':'Cancel'}</button></header>
     <section>
-      <fieldset disabled={working}>
-        {count>1&&<label>Page (1–{count})<input type="number" key={page} defaultValue={page} min={1} max={count} disabled={!!after}
-          onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();}}
-          onBlur={e=>{const p=Number(e.target.value);if(Number.isInteger(p)&&p>=1&&p<=count)setPage(p);else e.target.value=String(page);}}/></label>}
-        <label>Removal method<select value={mode} onChange={e=>{reset();setMode(e.target.value);setImage(items?.images[0]?.name||'');}}>
-          <option value="marks">Stamp, handwriting or markup</option>
-          <option value="layer">Separate signature or stamp image</option>
-          <option value="scan">Pen, pencil or stamp on a scan</option>
-        </select></label>
-        {mode==='marks'?<>
-          {!items?.marks.length&&<p>No separate mark found on this page.</p>}
-          {items?.marks.map(m=><label className="check" key={m.index}><input type="checkbox" checked={selected.includes(m.index)} onChange={e=>{reset();setSelected(e.target.checked?[...selected,m.index]:selected.filter(i=>i!==m.index));}}/>{m.kind} · {m.index+1}</label>)}
-          <p>Ink can also be a drawing. Select only the marks you want removed.</p>
-        </>:<>
-          <label>Page image<select value={image} onChange={e=>{reset();setImage(e.target.value);}}>
-            {items?.images.map((m,i)=><option key={m.name} value={m.name}>{i+1} · {m.width} × {m.height} px</option>)}
-          </select></label>
-          {!chosen&&<p>No separate image found. Outlined artwork cannot be safely isolated here.</p>}
-          {mode==='scan'?<>
-            <label>Ink on scan<select value={color} onChange={e=>{reset();clearArea();setColor(e.target.value as Ink);}}>
-              <option value="all">All colours · keep neutral print</option><option value="blue">Blue</option><option value="red">Red</option><option value="green">Green</option>
-              <option value="pencil">Pencil / grey · keep dark print</option><option value="dark">Black ink · connected strokes</option><option value="brush">Black pen / any ink · trace by hand</option></select></label>
-            <p>{brush?'Trace only the unwanted strokes. This also erases print under the brush. Switch to Restore to bring pixels back.':color==='dark'?'Box the whole signature with a small margin. Long connected marks inside are selected. Touching text can also be erased. Protect text first.':'Drag a box around the mark. Matching text and logos inside may change. Paint over text to protect it.'} Covered letters cannot be recovered.</p>
-            {color==='pencil'&&<label>Protect shadows below {threshold}<input type="range" min="12" max="190" value={threshold} onChange={e=>{reset();setThreshold(+e.target.value);}}/></label>}
-            <label>Zoom · {zoom}×<input type="range" min="1" max="8" value={zoom} onChange={e=>setZoom(+e.target.value)}/></label>
-            <label className="check"><input type="checkbox" disabled={!brush&&!box} checked={protect} onChange={e=>{reset();setProtect(e.target.checked);}}/>{brush?'Restore original pixels':'Protect text with brush'}</label>
-            {drawing&&<label>Brush · {width} px<input type="range" min="1" max="160" value={width} onChange={e=>setWidth(+e.target.value)}/></label>}
-            <div className="cm-actions"><button disabled={!strokes.length} onClick={()=>{reset();setStrokes(strokes.slice(0,-1));}}>Undo stroke</button>
-            <button onClick={()=>{reset();clearArea();}}>Clear</button></div>
-            {!brush&&color!=='dark'&&chosen&&<button onClick={()=>{reset();clearArea();setBox({x:0,y:0,w:chosen.width,h:chosen.height});}}>Select entire image</button>}
-          </>:<p>This removes every use of the selected image on this page. Check that the underlying text and artwork are intact.</p>}
+      <fieldset disabled={!!busy}>
+        {!large&&<label className="cm-file">{input?'Choose another PDF or photo':'Open PDF or photo'}<input type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" onChange={e=>{void choose(e.target.files?.[0]);e.target.value='';}}/></label>}
+        {input?.name&&<p className="cm-name">{input.name}</p>}
+        {input&&!input.photo&&<>
+          {large?<p>Isolated large-file page. Saving updates this page in a new complete PDF.</p>:<>
+            <label>Pages (1–{input.count})<input type="text" aria-label="Pages to clean" placeholder="1, 3, 8-15, 50" value={selection}
+              onChange={e=>{reset();setSelection(e.target.value);}}
+              onBlur={()=>{if(pages.length&&!pages.includes(index))setIndex(pages[0]);}}/></label>
+            <div className="cm-actions"><button onClick={()=>{reset();setSelection('all');setIndex(1);}}>All pages</button>
+            <button onClick={()=>{reset();setSelection(String(index));}}>This page</button></div>
+            <p>{reason||pages.length+' selected · e.g. 1, 3, 8-15, 50'}</p>
+          </>}
         </>}
-        <button className="primary" disabled={!ready} onClick={()=>void build()}>Preview removal</button>
-        {after&&<><label className="check"><input type="checkbox" checked={review} onChange={e=>setReview(e.target.checked)}/>I checked the text and layout</label>
-          <button disabled={!review} onClick={()=>{setBytes(after.bytes);reset();}}>Keep &amp; edit another mark</button>
-          <button onClick={reset}>Discard preview</button></>}
+        {input&&<>
+          <button className="primary" disabled={!pages.length||!!result} onClick={()=>void build()}>Preview removal</button>
+          {result&&<>
+            <button onClick={reset}>Change selection</button>
+            <p role="status">{result.changed.length} changed · {pages.length-result.changed.length} unchanged<br/>{result.marks} annotations · {result.scans} images</p>
+            {result.skipped.length>0&&<p className="cm-warning">Some images skipped on pages {result.skipped.join(', ')}.</p>}
+          </>}
+          {!!list.length&&!input.photo&&<div className="cm-actions">
+            <button aria-label="Previous preview" disabled={at<=0} onClick={()=>setIndex(list[at-1])}>‹</button>
+            <label>{result?'Changed':'Preview'}<input aria-label="Preview page" type="number" key={index} defaultValue={index} onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();}} onBlur={e=>{const n=Number(e.target.value);if(list.includes(n))setIndex(n);else e.target.value=String(index);}}/></label>
+            <button aria-label="Next preview" disabled={at>=list.length-1} onClick={()=>setIndex(list[at+1])}>›</button></div>}
+          <label>Zoom · {zoom}×<input type="range" min="1" max="4" value={zoom} onChange={e=>setZoom(+e.target.value)}/></label>
+          <p>Review scans closely. Faint print, coloured logos and drawings may change. Overlapping or hidden letters cannot be reconstructed.</p>
+          {result&&<label className="check"><input type="checkbox" checked={review} onChange={e=>setReview(e.target.checked)}/>I checked the text and layout</label>}
+        </>}
         {error&&<div role="alert">{error}</div>}
       </fieldset>
       <div className="cm-view">
-        {mode==='scan'&&scan&&chosen&&!after?<figure style={{minWidth:100*zoom+'%'}}><figcaption>Source image · {drawing?(protect?'restore pixels':'trace a mark'):'drag to select'}</figcaption>
-          <div className="cm-image" onPointerDown={e=>{
-              if(working||!e.isPrimary||e.button!==0)return;
-              reset();const p=point(e);start.current=p;e.currentTarget.setPointerCapture(e.pointerId);
-              if(drawing)setStrokes(s=>[...s,{width,protect,points:[[p.x,p.y]]}]);
-              else{setBox(undefined);setStrokes([]);}
-            }}
-            onPointerMove={e=>{
-              const a=start.current;if(!a||working||!e.isPrimary)return;const b=point(e);
-              if(drawing)setStrokes(s=>{const last=s[s.length-1];return !last?s:[...s.slice(0,-1),{...last,points:[...last.points,[b.x,b.y]]}];});
-              else setBox({x:Math.min(a.x,b.x),y:Math.min(a.y,b.y),w:Math.abs(a.x-b.x),h:Math.abs(a.y-b.y)});
-            }}
-            onPointerUp={()=>start.current=null} onLostPointerCapture={()=>start.current=null} onPointerCancel={()=>start.current=null}>
-            <img src={scan} draggable={false} alt="Select scan marks"/>
-            <svg viewBox={'0 0 '+chosen.width+' '+chosen.height} preserveAspectRatio="none">
-              {strokes.map((s,i)=><polyline key={i} points={[...s.points,[s.points[0][0]+.01,s.points[0][1]]].slice(0,s.points.length===1?2:s.points.length).map(p=>p.join(',')).join(' ')} fill="none" stroke={s.protect?'#00b997':'#f33460'} strokeOpacity=".55" strokeWidth={s.width} strokeLinecap="round" strokeLinejoin="round"/>)}
-            </svg>
-            {box&&<i style={{left:100*box.x/chosen.width+'%',top:100*box.y/chosen.height+'%',width:100*box.w/chosen.width+'%',height:100*box.h/chosen.height+'%'}}/>}
-          </div></figure>:before&&<figure><figcaption>{changed?'Working copy':'Original page'}</figcaption><img alt="Before cleanup" src={before.url}/></figure>}
-        {after&&<figure><figcaption>Cleaned preview</figcaption><img alt="After cleanup" src={after.url}/></figure>}
+        {!input?<p>Choose a PDF or a photo of a document to start.</p>:!view.length?<p>Loading preview…</p>:
+          view.map((url,i)=><figure key={i} style={{minWidth:'calc('+100*zoom/view.length+'% - 8px)'}}>
+            <figcaption>{i?'Cleaned preview':'Original'}{!input.photo?' · '+index:''}</figcaption>
+            <img src={url} alt={i?'After cleanup':'Before cleanup'}/></figure>)}
       </div>
     </section>
-    <footer><span>{working?'Processing locally…':large?'Current page only. Save creates a new complete PDF.':'Only clean documents you are authorised to edit. The original stays unchanged.'}</span>
-      <button className="primary" disabled={!canSave||working||!before} onClick={()=>void finish()}>{large?'Save complete copy':'Download clean PDF'}</button></footer>
+    <footer><span>{busy||'Only selected pages are processed. The original stays unchanged.'}</span>
+      <button className="primary" disabled={!review||!!busy||!result||view.length!==2||!!error} onClick={()=>void finish()}>{input?.photo?'Download clean photo':large?'Save complete copy':'Download clean PDF'}</button></footer>
   </dialog>;
 }
