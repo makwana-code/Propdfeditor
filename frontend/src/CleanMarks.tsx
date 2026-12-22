@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {PDFDocument,PDFDict,PDFName} from 'pdf-lib';
 import * as pdfjs from 'pdfjs-dist';
-import {cleanCopy,inspect,scanCanvas,type Box} from './markRemoval';
+import {cleanCopy,inspect,scanCanvas,type Box,type Ink,type Stroke} from './markRemoval';
 import './cleanMarks.css';
 
 async function preview(bytes:ArrayBuffer,index:number){
@@ -27,7 +27,22 @@ export default function CleanMarks({source,current,count,large,close,save}:Props
   const [bytes,setBytes]=useState(source),[page,setPage]=useState(current);
   const [items,setItems]=useState<ReturnType<typeof inspect>>();
   const [selected,setSelected]=useState<number[]>([]),[image,setImage]=useState('');
-  const [mode,setMode]=useState('marks'),[color,setColor]=useState<'blue'|'red'>('blue');
+  const [mode,setMode]=useState('marks'),[color,setColor]=useState<Ink>('all');
+  const [strokes,setStrokes]=useState<Stroke[]>([]),[protect,setProtect]=useState(false);
+  const [width,setWidth]=useState(12),[zoom,setZoom]=useState(1),[threshold,setThreshold]=useState(76);
+  const brush=color==='brush',drawing=brush||protect;
+  function clearArea(){setBox(undefined);setStrokes([]);setProtect(false);start.current=null;}
+  function bounds(){
+    if(!brush)return box;
+    if(!chosen||!strokes.some(s=>!s.protect))return;
+    let x=chosen.width,y=chosen.height,r=0,b=0;
+    for(const s of strokes)for(const [a,t] of s.points){
+      const d=Math.ceil(s.width/2)+1;
+      x=Math.min(x,a-d);y=Math.min(y,t-d);r=Math.max(r,a+d);b=Math.max(b,t+d);
+    }
+    x=Math.max(0,x);y=Math.max(0,y);
+    return {x,y,w:Math.min(chosen.width,r)-x,h:Math.min(chosen.height,b)-y};
+  }
   const [before,setBefore]=useState<Awaited<ReturnType<typeof preview>>>();
   const [after,setAfter]=useState<{bytes:ArrayBuffer;url:string}>();
   const [scan,setScan]=useState(''),[box,setBox]=useState<Box>();
@@ -55,23 +70,23 @@ export default function CleanMarks({source,current,count,large,close,save}:Props
     return ()=>{active=false;};
   },[bytes,page]);
   useEffect(()=>{
-    let active=true;setScan('');setBox(undefined);start.current=null;
+    let active=true;setScan('');clearArea();setZoom(1);
     if(chosen&&mode==='scan')void scanCanvas(chosen).then(c=>{
       if(active)setScan(c.toDataURL());c.width=c.height=0;
     }).catch(e=>{if(active)setError(e.message);});
     return ()=>{active=false;};
   },[chosen,mode]);
   const changed=bytes!==source;
-  const ready=!!before&&(mode==='marks'?!!selected.length:!!chosen&&(mode==='layer'||!!box));
+  const ready=!!before&&(mode==='marks'?!!selected.length:!!chosen&&(mode==='layer'||!!bounds()));
   async function build(){
     if(!before||!ready)return;
     setWorking(true);reset();
     try{
-      const output=await cleanCopy(bytes,{page,annotations:mode==='marks'?selected:[],image:mode==='marks'?undefined:image,box:mode==='scan'?box:undefined,color});
+      const output=await cleanCopy(bytes,{page,annotations:mode==='marks'?selected:[],image:mode==='marks'?undefined:image,box:mode==='scan'?bounds():undefined,color,strokes,threshold});
       const view=await preview(output,page);
       if(view.fingerprint!==before.fingerprint)throw Error('Text or positions changed. This edit was blocked.');
       if(before.url===view.url)throw Error('No visible change. Try another selection.');
-      if(mode==='layer'&&view.blank)throw Error('This image contains the page. Use colour cleanup instead.');
+      if(mode==='layer'&&view.blank)throw Error('This image contains the page. Use scan cleanup instead.');
       setAfter({bytes:output,url:view.url});
     }catch(e){setError((e as Error).message);}finally{setWorking(false);}
   }
@@ -93,12 +108,12 @@ export default function CleanMarks({source,current,count,large,close,save}:Props
           onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();}}
           onBlur={e=>{const p=Number(e.target.value);if(Number.isInteger(p)&&p>=1&&p<=count)setPage(p);else e.target.value=String(page);}}/></label>}
         <label>Removal method<select value={mode} onChange={e=>{reset();setMode(e.target.value);setImage(items?.images[0]?.name||'');}}>
-          <option value="marks">Stamp or handwritten annotation</option>
+          <option value="marks">Stamp, handwriting or markup</option>
           <option value="layer">Separate signature or stamp image</option>
-          <option value="scan">Coloured ink on a scan</option>
+          <option value="scan">Pen, pencil or stamp on a scan</option>
         </select></label>
         {mode==='marks'?<>
-          {!items?.marks.length&&<p>No separate Stamp or Ink annotation found on this page.</p>}
+          {!items?.marks.length&&<p>No separate mark found on this page.</p>}
           {items?.marks.map(m=><label className="check" key={m.index}><input type="checkbox" checked={selected.includes(m.index)} onChange={e=>{reset();setSelected(e.target.checked?[...selected,m.index]:selected.filter(i=>i!==m.index));}}/>{m.kind} · {m.index+1}</label>)}
           <p>Ink can also be a drawing. Select only the marks you want removed.</p>
         </>:<>
@@ -107,8 +122,17 @@ export default function CleanMarks({source,current,count,large,close,save}:Props
           </select></label>
           {!chosen&&<p>No separate image found. Outlined artwork cannot be safely isolated here.</p>}
           {mode==='scan'?<>
-            <label>Ink colour<select value={color} onChange={e=>{reset();setColor(e.target.value as 'blue'|'red');}}><option value="blue">Blue</option><option value="red">Red</option></select></label>
-            <p>Drag a rectangle over the mark on the source image. Matching colours inside it may also change. Black ink and hidden letters cannot be reconstructed.</p>
+            <label>Ink on scan<select value={color} onChange={e=>{reset();clearArea();setColor(e.target.value as Ink);}}>
+              <option value="all">All colours · keep neutral print</option><option value="blue">Blue</option><option value="red">Red</option><option value="green">Green</option>
+              <option value="pencil">Pencil / grey · keep dark print</option><option value="dark">Black ink · connected strokes</option><option value="brush">Black pen / any ink · trace by hand</option></select></label>
+            <p>{brush?'Trace only the unwanted strokes. This also erases print under the brush. Switch to Restore to bring pixels back.':color==='dark'?'Box the whole signature with a small margin. Long connected marks inside are selected. Touching text can also be erased. Protect text first.':'Drag a box around the mark. Matching text and logos inside may change. Paint over text to protect it.'} Covered letters cannot be recovered.</p>
+            {color==='pencil'&&<label>Protect shadows below {threshold}<input type="range" min="12" max="190" value={threshold} onChange={e=>{reset();setThreshold(+e.target.value);}}/></label>}
+            <label>Zoom · {zoom}×<input type="range" min="1" max="8" value={zoom} onChange={e=>setZoom(+e.target.value)}/></label>
+            <label className="check"><input type="checkbox" disabled={!brush&&!box} checked={protect} onChange={e=>{reset();setProtect(e.target.checked);}}/>{brush?'Restore original pixels':'Protect text with brush'}</label>
+            {drawing&&<label>Brush · {width} px<input type="range" min="1" max="160" value={width} onChange={e=>setWidth(+e.target.value)}/></label>}
+            <div className="cm-actions"><button disabled={!strokes.length} onClick={()=>{reset();setStrokes(strokes.slice(0,-1));}}>Undo stroke</button>
+            <button onClick={()=>{reset();clearArea();}}>Clear</button></div>
+            {!brush&&color!=='dark'&&chosen&&<button onClick={()=>{reset();clearArea();setBox({x:0,y:0,w:chosen.width,h:chosen.height});}}>Select entire image</button>}
           </>:<p>This removes every use of the selected image on this page. Check that the underlying text and artwork are intact.</p>}
         </>}
         <button className="primary" disabled={!ready} onClick={()=>void build()}>Preview removal</button>
@@ -118,11 +142,23 @@ export default function CleanMarks({source,current,count,large,close,save}:Props
         {error&&<div role="alert">{error}</div>}
       </fieldset>
       <div className="cm-view">
-        {mode==='scan'&&scan&&chosen&&!after?<figure><figcaption>Source image · drag to select</figcaption>
-          <div className="cm-image" onPointerDown={e=>{if(working)return;reset();setBox(undefined);start.current=point(e);e.currentTarget.setPointerCapture(e.pointerId);}}
-            onPointerMove={e=>{const a=start.current;if(!a||working)return;const b=point(e);setBox({x:Math.min(a.x,b.x),y:Math.min(a.y,b.y),w:Math.abs(a.x-b.x),h:Math.abs(a.y-b.y)});}}
-            onPointerUp={()=>start.current=null} onPointerCancel={()=>start.current=null}>
-            <img src={scan} draggable={false} alt="Select coloured ink"/>
+        {mode==='scan'&&scan&&chosen&&!after?<figure style={{minWidth:100*zoom+'%'}}><figcaption>Source image · {drawing?(protect?'restore pixels':'trace a mark'):'drag to select'}</figcaption>
+          <div className="cm-image" onPointerDown={e=>{
+              if(working||!e.isPrimary||e.button!==0)return;
+              reset();const p=point(e);start.current=p;e.currentTarget.setPointerCapture(e.pointerId);
+              if(drawing)setStrokes(s=>[...s,{width,protect,points:[[p.x,p.y]]}]);
+              else{setBox(undefined);setStrokes([]);}
+            }}
+            onPointerMove={e=>{
+              const a=start.current;if(!a||working||!e.isPrimary)return;const b=point(e);
+              if(drawing)setStrokes(s=>{const last=s[s.length-1];return !last?s:[...s.slice(0,-1),{...last,points:[...last.points,[b.x,b.y]]}];});
+              else setBox({x:Math.min(a.x,b.x),y:Math.min(a.y,b.y),w:Math.abs(a.x-b.x),h:Math.abs(a.y-b.y)});
+            }}
+            onPointerUp={()=>start.current=null} onLostPointerCapture={()=>start.current=null} onPointerCancel={()=>start.current=null}>
+            <img src={scan} draggable={false} alt="Select scan marks"/>
+            <svg viewBox={'0 0 '+chosen.width+' '+chosen.height} preserveAspectRatio="none">
+              {strokes.map((s,i)=><polyline key={i} points={[...s.points,[s.points[0][0]+.01,s.points[0][1]]].slice(0,s.points.length===1?2:s.points.length).map(p=>p.join(',')).join(' ')} fill="none" stroke={s.protect?'#00b997':'#f33460'} strokeOpacity=".55" strokeWidth={s.width} strokeLinecap="round" strokeLinejoin="round"/>)}
+            </svg>
             {box&&<i style={{left:100*box.x/chosen.width+'%',top:100*box.y/chosen.height+'%',width:100*box.w/chosen.width+'%',height:100*box.h/chosen.height+'%'}}/>}
           </div></figure>:before&&<figure><figcaption>{changed?'Working copy':'Original page'}</figcaption><img alt="Before cleanup" src={before.url}/></figure>}
         {after&&<figure><figcaption>Cleaned preview</figcaption><img alt="After cleanup" src={after.url}/></figure>}

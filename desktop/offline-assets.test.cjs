@@ -576,3 +576,22 @@ test('Mark cleanup isolates the chosen annotation and preserves the page content
   assert.equal(filterInk(data,'blue'),1);
   assert.deepEqual([...data],[20,20,20,255,255,255,255,255,230,20,10,255]);
 });
+
+test('Scan cleanup protects neutral text, restored pixels and small glyphs',async()=>{
+  const src=await fs.readFile(path.join(ROOT,'frontend','src','markRemoval.ts'),'utf8');
+  const code=require('node:module').stripTypeScriptTypes(src.replace(/^import .*$/m,'').replace(/^export /gm,''));
+  const {filterInk,darkMarks}=require('node:vm').runInNewContext(code+'\n({filterInk,darkMarks})',require('pdf-lib'));
+  for(const color of ['all','green','pencil','brush']){
+    const data=new Uint8ClampedArray([0,0,0,255,0,0,65,255,0,155,20,255,160,160,160,255]);
+    const mask=new Uint8ClampedArray(16).fill(255);mask[3]=0;
+    assert.equal(filterInk(data,color,mask),color==='brush'?3:1);
+    assert.equal(data[0],0);
+    if(color!=='brush')assert.equal(data[6],65);
+    assert.equal(data[color==='pencil'?12:8],255);
+  }
+  const data=new Uint8ClampedArray(100*100*4).fill(255);
+  for(let x=10;x<90;x++)data.fill(0,(x*100+x)*4,(x*100+x)*4+3);
+  data.fill(0,28,31);
+  assert.equal(filterInk(data,'dark',darkMarks(data,100,100)),80);
+  assert.equal(data[28],0);
+});

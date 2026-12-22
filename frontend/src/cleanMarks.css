@@ -20,3 +20,8 @@ dialog.clean-marks{width:min(1240px,96vw);height:min(850px,92vh);border:0;border
 .cm-view img{width:100%;height:auto;display:block;box-shadow:0 2px 6px #001a4220}
 .cm-image{position:relative;cursor:crosshair;touch-action:none;user-select:none}
 .cm-image i{position:absolute;border:2px solid #1475e8;background:#2e88ff25;pointer-events:none}
+.cm-image svg{position:absolute;inset:0;pointer-events:none;width:100%;height:100%;max-width:none}
+.clean-marks input[type=range]{display:block;width:100%;accent-color:#155fc0}
+.cm-actions{display:flex;gap:6px}
+.clean-marks .cm-view{scrollbar-gutter:stable}
+.clean-marks .cm-view figure{align-self:flex-start}
