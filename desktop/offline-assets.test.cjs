@@ -645,3 +645,30 @@ test('Scan cleanup preserves glyphs and horizontal and vertical table rules unde
   assert.ok(universalInk(canvas)>0);
   for(let i=0;i<clean.length;i+=4)if(clean[i]!==255)assert.equal(pixels[i],clean[i]);
 });
+
+test('Rendered scan correction stays on its selected page even with shared content and resources',async()=>{
+  const lib=require('pdf-lib');
+  const src=await fs.readFile(path.join(ROOT,'frontend','src','markRemoval.ts'),'utf8');
+  const code=require('node:module').stripTypeScriptTypes(src.replace(/^import .*$/m,'').replace(/^export /gm,''));
+  const {addScanOverlay}=require('node:vm').runInNewContext(code+'\n({addScanOverlay})',{...lib,Uint8Array,ArrayBuffer});
+  const pdf=await lib.PDFDocument.create(),ctx=pdf.context;
+  const resources=ctx.obj({XObject:{}}),content=ctx.obj([ctx.register(ctx.stream('q Q'))]);
+  const key=lib.PDFName.of;
+  const pages=[pdf.addPage([400,500]),pdf.addPage([400,500])];
+  for(const p of pages){
+    p.node.set(key('Contents'),content);p.node.set(key('Resources'),resources);
+    p.setCropBox(8,10,360,430);p.setRotation(lib.degrees(90));
+  }
+  addScanOverlay(pdf,1,[8,10,368,440],2,2,new Uint8Array([255,255,255,255]),new Uint8Array([0,255,0,0]));
+  const checked=await lib.PDFDocument.load(await pdf.save());
+  const first=checked.getPage(0),second=checked.getPage(1);
+  assert.equal(first.getRotation().angle,90);
+  assert.deepEqual(first.getCropBox(),second.getCropBox());
+  assert.equal(first.node.Contents().size(),4);
+  assert.equal(second.node.Contents().size(),1);
+  const objects=p=>p.node.Resources().lookup(key('XObject'),lib.PDFDict).entries();
+  assert.equal(objects(second).length,0);
+  const obj=checked.context.lookup(objects(first)[0][1]);
+  const mask=obj.dict.lookup(key('SMask'),lib.PDFStream);
+  assert.deepEqual([...require('node:zlib').inflateSync(mask.getContents())],[0,255,0,0]);
+});

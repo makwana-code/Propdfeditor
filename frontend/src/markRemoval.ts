@@ -509,6 +509,103 @@ export function universalInk(canvas:HTMLCanvasElement){
   return changed;
 }
 
+function addScanOverlay(pdf:PDFDocument,num:number,bounds:number[],w:number,h:number,gray:Uint8Array,alpha:Uint8Array){
+  // Keep the original page content and searchable text. Only put
+  // paper colour over changed pixels. This is not secure redaction.
+  const ctx=pdf.context,pg=pdf.getPage(num-1),node=pg.node;
+  const spec={Type:'XObject',Subtype:'Image',Width:w,Height:h,ColorSpace:'DeviceGray',BitsPerComponent:8,Interpolate:false};
+  const mask=ctx.register(ctx.flateStream(alpha,spec));
+  const overlay=ctx.register(ctx.flateStream(gray,{...spec,SMask:mask}));
+  const resources=node.Resources()?.clone()||ctx.obj({});
+  const objects=resources.lookupMaybe(n('XObject'),PDFDict)?.clone()||ctx.obj({});
+  const key=objects.uniqueKey('CleanScan');
+  objects.set(key,overlay);resources.set(n('XObject'),objects);
+  node.set(n('Resources'),resources);
+  const old=node.Contents();
+  const contents=old instanceof PDFArray?old.clone():ctx.obj([]);
+  if(old instanceof PDFStream)contents.push(node.get(n('Contents'))!);
+  contents.insert(0,ctx.getPushGraphicsStateContentStream());
+  contents.push(ctx.getPopGraphicsStateContentStream());
+  const [x,y,r,t]=bounds;
+  const matrix=[r-x,0,0,t-y,x,y].map(v=>v.toFixed(7)).join(' ');
+  contents.push(ctx.register(ctx.flateStream('q '+matrix+' cm '+key.toString()+' Do Q')));
+  node.set(n('Contents'),contents);
+}
+
+// PDF.js can see composited scans even when a single editable page image
+// does not exist (tiles, image masks, inline images and nested forms).
+function renderedScans(source:ArrayBuffer){
+  let task:import('pdfjs-dist').PDFDocumentLoadingTask|undefined;
+  return {
+    async apply(pdf:PDFDocument,num:number):Promise<boolean>{
+      const js=await import('pdfjs-dist');
+      task??=js.getDocument({data:new Uint8Array(source.slice(0)),isEvalSupported:false});
+      const page=await (await task.promise).getPage(num);
+      const canvas=document.createElement('canvas');
+      try{
+        const ops=await page.getOperatorList({annotationMode:js.AnnotationMode.DISABLE});
+        const types=new Set<number>([js.OPS.paintImageXObject,js.OPS.paintImageMaskXObject,
+          js.OPS.paintInlineImageXObject,js.OPS.paintImageXObjectRepeat,js.OPS.paintImageMaskXObjectRepeat,
+          js.OPS.paintInlineImageXObjectGroup,js.OPS.paintImageMaskXObjectGroup]);
+        if(!ops.fnArray.some(op=>types.has(op)))return false;
+        const base=page.getViewport({scale:1,rotation:0});
+        // Work in unrotated crop coordinates, at a bounded scan density.
+        const target=base.width>=780&&base.width<=1160?base.width:1000;
+        const scale=Math.min(target/base.width,2200/base.height,4);
+        const view=page.getViewport({scale,rotation:0});
+        const w=canvas.width=Math.max(1,Math.round(view.width)),h=canvas.height=Math.max(1,Math.round(view.height));
+        const c=canvas.getContext('2d',{willReadFrequently:true})!;
+        await page.render({canvasContext:c,viewport:view,annotationMode:js.AnnotationMode.DISABLE,
+          transform:[w/view.width,0,0,h/view.height,0,0]}).promise;
+        const original=c.getImageData(0,0,w,h).data;
+        if(!universalInk(canvas))return false;
+        const clean=c.getImageData(0,0,w,h).data;
+        const gray=new Uint8Array(w*h),alpha=new Uint8Array(w*h);
+        let diff=0;
+        for(let i=0;i<alpha.length;i++){
+          const k=i*4;
+          gray[i]=clean[k];
+          if(Math.max(original[k],original[k+1],original[k+2])<90)continue;
+          if(original[k]===clean[k]&&original[k+1]===clean[k+1]&&original[k+2]===clean[k+2])continue;
+          alpha[i]=255;diff++;
+        }
+        if(!diff)return false;
+        // Keep visible, native text out of the overlay. An invisible OCR
+        // layer alone does not prevent visual cleanup of the scan below it.
+        let mode=0,visible=false;
+        const modes:number[]=[];
+        for(let i=0;i<ops.fnArray.length;i++){
+          const op=ops.fnArray[i];
+          if(op===js.OPS.save)modes.push(mode);
+          if(op===js.OPS.restore)mode=modes.pop()??0;
+          if(op===js.OPS.setTextRenderingMode)mode=ops.argsArray[i][0];
+          if(op===js.OPS.showText&&(mode&3)!==3){visible=true;break;}
+        }
+        if(visible){
+          const text=await page.getTextContent();
+          for(const item of text.items){
+            if(!('str' in item)||!item.str.trim())continue;
+            const m=js.Util.transform(view.transform,item.transform);
+            const size=Math.hypot(m[2],m[3]),angle=Math.atan2(m[1],m[0]);
+            const dx=Math.cos(angle),dy=Math.sin(angle);
+            const endX=m[4]+item.width*scale*dx,endY=m[5]+item.width*scale*dy;
+            const padX=2+Math.abs(dy)*size,padY=2+Math.abs(dx)*size;
+            const x0=Math.max(0,Math.floor(Math.min(m[4],endX)-padX));
+            const x1=Math.min(w,Math.ceil(Math.max(m[4],endX)+padX));
+            const y0=Math.max(0,Math.floor(Math.min(m[5],endY)-padY));
+            const y1=Math.min(h,Math.ceil(Math.max(m[5],endY)+padY));
+            if(x0<x1)for(let y=y0;y<y1;y++)alpha.fill(0,y*w+x0,y*w+x1);
+          }
+          if(!alpha.some(v=>v!==0))return false;
+        }
+        addScanOverlay(pdf,num,page.view,w,h,gray,alpha);
+        return true;
+      }finally{canvas.width=canvas.height=0;page.cleanup();}
+    },
+    async close(){await task?.destroy().catch(()=>{});}
+  };
+}
+
 export async function universalCopy(bytes:ArrayBuffer,pages:number[],progress:(i:number)=>void){
   const pdf=await PDFDocument.load(bytes.slice(0),{updateMetadata:false});
   const ctx=pdf.context;
@@ -519,54 +616,69 @@ export async function universalCopy(bytes:ArrayBuffer,pages:number[],progress:(i
   const before=reachable(pdf),changed:number[]=[],skipped:number[]=[];
   const seen=new Map<PDFRawStream,PDFRef|null>();
   let marks=0,scans=0;
-  for(const page of new Set(pages)){
-    progress(page);
-    await new Promise(resolve=>setTimeout(resolve,0));
-    const info=inspect(pdf,page);
-    let edited=false;
-    if(info.marks.length){
-      await editPage(pdf,{page,annotations:info.marks.map(m=>m.index),color:'all'});
-      marks+=info.marks.length;edited=true;
-    }
-    const node=pdf.getPage(page-1).node;
-    // A lone small logo is not a page scan. Use page proportions as a
-    // conservative guard, and never rescale the image to match the page.
-    const {width:pw,height:ph}=pdf.getPage(page-1).getCropBox();
-    const img=info.images.find(({width,height})=>Math.min(width,height)>=128&&
-      Math.abs(Math.log((width/height)/(pw/ph)))<.23);
-    if(info.images.length>(img?1:0))skipped.push(page);
-    if(img){
-      try{
-        if(!seen.has(img.stream)){
-          const canvas=await scanCanvas(img);
-          try{
-            let ref:PDFRef|null=null;
-            if(universalInk(canvas)){
-              const {width,height}=canvas;
-              const data=canvas.getContext('2d')!.getImageData(0,0,width,height).data;
-              const rgb=new Uint8Array(width*height*3);
-              for(let i=0,j=0;i<data.length;i+=4){rgb[j++]=data[i];rgb[j++]=data[i+1];rgb[j++]=data[i+2];}
-              const replacement=ctx.flateStream(rgb,{Type:'XObject',Subtype:'Image',ColorSpace:'DeviceRGB',BitsPerComponent:8,Width:width,Height:height});
-              const interp=img.stream.dict.get(n('Interpolate'));if(interp)replacement.dict.set(n('Interpolate'),interp);
-              ref=ctx.register(replacement);
-            }
-            seen.set(img.stream,ref);
-          }finally{canvas.width=canvas.height=0;}
-        }
-        const ref=seen.get(img.stream);
-        if(ref){
-          const resources=node.Resources()!.clone(),objects=imageTable(pdf,page)!.clone();
-          objects.set(n(img.name),ref);resources.set(n('XObject'),objects);node.set(n('Resources'),resources);
-          scans++;edited=true;
-        }
-      }catch(e){
-        if(e instanceof RangeError)throw e;
-        if(!skipped.includes(page))skipped.push(page);
+  const rendered:number[]=[],fallback=renderedScans(bytes);
+  try{
+    for(const page of new Set(pages)){
+      progress(page);
+      await new Promise(resolve=>setTimeout(resolve,0));
+      const info=inspect(pdf,page);
+      let edited=false;
+      if(info.marks.length){
+        await editPage(pdf,{page,annotations:info.marks.map(m=>m.index),color:'all'});
+        marks+=info.marks.length;edited=true;
       }
+      const node=pdf.getPage(page-1).node;
+      // A lone small logo is not a page scan. Use page proportions as a
+      // conservative guard, and never rescale the image to match the page.
+      const {width:pw,height:ph}=pdf.getPage(page-1).getCropBox();
+      const img=info.images.find(({width,height})=>Math.min(width,height)>=128&&
+        Math.abs(Math.log((width/height)/(pw/ph)))<.23);
+      let cleanedScan=false;
+      if(img&&info.images.length===1){
+        try{
+          if(!seen.has(img.stream)){
+            const canvas=await scanCanvas(img);
+            try{
+              let ref:PDFRef|null=null;
+              if(universalInk(canvas)){
+                const {width,height}=canvas;
+                const data=canvas.getContext('2d')!.getImageData(0,0,width,height).data;
+                const rgb=new Uint8Array(width*height*3);
+                for(let i=0,j=0;i<data.length;i+=4){rgb[j++]=data[i];rgb[j++]=data[i+1];rgb[j++]=data[i+2];}
+                const replacement=ctx.flateStream(rgb,{Type:'XObject',Subtype:'Image',ColorSpace:'DeviceRGB',BitsPerComponent:8,Width:width,Height:height});
+                const interp=img.stream.dict.get(n('Interpolate'));if(interp)replacement.dict.set(n('Interpolate'),interp);
+                ref=ctx.register(replacement);
+              }
+              seen.set(img.stream,ref);
+            }finally{canvas.width=canvas.height=0;}
+          }
+          const ref=seen.get(img.stream);
+          if(ref){
+            const resources=node.Resources()!.clone(),objects=imageTable(pdf,page)!.clone();
+            objects.set(n(img.name),ref);resources.set(n('XObject'),objects);node.set(n('Resources'),resources);
+            scans++;edited=true;cleanedScan=true;
+          }
+        }catch(e){
+          if(e instanceof RangeError)throw e;
+          // Direct decoding is optional. Try the same renderer as preview.
+        }
+      }
+      if(!cleanedScan&&typeof document!=='undefined'){
+        try{
+          if(await fallback.apply(pdf,page)){
+            rendered.push(page);scans++;edited=true;
+          }
+        }catch(e){
+          if(e instanceof RangeError)throw e;
+          skipped.push(page);
+        }
+      }
+      if(edited)changed.push(page);
     }
-    if(edited)changed.push(page);
-  }
-  if(!changed.length)throw Error('No supported marks detected.'+(skipped.length?' Check image formats on pages '+skipped.join(', ')+'.':''));
+  }finally{await fallback.close();}
+  if(!changed.length)throw Error(skipped.length?
+    'The scan could not be rendered for cleanup on pages '+skipped.join(', ')+'. Try a clear PNG of the page.':
+    'No separate marks or distinct ink strokes found. The original is unchanged.');
   const output=await finishCopy(pdf,before);
-  return {output,changed,skipped,marks,scans};
+  return {output,changed,skipped,marks,scans,rendered};
 }

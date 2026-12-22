@@ -7,7 +7,7 @@ import './cleanMarks.css';
 
 type Props={source?:ArrayBuffer;current:number;count:number;large:boolean;close:()=>void;save:(b:ArrayBuffer)=>Promise<void>;download:(b:Blob,name:string)=>void};
 type Input={data:ArrayBuffer;name:string;count:number;photo:boolean};
-type Result={output:ArrayBuffer;changed:number[];skipped:number[];marks:number;scans:number};
+type Result={rendered?:number[];output:ArrayBuffer;changed:number[];skipped:number[];marks:number;scans:number};
 const openPdf=(data:ArrayBuffer)=>pdfjs.getDocument({data:new Uint8Array(data.slice(0)),isEvalSupported:false});
 async function verify(source:ArrayBuffer,result:Result,progress:(n:number)=>void){
   const a=openPdf(source),b=openPdf(result.output);
@@ -137,6 +137,7 @@ export default function CleanMarks({source,current,count,large,close,save,downlo
           {result&&<>
             <button onClick={reset}>Change selection</button>
             <p role="status">{result.changed.length} changed · {pages.length-result.changed.length} unchanged<br/>{result.marks} annotations · {result.scans} images</p>
+            {!!result.rendered?.length&&<p>Visual cleanup on {result.rendered.length} page(s). Original scan data remains in the PDF. Review before saving.</p>}
             {result.skipped.length>0&&<p className="cm-warning">Some images skipped on pages {result.skipped.join(', ')}.</p>}
           </>}
           {!!list.length&&!input.photo&&<div className="cm-actions">

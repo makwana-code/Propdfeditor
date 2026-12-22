@@ -1,6 +1,6 @@
 {
   "name": "propdf-studio-offline",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "private": true,
   "description": "ProPDF Studio Windows desktop application",
   "main": "main.cjs",
