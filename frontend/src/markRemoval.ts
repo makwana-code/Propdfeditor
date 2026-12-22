@@ -282,6 +282,142 @@ async function finishCopy(pdf:PDFDocument,before:Set<PDFObject>){
 
 // Keep small glyphs, dark print edges and axis-aligned rules. Only consider
 // connected strokes on light paper. No geometric transforms or OCR reflow.
+// A blurred glyph has a dark core surrounded by lighter antialiasing.
+// Protect the whole glyph, not just pixels crossing a single threshold.
+function protectPrint(d:Uint8ClampedArray,w:number,h:number,bg:number){
+  const n=w*h,lum=new Uint8Array(n),safe=new Uint8Array(n);
+  let dark=0,soft=0;
+  const core=Math.round(bg*.5);
+  for(let i=0;i<n;i++){
+    const j=i*4,hi=Math.max(d[j],d[j+1],d[j+2]),lo=Math.min(d[j],d[j+1],d[j+2]);
+    const v=hi-lo>24||d[j+3]<250?255:hi;
+    lum[i]=v;
+    if(v<core)dark++;
+    if(v>=core&&v<bg-24)soft++;
+  }
+  // Protect straight rules even where handwriting interrupts their tone.
+  function rules(start:number,step:number,size:number){
+    let first=-1,last=-1;
+    for(let t=0;t<=size;t++){
+      const k=start+t*step;
+      if(t<size&&lum[k]<bg*.74){
+        if(first<0)first=t;
+        last=t;
+      }else if(first>=0&&(t===size||t-last>3)){
+        if(last-first>=Math.max(52,Math.min(120,size*.08))){
+          for(let x=first;x<=last;x++)safe[start+x*step]=2;
+        }
+        first=-1;
+      }
+    }
+  }
+  for(let y=0;y<h;y++)rules(y*w,1,w);
+  for(let x=0;x<w;x++)rules(x,w,h);
+  const textPage=dark>n*.003&&soft>n*.002;
+  const blur=textPage&&soft>dark*.38;
+  if(textPage){
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+      const k=y*w+x;
+      if(lum[k]>=core||safe[k])continue;
+      let hits=0;
+      for(let v=Math.max(0,y-1);v<=Math.min(h-1,y+1);v++)
+        for(let u=Math.max(0,x-1);u<=Math.min(w-1,x+1);u++)if(lum[v*w+u]<core)hits++;
+      if(hits>=3||lum[k]<core*.63)safe[k]=1;
+    }
+  }
+  if(blur){
+    // Use dense groups of dark pixels to locate runs of small printed
+    // characters. Include weaker digits and punctuation on the same line.
+    const integral=new Uint32Array((w+1)*(h+1));
+    for(let y=0;y<h;y++){
+      let sum=0;
+      for(let x=0;x<w;x++){
+        const pos=y*w+x;
+        if(lum[pos]<core&&safe[pos]!==2)sum++;
+        integral[(y+1)*(w+1)+x+1]=integral[y*(w+1)+x+1]+sum;
+      }
+    }
+    const count=(x:number,y:number,r:number,s:number)=>{
+      const l=Math.max(0,x-r),t=Math.max(0,y-s)*(w+1),b=Math.min(h,y+s+1)*(w+1),a=Math.min(w,x+r+1);
+      return integral[b+a]-integral[t+a]-integral[b+l]+integral[t+l];
+    };
+    for(let i=0;i<n;i++){
+      if(safe[i]===2||lum[i]>=bg*.69)continue;
+      const x=i%w,y=Math.floor(i/w);
+      if(count(x,y,21,6)>=23||count(x,y,6,6)>=15||
+         (lum[i]<core&&count(x,y,14,10)>=25)||y<3||h-y<=3)safe[i]=1;
+      else if(count(x,y,18,9)<13)safe[i]=0;
+    }
+  }
+  const out=new Uint8Array(n);
+  for(let i=0;i<n;i++){
+    if(!safe[i])continue;
+    const x=i%w,y=Math.floor(i/w),radius=2;
+    for(let v=Math.max(0,y-radius);v<=Math.min(h-1,y+radius);v++)
+      for(let u=Math.max(0,x-radius);u<=Math.min(w-1,x+radius);u++){
+        const p=v*w+u;
+        if(lum[p]<255||safe[i]===2)out[p]=1;
+      }
+  }
+  // Release detached fragments of faint ticks that extend into a
+  // protected margin. Never release a rule or a row of joined print.
+  if(blur){
+    const seen=new Uint8Array(n),stack=new Int32Array(n);
+    for(let i=0;i<n;i++){
+      if(!out[i]||lum[i]>bg*.785||seen[i])continue;
+      let size=1,cores=0,cut=false,rule=false;
+      stack[0]=i;seen[i]=1;
+      for(let head=0;head<size;head++){
+        const k=stack[head],x=k%w,y=Math.floor(k/w);
+        if(safe[k]===2||y<3||y>=h-3||x===0||x===w-1)rule=true;
+        if(lum[k]<core)cores++;
+        for(let v=Math.max(0,y-1);v<=Math.min(h-1,y+1);v++)
+          for(let u=Math.max(0,x-1);u<=Math.min(w-1,x+1);u++){
+            const p=v*w+u;
+            if(seen[p]||lum[p]>bg*.785)continue;
+            if(!out[p]){cut=true;continue;}
+            seen[p]=1;stack[size++]=p;
+          }
+      }
+      if(rule||!cut||cores>6||size>58||size<=6&&cores>=2)continue;
+      for(let j=0;j<size;j++){
+        const k=stack[j],x=k%w,y=Math.floor(k/w);out[k]=0;
+        for(let v=Math.max(0,y-1);v<=Math.min(h-1,y+1);v++)
+          for(let u=Math.max(0,x-1);u<=Math.min(w-1,x+1);u++){
+            const p=v*w+u;
+            if(!safe[p]&&lum[p]>bg*.785)out[p]=0;
+          }
+      }
+    }
+  }
+  // A long sweeping stroke isolated from any grid is unlike a letter.
+  // Reject compact shapes, connected rules and components spanning a row.
+  if(textPage){
+    const seen=new Uint8Array(n),q=new Int32Array(n);
+    for(let i=0;i<n;i++){
+      if(seen[i]||lum[i]>=core)continue;
+      let left=w,right=0,top=h,bottom=0,size=1,grid=false;
+      q[0]=i;seen[i]=1;
+      for(let head=0;head<size;head++){
+        const k=q[head],x=k%w,y=Math.floor(k/w);
+        if(safe[k]===2)grid=true;
+        left=Math.min(x,left);right=Math.max(x,right);top=Math.min(top,y);bottom=Math.max(bottom,y);
+        for(let v=Math.max(0,y-1);v<=Math.min(h-1,y+1);v++)
+          for(let u=Math.max(0,x-1);u<=Math.min(w-1,x+1);u++){
+            const p=v*w+u;
+            if(seen[p]||lum[p]>=core)continue;
+            seen[p]=1;q[size++]=p;
+          }
+      }
+      const dx=right-left+1,dy=bottom-top+1;
+      if(grid||dx<Math.max(48,w*.09)||dy<Math.max(14,h*.018)||dx>w*.60||dy>h*.3||
+         size>dx*dy*.22||dx<dy*1.25)continue;
+      for(let j=0;j<size;j++)out[q[j]]=0;
+    }
+  }
+  return {out,blur,lum};
+}
+
 export function universalInk(canvas:HTMLCanvasElement){
   const w=canvas.width,h=canvas.height,N=w*h;
   if(!N||N>16000000)throw Error('Image exceeds 16 megapixels.');
@@ -289,12 +425,24 @@ export function universalInk(canvas:HTMLCanvasElement){
   const bg=paper(ctx,{x:0,y:0,w,h});
   if(bg<190)return 0;
   const frame=ctx.getImageData(0,0,w,h),d=frame.data;
+  const {out:safe,blur,lum}=protectPrint(d,w,h,bg);
   const labels=new Uint8Array(N);
   let light=0;
   for(let i=0;i<N;i++){
     const k=4*i,r=d[k],g=d[k+1],b=d[k+2],hi=Math.max(r,g,b),lo=Math.min(r,g,b);
     if(d[k+3]<250)continue;
     if(lo>=bg-22){light++;continue;}
+    if(safe[i]){
+      if(blur||lum[i]<bg*.5||lum[i]===255||lum[i]>=bg-22)continue;
+      // On sharp scans, keep antialiasing but allow uniform, lighter
+      // ink to meet the dark edge without leaving a bright outline.
+      const x=i%w,y=Math.floor(i/w);
+      let same=0;
+      for(let v=Math.max(0,y-2);v<=Math.min(h-1,y+2);v++)
+        for(let u=Math.max(0,x-2);u<=Math.min(w-1,x+2);u++)if(lum[v*w+u]===lum[i])same++;
+      if(same<7)continue;
+    }
+    if(blur&&lum[i]<255){labels[i]=2;continue;}
     labels[i]=hi-lo>=24&&hi>=85?1:lo>=105&&hi-lo<24?2:hi<105?3:0;
   }
   if(light<N*.55)return 0;
@@ -314,7 +462,14 @@ export function universalInk(canvas:HTMLCanvasElement){
         }
     }
     const dx=c-a+1,dy=e-b+1,span=Math.max(dx,dy);
-    if(type===1){
+    if(type===2&&blur){
+      if(length<3||span<2||length>N*.24)continue;
+      if(length<14&&span<6){
+        let strong=false;
+        for(let j=0;j<length;j++)if(lum[queue[j]]<bg*.45)strong=true;
+        if(strong)continue;
+      }
+    }else if(type===1){
       if(length<8||span<6||length>N*.12)continue;
     }else{
       const scale=Math.min(w,h);
@@ -334,6 +489,21 @@ export function universalInk(canvas:HTMLCanvasElement){
       d[k]=d[k+1]=d[k+2]=bg;
     }
     changed+=length;
+  }
+  if(changed&&blur){
+    // Feather cleanup into the faint halo of removed ink only.
+    const halo=new Uint8Array(N);
+    for(let k=0;k<N;k++){
+      if(safe[k]||lum[k]>=bg-22||d[k*4]!==bg)continue;
+      const x=k%w,y=Math.floor(k/w);
+      for(let v=Math.max(0,y-6);v<=Math.min(h-1,y+6);v++)
+        halo.fill(1,v*w+Math.max(0,x-6),v*w+Math.min(w,x+7));
+    }
+    for(let k=0;k<N;k++){
+      if(safe[k]||lum[k]===255||lum[k]<bg-22||lum[k]>=bg-2)continue;
+      if(!halo[k])continue;
+      d[k*4]=d[k*4+1]=d[k*4+2]=bg;
+    }
   }
   if(changed)ctx.putImageData(frame,0,0);
   return changed;
@@ -362,7 +532,7 @@ export async function universalCopy(bytes:ArrayBuffer,pages:number[],progress:(i
     // A lone small logo is not a page scan. Use page proportions as a
     // conservative guard, and never rescale the image to match the page.
     const {width:pw,height:ph}=pdf.getPage(page-1).getCropBox();
-    const img=info.images.find(({width,height})=>Math.min(width,height)>=180&&
+    const img=info.images.find(({width,height})=>Math.min(width,height)>=128&&
       Math.abs(Math.log((width/height)/(pw/ph)))<.23);
     if(info.images.length>(img?1:0))skipped.push(page);
     if(img){

@@ -623,3 +623,25 @@ test('Universal cleanup preserves excluded pages and the geometry of a 60 page d
   }
   await assert.rejects(universalCopy(input,[1,61],()=>{}),/Invalid page/);
 });
+
+test('Scan cleanup preserves glyphs and horizontal and vertical table rules under lighter ink',async()=>{
+  const src=await fs.readFile(path.join(ROOT,'frontend','src','markRemoval.ts'),'utf8');
+  const code=require('node:module').stripTypeScriptTypes(src.replace(/^import .*$/m,'').replace(/^export /gm,''));
+  const {universalInk}=require('node:vm').runInNewContext(code+'\n({universalInk})',{...require('pdf-lib')});
+  const width=480,height=260;
+  const pixels=new Uint8ClampedArray(width*height*4).fill(255);
+  const set=(x,y,v)=>{const i=4*(y*width+x);pixels.fill(v,i,i+3);};
+  for(let x=12;x<=456;x++)for(const y of [42,105,180])set(x,y,65);
+  for(let y=42;y<=180;y++)for(const x of [12,132,240,456])set(x,y,75);
+  for(let x=24;x<400;x+=13)for(let y=60;y<=75;y++){
+    set(x,y,55);set(x+7,y,55);if(y===68)for(let i=0;i<7;i++)set(x+i,y,55);
+  }
+  const clean=pixels.slice();
+  for(let x=30;x<385;x++){
+    const y=Math.round(95+40*Math.sin(x/18));
+    for(let j=0;j<3;j++)if(pixels[4*((y+j)*width+x)]===255)set(x,y+j,177);
+  }
+  const canvas={width,height,getContext:()=>({canvas,getImageData:(x,y,w,h)=>({data:pixels.slice(y*width*4,(y+h)*width*4)}),putImageData:f=>pixels.set(f.data)})};
+  assert.ok(universalInk(canvas)>0);
+  for(let i=0;i<clean.length;i+=4)if(clean[i]!==255)assert.equal(pixels[i],clean[i]);
+});
