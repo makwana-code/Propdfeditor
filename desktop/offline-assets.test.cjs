@@ -547,3 +547,32 @@ test('Uneven scan illumination, inverted paper and confidence review preserve po
   const quality=scanQuality({blocks:[{paragraphs:[{lines:[{words:[{text:'TEST',confidence:95},{text:'350',confidence:30}]}]}]}]});
   assert.equal(quality.letters,7);assert.equal(quality.weak,1);
 });
+
+test('Mark cleanup isolates the chosen annotation and preserves the page content stream',async()=>{
+  const lib=require('pdf-lib');
+  const src=await fs.readFile(path.join(ROOT,'frontend','src','markRemoval.ts'),'utf8');
+  const here=src.replace(/^import .*$/m,'').replace(/^export /gm,'');
+  const code=require('node:module').stripTypeScriptTypes(here);
+  const {cleanCopy,inspect,filterInk}=require('node:vm').runInNewContext(
+    code+'\n({cleanCopy,inspect,filterInk})',{...lib,Uint8Array,ArrayBuffer});
+  const doc=await lib.PDFDocument.create(),ctx=doc.context;
+  const pg=doc.addPage([400,300]);pg.drawText('AMOUNT 19850');
+  const second=doc.addPage([300,400]);second.setRotation(lib.degrees(90));
+  const stamp=ctx.register(ctx.obj({Type:'Annot',Subtype:'Stamp',Rect:[0,0,90,80]}));
+  const ink=ctx.register(ctx.obj({Type:'Annot',Subtype:'Ink',Rect:[1,1,22,22]}));
+  const note=ctx.register(ctx.obj({Type:'Annot',Subtype:'Text',Rect:[60,60,80,80]}));
+  const annotations=ctx.register(ctx.obj([stamp,ink,note]));
+  for(const page of [pg,second])page.node.set(lib.PDFName.of('Annots'),annotations);
+  const input=new Uint8Array(await doc.save()).buffer;
+  const check=await lib.PDFDocument.load(await cleanCopy(input,{page:1,annotations:[0,1]}));
+  assert.equal(inspect(check,1).marks.length,0);
+  assert.equal(inspect(check,2).marks.length,2);
+  assert.equal(check.getPage(0).node.Annots().size(),1);
+  assert.equal(check.getPage(1).getRotation().angle,90);
+  const stream=p=>Buffer.from(p.node.Contents().lookup(0,lib.PDFStream).getContents());
+  assert.deepEqual(stream(check.getPage(0)),stream(pg));
+  await assert.rejects(cleanCopy(input,{page:1,annotations:[2]}),/Selection/);
+  const data=new Uint8ClampedArray([20,20,20,255,10,30,240,255,230,20,10,255]);
+  assert.equal(filterInk(data,'blue'),1);
+  assert.deepEqual([...data],[20,20,20,255,255,255,255,255,230,20,10,255]);
+});
