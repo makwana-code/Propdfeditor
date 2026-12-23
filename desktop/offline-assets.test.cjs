@@ -703,3 +703,24 @@ test('Whole-document cleanup checks 10, 50 and 500 pages and keeps clean groups 
     assert.equal(unchanged.output,result.output);
   }
 });
+
+test('Sparse continuation sheet detects a fragmented pale stamp and keeps dark rules',async()=>{
+  const src=await fs.readFile(path.join(ROOT,'frontend','src','markRemoval.ts'),'utf8');
+  const code=require('node:module').stripTypeScriptTypes(src.replace(/^import .*$/m,'').replace(/^export /gm,''));
+  const clean=require('node:vm').runInNewContext(code+'\nuniversalInk',{...require('pdf-lib')});
+  const width=480,height=320;
+  const pixels=new Uint8ClampedArray(width*height*4).fill(255);
+  const set=(x,y,v)=>{const i=4*(y*width+x);pixels.fill(v,i,i+3);};
+  const canvas={width,height,getContext:()=>({canvas,getImageData:(x,y,w,h)=>({data:pixels.slice(y*width*4,(y+h)*width*4)}),putImageData:f=>pixels.set(f.data)})};
+  for(let x=40;x<=420;x++)set(x,130,50);
+  for(let x=120;x<=220;x++){set(x,140,224);set(x,182,224);}
+  for(let y=140;y<=182;y++){set(120,y,224);set(220,y,224);}
+  assert.equal(clean(canvas),0);
+  for(let x=124;x<214;x++){
+    const y=Math.round(160+7*Math.sin(x/6));
+    set(x,y,x%4===0?169:225);set(x,y+1,230);
+  }
+  assert.ok(clean(canvas)>0);
+  for(let x=40;x<=420;x++)assert.equal(pixels[4*(130*width+x)],50);
+  for(let y=140;y<=182;y++)for(let x=120;x<=220;x++)assert.equal(pixels[4*(y*width+x)],255);
+});

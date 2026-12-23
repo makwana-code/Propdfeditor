@@ -418,6 +418,59 @@ function protectPrint(d:Uint8ClampedArray,w:number,h:number,bg:number){
   return {out,blur,lum};
 }
 
+// A faint stamp on a sparse sheet can break into dozens of isolated
+// fragments. Group nearby pale strokes before testing size and density.
+// Require a varied, two-dimensional interior, not just a box or rule.
+function paleClusters(lum:Uint8Array,safe:Uint8Array,d:Uint8ClampedArray,w:number,h:number,bg:number,q:Int32Array){
+  const step=Math.max(4,Math.min(12,Math.round(Math.min(w,h)/200)));
+  const nx=Math.ceil(w/step),ny=Math.ceil(h/step),tiles=new Uint8Array(nx*ny);
+  const low=bg*.51;
+  for(let i=0;i<lum.length;i++){
+    if(!safe[i]&&lum[i]>=low&&lum[i]<bg-17)
+      tiles[Math.floor(i%w/step)+nx*Math.floor(i/(w*step))]=1;
+  }
+  let changed=0;
+  for(let t=0;t<tiles.length;t++){
+    if(!tiles[t])continue;
+    let l=nx,r=0,u=ny,b=0,n=1;
+    tiles[t]=0;q[0]=t;
+    for(let j=0;j<n;j++){
+      const x=q[j]%nx,y=Math.floor(q[j]/nx);
+      l=Math.min(l,x);r=Math.max(r,x);u=Math.min(u,y);b=Math.max(b,y);
+      for(let v=Math.max(0,y-1);v<=Math.min(ny-1,y+1);v++)
+        for(let a=Math.max(0,x-1);a<=Math.min(nx-1,x+1);a++){
+          const p=a+v*nx;
+          if(tiles[p]){tiles[p]=0;q[n++]=p;}
+        }
+    }
+    const dx=(r-l+1)*step,dy=(b-u+1)*step;
+    if(n<20||dx<step*8||dy<step*6||dx>dy*5||dy>dx*3||dx>w*.8||dy>h*.9)continue;
+    let ink=0,deep=0,mid=0,dark=0;
+    for(let j=0;j<n;j++){
+      const x=q[j]%nx*step,y=Math.floor(q[j]/nx)*step;
+      for(let v=y;v<Math.min(y+step,h);v++)for(let a=x;a<Math.min(x+step,w);a++){
+        const k=v*w+a;
+        if(lum[k]<low)dark++;
+        if(safe[k]||lum[k]<low||lum[k]>=bg-17)continue;
+        ink++;
+        if(lum[k]<bg-54)deep++;
+        if(Math.abs(a-l*step-dx/2)<dx*.34&&Math.abs(v-u*step-dy/2)<dy*.34)mid++;
+      }
+    }
+    if(ink<dx*dy*.045||ink>dx*dy*.58||deep<ink*.015||deep>ink*.72||mid<ink*.18||dark>ink*.12)continue;
+    for(let j=0;j<n;j++){
+      const x=q[j]%nx*step,y=Math.floor(q[j]/nx)*step;
+      for(let v=Math.max(0,y-2*step);v<Math.min(y+3*step,h);v++)
+        for(let a=Math.max(0,x-2*step);a<Math.min(x+3*step,w);a++){
+          const k=v*w+a;
+          if(safe[k]||lum[k]<low||lum[k]>=bg-1||d[k*4]===bg)continue;
+          d[k*4]=d[k*4+1]=d[k*4+2]=bg;changed++;
+        }
+    }
+  }
+  return changed;
+}
+
 export function universalInk(canvas:HTMLCanvasElement){
   const w=canvas.width,h=canvas.height,N=w*h;
   if(!N||N>16000000)throw Error('Image exceeds 16 megapixels.');
@@ -490,6 +543,7 @@ export function universalInk(canvas:HTMLCanvasElement){
     }
     changed+=length;
   }
+  if(!blur)changed+=paleClusters(lum,safe,d,w,h,bg,queue);
   if(changed&&blur){
     // Feather cleanup into the faint halo of removed ink only.
     const halo=new Uint8Array(N);

@@ -84,6 +84,7 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
       const original=await api.previewPage(nativeId,index-1);
       const before=await renderPage(new Uint8Array(original).buffer,1);
       if(!active||!result)return [before];
+      if(!result.changed.includes(index))return [before,before];
       const group=await api.batchCleanup(nativeId,'preview',token.current,index);
       return [before,await renderPage(new Uint8Array(group.bytes).buffer,group.page)];
     }
@@ -162,7 +163,7 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
     try{
       const r=nativeId?await processGroups(nativeId,pages,update):input.photo?await cleanPhoto(input):await universalCopy(input.data,pages,n=>update(n,'Cleaning'));
       if(!nativeId&&!input.photo)await verify(input.data,r,n=>update(n,'Checking'));
-      if(!stop.current){setView([]);setIndex(r.changed[0]);setResult(r);}else discard();
+      if(!stop.current){setView([]);setIndex(pages[0]);setResult(r);}else discard();
     }catch(e){discard();setError((e as Error).message);}finally{setBusy('');}
   }
   async function finish(){
@@ -180,7 +181,7 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
       }
     }catch(e){setError((e as Error).message);}finally{setBusy('');}
   }
-  const list=result?.changed||pages;
+  const list=pages;
   const at=list.indexOf(index);
   return <dialog className="clean-marks" ref={dialog} aria-label="Universal cleanup" onCancel={e=>{e.preventDefault();if(!busy)close();else stop.current=true;}}>
     <header><strong>Universal sign, stamp &amp; markup removal</strong>
@@ -197,7 +198,7 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
               onBlur={()=>{if(pages.length&&!pages.includes(index))setIndex(pages[0]);}}/></label>
             <div className="cm-actions"><button onClick={()=>{reset();setSelection('all');setIndex(1);}} aria-pressed={pages.length===input.count} className={pages.length===input.count?'primary':''}>All pages</button>
             <button onClick={()=>{reset();setSelection(String(index));}}>Current only</button></div>
-            <p>{reason||'For specific pages, enter 1, 3, 8-15, 50.'}</p>
+            <p>{reason||'Preview removal checks every selected page in one click. Enter a range to limit cleanup.'}</p>
         </>}
         {input&&<>
           <button className="primary" disabled={!pages.length||!!result} onClick={()=>void build()}>Preview removal</button>
@@ -209,7 +210,7 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
           </>}
           {!!list.length&&!input.photo&&<div className="cm-actions">
             <button aria-label="Previous preview" disabled={at<=0} onClick={()=>setIndex(list[at-1])}>‹</button>
-            <label>{result?'Changed':'Preview'}<input aria-label="Preview page" type="number" key={index} defaultValue={index} onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();}} onBlur={e=>{const n=Number(e.target.value);if(list.includes(n))setIndex(n);else e.target.value=String(index);}}/></label>
+            <label>{result?'Page':'Preview'}<input aria-label="Preview page" type="number" key={index} defaultValue={index} onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();}} onBlur={e=>{const n=Number(e.target.value);if(list.includes(n))setIndex(n);else e.target.value=String(index);}}/></label>
             <button aria-label="Next preview" disabled={at>=list.length-1} onClick={()=>setIndex(list[at+1])}>›</button></div>}
           <label>Zoom · {zoom}×<input type="range" min="1" max="4" value={zoom} onChange={e=>setZoom(+e.target.value)}/></label>
           <p>Review scans closely. Faint print, coloured logos and drawings may change. Overlapping or hidden letters cannot be reconstructed.</p>
@@ -220,7 +221,7 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
       <div className="cm-view">
         {!input?<p>Choose a PDF or a photo of a document to start.</p>:!view.length?<p>Loading preview…</p>:
           view.map((url,i)=><figure key={i} style={{minWidth:'calc('+100*zoom/view.length+'% - 8px)'}}>
-            <figcaption>{i?'Cleaned preview':'Original'}{!input.photo?' · '+index:''}</figcaption>
+            <figcaption>{i?(result?.changed.includes(index)?'Cleaned preview':'Unchanged'):'Original'}{!input.photo?' · '+index:''}</figcaption>
             <img src={url} alt={i?'After cleanup':'Before cleanup'}/></figure>)}
       </div>
     </section>
