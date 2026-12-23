@@ -58,6 +58,7 @@ declare global {
       inspectTextStyle(documentId:string,pageIndex:number,original:string):Promise<{font:string;fontSize:number;color:string}>;
       extractPdfPageText(documentId: string, pageIndex: number): Promise<string>;
       renderPreviewBytes(bytes:Uint8Array,index:number):Promise<{data:Uint8Array;metadata:{widthPoints:number;heightPoints:number}}>;
+      batchCleanup(id:string,cmd:'begin'|'extract'|'stage'|'preview'|'save'|'discard',token?:string,a?:number|Uint8Array|null,b?:number):Promise<any>;
       previewPage(id:string,index:number):Promise<Uint8Array>;
       exportPages(id:string|null,groups:number[][],bytes?:Uint8Array):Promise<null|{name:string;files:number;pageCount:number}>;
       editablePage(id:string,index:number):Promise<{bytes:Uint8Array;token:string}>;

@@ -672,3 +672,34 @@ test('Rendered scan correction stays on its selected page even with shared conte
   const mask=obj.dict.lookup(key('SMask'),lib.PDFStream);
   assert.deepEqual([...require('node:zlib').inflateSync(mask.getContents())],[0,255,0,0]);
 });
+
+test('Whole-document cleanup checks 10, 50 and 500 pages and keeps clean groups intact',async()=>{
+  const lib=require('pdf-lib');
+  const src=await fs.readFile(path.join(ROOT,'frontend','src','markRemoval.ts'),'utf8');
+  const code=require('node:module').stripTypeScriptTypes(src.replace(/^import .*$/m,'').replace(/^export /gm,''));
+  const {universalCopy,inspect}=require('node:vm').runInNewContext(code+'\n({universalCopy,inspect})',{...lib,setTimeout,Uint8Array,ArrayBuffer});
+  for(const size of [10,50,500]){
+    const doc=await lib.PDFDocument.create(),ctx=doc.context;
+    const ann=ctx.register(ctx.obj(['Ink','Highlight','Stamp'].map(Subtype=>ctx.register(ctx.obj({Type:'Annot',Subtype,Rect:[1,1,55,55]})))));
+    const pages=Array.from({length:size},(_,i)=>i+1);
+    for(const n of pages){
+      const p=doc.addPage([400+n,660]);p.setRotation(lib.degrees(90*(n%4)));
+      p.node.set(lib.PDFName.of('Annots'),ann);
+    }
+    const source=new Uint8Array(await doc.save()).buffer;
+    const visited=[];
+    const result=await universalCopy(source,pages,n=>visited.push(n),true);
+    assert.deepEqual(visited,pages);
+    assert.equal(result.marks,3*size);
+    const out=await lib.PDFDocument.load(result.output);
+    assert.equal(out.getPageCount(),size);
+    for(const n of pages){
+      assert.equal(inspect(out,n).marks.length,0);
+      assert.equal(out.getPage(n-1).getWidth(),400+n);
+      assert.equal(out.getPage(n-1).getRotation().angle,90*(n%4));
+    }
+    const unchanged=await universalCopy(result.output,[1,2],()=>{},true);
+    assert.equal(unchanged.changed.length,0);
+    assert.equal(unchanged.output,result.output);
+  }
+});

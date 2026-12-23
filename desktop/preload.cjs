@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('proPdfDesktop', Object.freeze({
   closePdf: (documentId) => ipcRenderer.invoke('desktop:close-pdf', documentId),
   getPdfInfo: (documentId) => ipcRenderer.invoke('desktop:get-pdf-info', documentId),
   renderPreviewBytes: (bytes,index) => ipcRenderer.invoke('desktop:preview-bytes',bytes,index),
+  batchCleanup: (id,cmd,token,a,b) => ipcRenderer.invoke('desktop:batch-cleanup',id,cmd,token,a,b),
   previewPage: (id,index) => ipcRenderer.invoke('desktop:preview-page',id,index),
   exportPages: (id,groups,bytes) => ipcRenderer.invoke('desktop:export-pages',id,groups,bytes),
   editablePage: (id,index) => ipcRenderer.invoke('desktop:editable-page',id,index),

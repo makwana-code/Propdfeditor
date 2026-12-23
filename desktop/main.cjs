@@ -1281,6 +1281,7 @@ ipcMain.handle('desktop:close-pdf', async (event, documentId) => {
       for (const key of pageTextCache.keys()) {
         if (JSON.parse(key)[0] === documentId) pageTextCache.delete(key);
       }
+      await document.cleanup?.dispose().catch(()=>{});
       await document.handle.close();
     }
     return true;
@@ -1459,6 +1460,34 @@ ipcMain.handle('desktop:preview-page',async (event,id,index)=>{
   return bytes;
 });
 
+ipcMain.handle('desktop:batch-cleanup',async(event,id,cmd,token,a,b)=>{
+  const doc=getDocument(event,id);
+  if(doc.cleanupBusy)throw Error('Wait for the current cleanup operation.');
+  doc.cleanupBusy=true;
+  try{
+    if(cmd==='begin'){
+      await doc.cleanup?.dispose();
+      const job=await pageAccess.beginCleanup(await pageRequest(id,doc,0));
+      doc.cleanup=job;
+      return {token:job.token,count:job.count};
+    }
+    const job=doc.cleanup;
+    if(!job||token!==job.token)throw Error('Reopen cleanup to start a new preview.');
+    if(cmd==='extract')return await job.extract(a,b);
+    if(cmd==='stage')return await job.stage(a);
+    if(cmd==='preview')return await job.preview(a);
+    if(cmd==='discard'){await job.dispose();delete doc.cleanup;return;}
+    if(cmd!=='save')throw Error('Invalid cleanup request.');
+    const result=await dialog.showSaveDialog(mainWindow,{title:'Save complete cleaned PDF to a new file',
+      defaultPath:path.basename(doc.path,path.extname(doc.path))+'-clean.pdf',filters:[{name:'PDF documents',extensions:['pdf']}]});
+    if(result.canceled||!result.filePath)return null;
+    assertSafeExportDestination(doc,result.filePath);
+    const saved=await job.save(result.filePath);
+    await job.dispose().catch(()=>{});delete doc.cleanup;
+    return saved;
+  }finally{doc.cleanupBusy=false;}
+});
+
 ipcMain.handle('desktop:editable-page', async (event, id, index) => {
   const doc = getDocument(event, id);
   const request = await pageRequest(id, doc, index);
@@ -1545,6 +1574,7 @@ app.on('before-quit', (event) => {
     ...closingDocuments.values(),
     ...[...openDocuments.values()].map(async document => {
       await persistDocumentSession(document).catch(() => {});
+      await document.cleanup?.dispose().catch(()=>{});
       await document.handle.close().catch(() => {});
     })
   ]).finally(() => {

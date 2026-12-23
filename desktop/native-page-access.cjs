@@ -104,3 +104,100 @@ async function replacePage({source, index, root, native, qpdf, verify}, bytes, d
   }
 }
 module.exports = { readPage, editablePage, replacePage };
+
+// Stage bounded groups of pages, keeping all disk paths in the main process.
+// The source remains open and unchanged until the user reviews and saves.
+async function beginCleanup(request) {
+  const {source,root,verify,qpdf,native}=request;
+  await verify();
+  const count=JSON.parse(await native(['info',source])).pageCount;
+  const countOf=async file=>Number((await qpdf(['--warning-exit-0','--show-npages',file])).stdout.trim());
+  if(!Number.isSafeInteger(count)||count<1||await countOf(source)!==count)throw Error('Page count mismatch.');
+  const dir=await fs.mkdtemp(path.join(root,'propdf-clean-'));
+  const parts=[];
+  let pending=null,last=0;
+  const file=i=>path.join(dir,'chunk-'+i+'.pdf');
+  const cap=100*1024**2;
+  async function extract(start,end){
+    await verify();
+    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<=last||start>end||end>count||end-start>=16)
+      throw Error('Invalid cleanup range.');
+    const temp=path.join(dir,'input.pdf');
+    try{
+      for(;;){
+        await qpdf(['--warning-exit-0','--empty','--stream-data=preserve','--pages',source,start+'-'+end,'--',temp],600000);
+        if((await fs.stat(temp)).size<=cap)break;
+        if(start===end)throw Error('Page '+start+' exceeds the 100 MiB per-page editor limit.');
+        await fs.unlink(temp);end=Math.floor((start+end)/2);
+      }
+      await verify();
+      const bytes=new Uint8Array(await fs.readFile(temp));
+      pending={start,end};
+      return {bytes,end};
+    }finally{await fs.rm(temp,{force:true});}
+  }
+  async function stage(bytes){
+    await verify();
+    if(!pending)throw Error('No pending cleanup group.');
+    const {start,end}=pending;
+    if(bytes!==null){
+      if(!(bytes instanceof Uint8Array)||bytes.length>192*1024**2||Buffer.from(bytes.subarray(0,5)).toString()!=='%PDF-')
+        throw Error('Invalid or oversized cleanup result.');
+      const output=file(start);
+      await fs.writeFile(output,bytes,{flag:'wx'});
+      if(await countOf(output)!==end-start+1)throw Error('Group page count changed.');
+      parts.push({start,end,output});
+    }
+    last=end;pending=null;
+  }
+  async function preview(page){
+    if(!Number.isSafeInteger(page))throw Error('Invalid preview page.');
+    const part=parts.find(p=>p.start<=page&&p.end>=page);
+    if(!part)throw Error('No change on this page.');
+    await verify();
+    return {bytes:new Uint8Array(await fs.readFile(part.output)),page:page-part.start+1};
+  }
+  async function save(destination){
+    if(!parts.length||pending||path.extname(destination).toLowerCase()!=='.pdf'||path.resolve(source)===path.resolve(destination))
+      throw Error('Choose a new PDF filename after preparing all groups.');
+    await verify();
+    const output=path.join(path.dirname(destination),'.propdf-clean-'+randomUUID()+'.pdf');
+    const segments=[];let first=1;
+    for(const p of parts){
+      if(first<p.start)segments.push([source,first+'-'+(p.start-1)]);
+      segments.push([p.output,'1-z']);first=p.end+1;
+    }
+    if(first<=count)segments.push([source,first+'-'+count]);
+    let serial=0;
+    async function combine(items,target,primary){
+      // Bound command length and open file handles on Windows.
+      while(items.length>40||items.flat().join(' ').length>22000){
+        if(items.length===1)throw Error('Cleanup path is too long.');
+        const reduced=[];
+        for(let i=0;i<items.length;i+=20){
+          const group=items.slice(i,i+20);
+          if(group.flat().join(' ').length>22000)throw Error('Choose a shorter file path.');
+          const f=path.join(dir,'merge-'+(serial++)+'.pdf');
+          await combine(group,f,false);
+          reduced.push([f,'1-z']);
+        }
+        items=reduced;
+      }
+      const args=items.flatMap(([f,range])=>[primary&&f===source?'.':f,range]);
+      await qpdf(['--warning-exit-0',primary?source:'--empty','--stream-data=preserve','--pages',...args,'--',target],3600000);
+    }
+    try{
+      await combine(segments,output,true);
+      await verify();
+      if(await countOf(output)!==count||JSON.parse(await native(['info',output])).pageCount!==count)
+        throw Error('Complete PDF page count changed.');
+      await fs.link(output,destination);
+      return {name:path.basename(destination),pageCount:count};
+    }finally{
+      await fs.rm(output,{force:true}).catch(()=>{});
+      for(let i=0;i<serial;i++)await fs.rm(path.join(dir,'merge-'+i+'.pdf'),{force:true}).catch(()=>{});
+    }
+  }
+  return {count,token:randomUUID(),extract,stage,preview,save,dispose:()=>fs.rm(dir,{recursive:true,force:true,maxRetries:3})};
+}
+module.exports.beginCleanup=beginCleanup;

@@ -1840,7 +1840,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
   function changePref<K extends keyof StudioPrefs>(key:K,value:StudioPrefs[K]){setPrefsDraft(old=>({...old,[key]:value}));setPrefsNotice('');}
   const [document, setDocument] = useState<PdfDocument | null>(null);
   const [cleaning,setCleaning]=useState(false);
-  const [batchFile,setBatchFile]=useState<ArrayBuffer>();
+
   const [pageToken,setPageToken] = useState('');
   const browsing = !document ? large : undefined;
   const [markupMode,setMarkupMode] = useState<'ink'|'highlight'|'underline'|'strike'>('ink');
@@ -5530,19 +5530,9 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
   async function startPageEdit(label:string) {
     if(!browsing || busy || browsing.locked || !browsing.ready)return;
     const session=browsing;
+    if(label==='Clean marks'){setCleaning(true);return;}
     session.editing(true);setBusy(true);
     try{
-      if(label==='Clean marks'&&session.file.sizeBytes<=256*1024**2&&session.count<=5000&&window.proPdfDesktop?.readPdfRange){
-        const data=new Uint8Array(session.file.sizeBytes);
-        for(let offset=0;offset<data.length;){
-          const block=await window.proPdfDesktop.readPdfRange(session.file.documentId,offset,Math.min(1024*1024,data.length-offset));
-          if(block.offset!==offset||!block.bytesRead||block.data.byteLength!==block.bytesRead)throw Error('Incomplete PDF read.');
-          data.set(block.data,offset);offset+=block.bytesRead;
-        }
-        const parsed=await PDFDocument.load(data.buffer,{updateMetadata:false});
-        if(parsed.getPageCount()!==session.count)throw Error('Page count changed. Reopen the file.');
-        session.editing(false);setBatchFile(data.buffer);setCleaning(true);return;
-      }
       const {bytes,token}=await window.proPdfDesktop!.editablePage(session.file.documentId,session.page);
       const data=new Uint8Array(bytes).buffer;
       const pdf=await PDFDocument.load(data.slice(0),{updateMetadata:false});
@@ -5557,7 +5547,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       if(label==='Highlight'||label==='Underline'||label==='Strikeout')chooseStudioMarkup(label==='Strikeout'?'strike':label==='Underline'?'underline':'highlight');
       if(label==='Edit Image')imageFileRef.current?.click();
       if(label==='Comments')setActivePanel('comments');
-      if(label==='Clean marks')setCleaning(true);
+
       setStatus('Editing page '+(session.page+1)+' of '+session.count.toLocaleString()+'. Save creates a complete PDF copy.');
     }catch(e){session.editing(false);window.alert(e instanceof Error?e.message:'Could not prepare this page.');}
     finally{setBusy(false);}
@@ -5766,15 +5756,8 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     </section>
     <style>{`.font-family-picker{position:relative;width:100%;margin:4px 0 10px}.font-family-input-row{display:flex;width:100%;align-items:stretch}.font-family-input-row input{flex:1;min-width:0;width:calc(100% - 32px);border:1px solid #cbd5e1;border-right:0;border-radius:6px 0 0 6px;padding:8px 9px;font:inherit;background:#fff;color:#0f172a}.font-family-list-toggle{width:32px;flex:0 0 32px;border:1px solid #cbd5e1;border-radius:0 6px 6px 0;background:#fff;color:#334155;cursor:pointer}.font-family-options{position:absolute;top:calc(100% + 2px);left:0;right:0;z-index:120;max-height:230px;overflow-y:auto;border:1px solid #cbd5e1;border-radius:6px;background:#fff;box-shadow:0 8px 20px rgba(15,23,42,.16);padding:4px}.font-family-option{display:block;width:100%;padding:6px 8px;border:0;border-radius:4px;background:#fff;color:#0f172a;text-align:left;font-size:12px;cursor:pointer}.font-family-option:hover,.font-family-option.active{background:#eaf2ff;color:#1d4ed8}.font-family-empty{display:block;padding:8px;color:#64748b;font-size:11px}
 .detected-text-style{display:flex;flex-direction:column;gap:3px;padding:8px 10px;margin:6px 0 10px;border:1px solid #cbd5e1;border-radius:7px;background:#f8fafc;color:#334155;font-size:11px}.detected-text-style b{font-size:12px;margin-bottom:2px}.format-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0}.format-toggle-row .toolbar-button{min-width:76px;display:inline-flex;align-items:center;justify-content:center;gap:6px}.page-mini-preview{display:flex!important;align-items:center;justify-content:center;width:100%;height:100%;min-height:0;background:#eef2f7;overflow:hidden}.page-mini-preview canvas{display:block;max-width:100%;max-height:100%;object-fit:contain;background:#fff;box-shadow:0 0 0 1px #e2e8f0}.panel-heading-control{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 8px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#475569}.panel-inline-toggle{width:28px;height:28px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#334155;cursor:pointer;font-size:17px;flex:0 0 auto}.search-panel{min-width:0;padding:14px!important}.search-panel .search-inline{display:flex;gap:6px;flex-wrap:wrap}.search-panel .search-inline input{width:100%;min-width:0;height:38px;font-size:14px}.search-panel .search-inline button{height:34px}.search-panel>button{font-size:13px;line-height:1.4;padding:10px!important;white-space:normal}.ocr-panel{padding:10px!important}.ocr-panel>p{font-size:11px;color:#64748b;line-height:1.45;white-space:normal}.ocr-field{display:flex;flex-direction:column;gap:5px;margin:12px 0;font-size:11px;font-weight:600}.ocr-field select{width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#0f172a}.ocr-run-button{width:100%;padding:9px 8px;border:0;border-radius:6px;background:#2563eb;color:#fff;font-weight:600;cursor:pointer}.ocr-run-button:disabled{opacity:.55;cursor:not-allowed}.ocr-progress{margin:12px 0}.ocr-progress>div:first-child{display:flex;justify-content:space-between;font-size:11px;margin-bottom:5px}.ocr-progress-track{height:6px;background:#e2e8f0;border-radius:10px;overflow:hidden}.ocr-progress-track i{display:block;height:100%;background:#2563eb;transition:width .2s}.edit-history-panel{padding:10px!important}.history-heading{display:flex;align-items:center;justify-content:space-between;gap:6px}.history-heading button,.history-item button{border:1px solid #cbd5e1;background:#fff;border-radius:5px;padding:4px 7px;font-size:11px;cursor:pointer}.edit-history-panel>p{font-size:11px;color:#64748b;line-height:1.4}.history-item{display:flex;align-items:center;gap:4px;padding:7px 0;border-bottom:1px solid #e2e8f0}.history-item>div{min-width:0;flex:1;display:flex;flex-direction:column}.history-item b{font-size:11px}.history-item small{font-size:10px;color:#64748b}.history-item button:disabled{opacity:.4;cursor:not-allowed}.pdf-search-highlight{border-radius:2px}.toolbar-zoom-control{display:inline-flex;align-items:center;gap:2px;border:1px solid #cbd5e1;border-radius:6px;padding:0 5px;height:34px;background:#fff;color:#334155}.toolbar-zoom-input{width:48px;border:0;outline:0;text-align:center;font:inherit;font-size:13px;color:inherit;background:transparent;padding:0}.toolbar-zoom-input::-webkit-inner-spin-button,.toolbar-zoom-input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}.panel-resizer{width:6px;min-width:6px;cursor:col-resize;position:relative;z-index:30;touch-action:none;background:transparent}.panel-resizer:hover,.panel-resizer:active{background:#93c5fd}.left-resizer{grid-column:3;grid-row:1}.right-resizer{grid-column:5;grid-row:1;margin-left:-3px}.download-retry-link{display:inline-flex;align-items:center;font-size:12px;font-weight:700;color:#fff;background:#2563eb;border-radius:5px;padding:6px 10px;text-decoration:none;white-space:nowrap;cursor:pointer;position:relative;z-index:100}.studio-workspace{position:relative}.ocr-original-pane{min-width:0;min-height:0;display:flex;flex-direction:column;border-right:1px solid #cbd5e1;background:#eef2f7;overflow:hidden}.ocr-pane-heading{height:38px;flex:0 0 38px;display:flex;align-items:center;justify-content:space-between;padding:0 10px;background:#f8fafc;border-bottom:1px solid #cbd5e1;font-size:12px;color:#334155}.ocr-pane-heading button{border:1px solid #cbd5e1;background:#fff;border-radius:5px;padding:4px 8px;font-size:11px;cursor:pointer}.ocr-original-raster{min-height:0;flex:1;overflow:auto;display:flex;flex-direction:column;align-items:center;padding:12px;gap:8px}.ocr-original-raster canvas{max-width:100%;height:auto;background:white;box-shadow:0 1px 6px #0002}.ocr-original-raster p{font-size:12px;color:#475569}.studio-workspace:has(.ocr-original-pane) .studio-viewer{min-width:0}.panel-restore{position:absolute;z-index:50;top:50%;transform:translateY(-50%);width:30px;height:48px;border:1px solid #cbd5e1;background:#fff;color:#334155;cursor:pointer}.panel-restore.left{left:0;border-radius:0 7px 7px 0}.panel-restore.right{right:2px;border-radius:7px 0 0 7px}`}</style>
-    {cleaning&&<CleanMarks source={batchFile||document?.bytes} current={batchFile&&large?large.page+1:page} count={batchFile&&large?large.count:document?.pages||1} large={!!large&&!batchFile} download={downloadStudioFile} close={()=>{setBatchFile(undefined);setCleaning(false);}} save={async bytes=>{
-      if(batchFile&&large){
-        downloadStudioFile(new Blob([bytes],{type:'application/pdf'}),large.file.name.replace(/\.pdf$/i,'')+'-clean.pdf');
-        setBatchFile(undefined);
-      }else if(large){
-        const saved=await window.proPdfDesktop!.applyEditedPage(large.file.documentId,pageToken,new Uint8Array(bytes));
-        if(!saved)return;
-        large.saved(saved);leavePageEditor();
-      }else if(document){
+    {cleaning&&<CleanMarks nativeId={large?.file.documentId} source={large?undefined:document?.bytes} current={large?large.page+1:page} count={large?.count||document?.pages||1} download={downloadStudioFile} close={()=>setCleaning(false)} save={async bytes=>{
+      if(document){
         downloadStudioFile(new Blob([bytes],{type:'application/pdf'}),document.file.name.replace(/\.pdf$/i,'')+'-clean.pdf');
         setStatus('Clean PDF download started. Original unchanged.');
       }

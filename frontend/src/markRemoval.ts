@@ -606,7 +606,7 @@ function renderedScans(source:ArrayBuffer){
   };
 }
 
-export async function universalCopy(bytes:ArrayBuffer,pages:number[],progress:(i:number)=>void){
+export async function universalCopy(bytes:ArrayBuffer,pages:number[],progress:(i:number)=>void,allowUnchanged=false){
   const pdf=await PDFDocument.load(bytes.slice(0),{updateMetadata:false});
   const ctx=pdf.context;
   if(!pages.length||pages.some(p=>!Number.isInteger(p)||p<1||p>pdf.getPageCount()))throw Error('Invalid page selection.');
@@ -676,6 +676,7 @@ export async function universalCopy(bytes:ArrayBuffer,pages:number[],progress:(i
       if(edited)changed.push(page);
     }
   }finally{await fallback.close();}
+  if(!changed.length&&allowUnchanged)return {output:bytes,changed,skipped,marks,scans,rendered};
   if(!changed.length)throw Error(skipped.length?
     'The scan could not be rendered for cleanup on pages '+skipped.join(', ')+'. Try a clear PNG of the page.':
     'No separate marks or distinct ink strokes found. The original is unchanged.');
