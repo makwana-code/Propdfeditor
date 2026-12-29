@@ -5008,7 +5008,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       const pdfBuffer = new ArrayBuffer(bytes.byteLength);
       new Uint8Array(pdfBuffer).set(bytes);
       for(const edit of deletions){
-        if((await readText(pdfBuffer,edit.page)).some(t=>t.includes(edit.originalText!)))throw Error('Deleted text is still searchable in the final PDF. Export blocked.');
+        if((await readText(pdfBuffer,edit.page)).join('').normalize('NFKC').replace(/\s+/gu,'').includes(edit.originalText!.normalize('NFKC').replace(/\s+/gu,'')))throw Error('Deleted text is still searchable in the final PDF. Export blocked.');
       }
       const downloadBytes = new Uint8Array(pdfBuffer.byteLength);
       downloadBytes.set(new Uint8Array(pdfBuffer));

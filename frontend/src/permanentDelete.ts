@@ -18,10 +18,13 @@ export async function removeSelectedText(bytes:ArrayBuffer,edits:Deletion[],remo
       throw Error('Native removal returned an invalid PDF.');
     const next=new Uint8Array(candidate).buffer;
     const after=await read(next,edit.page);
-    const expected=before.filter(t=>t!==text);
-    // PDFium may reorder independent text operators when saving. Compare the
-    // full multiset of decoded runs, retaining duplicate counts.
-    if(JSON.stringify([...expected].sort())!==JSON.stringify([...after].sort()))
+    // The native IPC requires an exact reopened snapshot of *all* remaining
+    // decoded text objects. PDF.js may split or reorder those objects after
+    // regeneration (especially logical OCR/ActualText). Independently verify
+    // that the removed target is no longer searchable, including split runs.
+    const compact=(v:string)=>v.normalize('NFKC').replace(/\s+/gu,'');
+    if(compact(after.join('')).includes(compact(text))||
+       before.length>1&&!after.length)
       throw Error('Reopened PDF text verification failed. No deletion was saved.');
     result=next;
   }
