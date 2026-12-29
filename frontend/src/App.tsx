@@ -3640,7 +3640,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     }
     setSelectedId(null);
     setEditingTextId(null);
-    setSearchResults([]);setSearchHighlights([]);
+    setFormatPainterSourceHit(null);setSearchResults([]);setSearchHighlights([]);
     setStatus('Original text marked for permanent deletion. Save a separate PDF to commit it.');
   }
 
@@ -3952,7 +3952,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     setSelectedId(null);
     setEditingTextId(null);
     setContextMenu(null);
-    setSearchResults([]);setSearchHighlights([]);
+    setFormatPainterSourceHit(null);setSearchResults([]);setSearchHighlights([]);
     setStatus('Text selected for deletion. Save a separate PDF to commit it.');
   }
 
@@ -5064,6 +5064,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       }
       // Make the committed PDF the new editor source; subsequent saves must not
       // replay edits against the original, unmodified bytes.
+      if(deletions.length)sourceFileHandleRef.current=null;
       const committedBytes = pdfBuffer.slice(0);
       const committedFile = new File([pdfBlob], document.file.name, { type: 'application/pdf' });
       setDocument({ file: committedFile, bytes: committedBytes, pages: pdf.getPageCount() });
@@ -5087,7 +5088,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
         : '';
       setStatus((savedToFile
         ? 'Edited PDF saved successfully as ' + downloadName + ' (' + Math.round(pdfBlob.size / 1024) + ' KB).'
-        : 'Download started: ' + downloadName + ' (' + pdfBlob.size.toLocaleString() + ' bytes). Check your browser Downloads list.')+visualOnlyNotice+deletionNotice);
+        : 'Download started: ' + downloadName + ' (' + pdfBlob.size.toLocaleString() + ' bytes). Check your browser Downloads list.')+deletionNotice+visualOnlyNotice);
 
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'PDF export failed.');
