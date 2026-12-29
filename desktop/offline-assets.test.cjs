@@ -736,8 +736,8 @@ test('Explicit deletion requires real rewritten bytes and fails closed on a visu
     return new Uint8Array(await doc.save()).buffer;
   };
   const original=await make(['Keep','Delete A','Delete B']);
-  const a=await make(['Keep','Delete B']),b=await make(['Keep']);
-  const read=async bytes=>Buffer.from(bytes).equals(Buffer.from(original))?['Keep','Delete A','Delete B']:Buffer.from(bytes).equals(Buffer.from(a))?['Keep','Delete B']:['Keep'];
+  const a=await make(['Delete B','Keep']),b=await make(['Keep']);
+  const read=async bytes=>Buffer.from(bytes).equals(Buffer.from(original))?['Keep','Delete A','Delete B']:Buffer.from(bytes).equals(Buffer.from(a))?['Delete B','Keep']:['Keep'];
   const edits=['Delete A','Delete B'].map((originalText,i)=>({page:1,sourceHitId:'1-'+i,originalText}));
   await assert.rejects(fn(original,edits,undefined,read),/requires the offline/);
   await assert.rejects(fn(original,edits,async x=>x,read),/verification failed/);
