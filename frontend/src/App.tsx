@@ -3641,7 +3641,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     setSelectedId(null);
     setEditingTextId(null);
     setFormatPainterSourceHit(null);setSearchResults([]);setSearchHighlights([]);
-    setStatus('Original text marked for permanent deletion. Save a separate PDF to commit it.');
+    setStatus('Original text marked for deletion. Save a separate PDF to permanently remove it.');
   }
 
   async function addCommentAt(point: {x:number;y:number}, targetPage = page) {
@@ -5082,7 +5082,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       // A successful PDF save is not proof that the underlying source text
       // was removed. Full Editor uses a visual mask if the native rewrite
       // was unavailable. Keep that distinction visible after export.
-      const deletionNotice=deletions.length?' Selected PDF text removed and reopened successfully. Original file preserved.':'';
+      const deletionNotice=deletions.length?(deletions.length===1?' One unique native text object was removed.':' '+deletions.length+' native text objects were removed.')+' Reopened PDF verified. Original file preserved.':'';
       const visualOnlyNotice=originalEdits.length&&!nativeEditsApplied
         ? (nativeObjectRemoved?' One unique native text object was removed; other PDF content may remain. This is not secure redaction.':' Warning: original native text may remain searchable underneath the visual replacement; this is not secure redaction.')
         : '';
