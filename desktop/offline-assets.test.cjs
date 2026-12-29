@@ -724,3 +724,46 @@ test('Sparse continuation sheet detects a fragmented pale stamp and keeps dark r
   for(let x=40;x<=420;x++)assert.equal(pixels[4*(130*width+x)],50);
   for(let y=140;y<=182;y++)for(let x=120;x<=220;x++)assert.equal(pixels[4*(y*width+x)],255);
 });
+
+test('Explicit deletion requires real rewritten bytes and fails closed on a visual mask',async()=>{
+  const lib=require('pdf-lib');
+  const src=await fs.readFile(path.join(ROOT,'frontend','src','permanentDelete.ts'),'utf8');
+  const code=require('node:module').stripTypeScriptTypes(src.replace(/^export /gm,''));
+  const fn=require('node:vm').runInNewContext(code+'\nremoveSelectedText',{Uint8Array,ArrayBuffer,TextDecoder});
+  const make=async labels=>{
+    const doc=await lib.PDFDocument.create();const p=doc.addPage();
+    for(let i=0;i<labels.length;i++)p.drawText(labels[i],{x:20,y:100+i*20});
+    return new Uint8Array(await doc.save()).buffer;
+  };
+  const original=await make(['Keep','Delete A','Delete B']);
+  const a=await make(['Keep','Delete B']),b=await make(['Keep']);
+  const read=async bytes=>Buffer.from(bytes).equals(Buffer.from(original))?['Keep','Delete A','Delete B']:Buffer.from(bytes).equals(Buffer.from(a))?['Keep','Delete B']:['Keep'];
+  const edits=['Delete A','Delete B'].map((originalText,i)=>({page:1,sourceHitId:'1-'+i,originalText}));
+  await assert.rejects(fn(original,edits,undefined,read),/requires the offline/);
+  await assert.rejects(fn(original,edits,async x=>x,read),/verification failed/);
+  const out=await fn(original,edits,async (_,p,t)=>new Uint8Array(t==='Delete A'?a:b),read);
+  assert.deepEqual(await read(out),['Keep']);
+  assert.deepEqual(await read(original),['Keep','Delete A','Delete B']);
+});
+
+test('Create explicit unsigned copy removes signature widgets and retains ordinary forms and content',async()=>{
+  const lib=require('pdf-lib');
+  const src=await fs.readFile(path.join(ROOT,'frontend','src','markRemoval.ts'),'utf8');
+  const code=require('node:module').stripTypeScriptTypes(src.replace(/^import .*$/m,'').replace(/^export /gm,''));
+  const {unsignedCopy,hasSignature,universalCopy}=require('node:vm').runInNewContext(code+'\n({unsignedCopy,hasSignature,universalCopy})',{...lib,Uint8Array,ArrayBuffer,setTimeout});
+  const doc=await lib.PDFDocument.create(),p=doc.addPage([300,400]),ctx=doc.context;
+  p.drawText('Original text');
+  const form=doc.getForm(),field=form.createTextField('Keep');field.setText('Unchanged');field.addToPage(p);
+  const value=ctx.register(ctx.obj({Type:'Sig',ByteRange:[0,10,20,10],Contents:lib.PDFHexString.of('00')}));
+  const sig=ctx.register(ctx.obj({Type:'Annot',Subtype:'Widget',FT:'Sig',T:lib.PDFHexString.fromText('Approval'),Rect:[20,20,100,50],P:p.ref,V:value}));
+  p.node.addAnnot(sig);form.acroForm.addField(sig);
+  const original=new Uint8Array(await doc.save()).buffer;
+  assert.ok(hasSignature(await lib.PDFDocument.load(original)));
+  await assert.rejects(universalCopy(original,[1],()=>{}),/unsigned working copy/);
+  const result=await unsignedCopy(original);
+  const out=await lib.PDFDocument.load(result.output);
+  assert.equal(result.removed,1);assert.equal(hasSignature(out),false);
+  assert.equal(out.getForm().getTextField('Keep').getText(),'Unchanged');
+  assert.equal(out.getPage(0).getWidth(),300);assert.equal(out.getPage(0).node.Annots().size(),1);
+  assert.ok(hasSignature(await lib.PDFDocument.load(original)));
+});

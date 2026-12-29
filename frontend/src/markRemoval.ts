@@ -1,4 +1,4 @@
-import {PDFDocument,PDFDict,PDFArray,PDFName,PDFRawStream,PDFRef,PDFStream,PDFObject,PDFObjectCopier} from 'pdf-lib';
+import {PDFDocument,PDFDict,PDFArray,PDFName,PDFRawStream,PDFRef,PDFStream,PDFObject,PDFObjectCopier,PDFSignature} from 'pdf-lib';
 
 const n=PDFName.of;
 export type Box={x:number,y:number,w:number,h:number};
@@ -211,8 +211,44 @@ function reachable(pdf:PDFDocument){
   return seen;
 }
 
+
+export function hasSignature(pdf:PDFDocument){
+  return pdf.context.enumerateIndirectObjects().some(([,v])=>v instanceof PDFDict&&
+    (v.has(n('ByteRange'))||String(v.lookup(n('FT')))==='/Sig'));
+}
+export async function unsignedCopy(bytes:ArrayBuffer){
+  const pdf=await PDFDocument.load(bytes.slice(0),{updateMetadata:false});
+  const before=reachable(pdf),form=pdf.getForm();
+  const fields=form.getFields().filter(f=>f instanceof PDFSignature);
+  if(!fields.length)throw Error('No supported signature fields found.');
+  // All cryptographic signatures are invalidated by modification. Remove
+  // the fields and their appearances from a new, explicitly unsigned copy.
+  for(const f of fields){
+    const refs=new Set<PDFObject>([f.ref]);
+    const widgets=new Set(f.acroField.getWidgets().map(w=>w.dict));
+    for(const [ref,dict] of pdf.context.enumerateIndirectObjects())
+      if(dict instanceof PDFDict&&widgets.has(dict))refs.add(ref);
+    for(const page of pdf.getPages()){
+      const annots=page.node.Annots();
+      if(!annots)continue;
+      for(let i=annots.size()-1;i>=0;i--)
+        if(refs.has(annots.get(i))||widgets.has(pdf.context.lookup(annots.get(i)) as PDFDict))annots.remove(i);
+    }
+    form.acroForm.removeField(f.acroField);
+    for(const ref of refs)if(ref instanceof PDFRef)pdf.context.delete(ref);
+  }
+  pdf.catalog.delete(n('Perms'));
+  pdf.catalog.delete(n('DSS'));
+  form.acroForm.dict.delete(n('SigFlags'));
+  const output=await finishCopy(pdf,before);
+  const reopened=await PDFDocument.load(output.slice(0),{updateMetadata:false});
+  if(hasSignature(reopened))throw Error('Signature data remains; unsigned copy blocked.');
+  return {output,removed:fields.length};
+}
+
 export async function cleanCopy(bytes:ArrayBuffer,action:Action){
   const pdf=await PDFDocument.load(bytes.slice(0),{updateMetadata:false});
+  if(hasSignature(pdf))throw Error('Create an unsigned working copy first.');
   const before=reachable(pdf);
   await editPage(pdf,action);
   return finishCopy(pdf,before);
@@ -664,9 +700,7 @@ export async function universalCopy(bytes:ArrayBuffer,pages:number[],progress:(i
   const pdf=await PDFDocument.load(bytes.slice(0),{updateMetadata:false});
   const ctx=pdf.context;
   if(!pages.length||pages.some(p=>!Number.isInteger(p)||p<1||p>pdf.getPageCount()))throw Error('Invalid page selection.');
-  for(const [,v] of ctx.enumerateIndirectObjects()){
-    if(v instanceof PDFDict&&v.has(n('ByteRange'))&&v.has(n('Contents')))throw Error('Digitally signed PDF. Use an unsigned source.');
-  }
+  if(hasSignature(pdf))throw Error('Signature fields detected. Create an unsigned working copy first.');
   const before=reachable(pdf),changed:number[]=[],skipped:number[]=[];
   const seen=new Map<PDFRawStream,PDFRef|null>();
   let marks=0,scans=0;

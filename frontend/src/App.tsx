@@ -1,3 +1,4 @@
+import {removeSelectedText} from './permanentDelete';
 import CleanMarks from './CleanMarks';
 import {visiblePages} from './visiblePages';
 import {askStudio,selectPages,pageGroups} from './studioDialog';
@@ -3539,6 +3540,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
   function editExistingText(hit: PdfTextHit) {
     const existing = annotations.find(item => item.sourceHitId === hit.id);
     if (existing) {
+      if(existing.deletedOriginal)return;
       setSelectedId(existing.id);
       setEditingTextId(existing.id);
       setTool('edit');
@@ -3591,6 +3593,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     event.stopPropagation();
     const existing = annotations.find(item => item.sourceHitId === hit.id);
     if (existing) {
+      if(existing.deletedOriginal)return;
       setEditingTextId(null);
       beginMove(event, existing);
       return;
@@ -3637,7 +3640,8 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     }
     setSelectedId(null);
     setEditingTextId(null);
-    setStatus('Original text marked for deletion. Download the PDF to apply it.');
+    setSearchResults([]);setSearchHighlights([]);
+    setStatus('Original text marked for permanent deletion. Save a separate PDF to commit it.');
   }
 
   async function addCommentAt(point: {x:number;y:number}, targetPage = page) {
@@ -3927,6 +3931,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       setStatus('Original PDF text selection closed. No changes were made to its font, size or position.');
       return;
     }
+    if(annotation.sourceHitId&&annotation.originalText&&!liveText.trim()){deleteTextBox(annotation.id);return;}
     updateAnnotation(annotation.id, { text: liveText });
     setSelectedId(annotation.id);
     setEditingTextId(null);
@@ -3947,7 +3952,8 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     setSelectedId(null);
     setEditingTextId(null);
     setContextMenu(null);
-    setStatus('Text box deleted. Download or Save the PDF to apply the deletion.');
+    setSearchResults([]);setSearchHighlights([]);
+    setStatus('Text selected for deletion. Save a separate PDF to commit it.');
   }
 
   function beginDrawing(event: ReactPointerEvent<HTMLDivElement>) {
@@ -4008,7 +4014,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     if(large){await exportPdf(false);return;}
     if (!document || busy) return;
     const confirmed = window.confirm(
-      'Do you really want to save changes to "' + document.file.name + '"?\\n\\nOK = Save changes to the opened PDF file. Cancel = Keep editing.'
+      annotations.some(a=>a.deletedOriginal)?'Save permanent deletions to a separate PDF? The source stays unchanged.':'Do you really want to save changes to "' + document.file.name + '"?\\n\\nOK = Save changes to the opened PDF file. Cancel = Keep editing.'
     );
     if (!confirmed) {
       setStatus('Save cancelled. Your edits are still available.');
@@ -4324,7 +4330,8 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
         leavePageEditor();
       };
     }
-    let saveHandle: any = downloadHandle || (saveToFile ? sourceFileHandleRef.current : null);
+    const deletions=annotations.filter(a=>a.deletedOriginal);
+    let saveHandle: any = downloadHandle || (!deletions.length&&saveToFile ? sourceFileHandleRef.current : null);
     try {
       const picker = (window as any).showSaveFilePicker;
       // For Download, open the native save dialog immediately while the click
@@ -4337,6 +4344,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
         });
         // Download/Save As always writes a new output file, never overwrites the source handle.
       }
+      if(deletions.length&&saveHandle&&sourceFileHandleRef.current&&await saveHandle.isSameEntry(sourceFileHandleRef.current))throw Error('Choose a separate output PDF.');
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         setStatus('Download cancelled. Your edits are still available.');
@@ -4351,7 +4359,24 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       let sourceBytes = document.bytes.slice(0);
       let nativeEditsApplied = false;
       let nativeObjectRemoved=false;
-      const originalEdits = annotations.filter(item => item.coverOriginal && item.sourceRect && item.originalText && !item.ocrRebuilt);
+      // The source is read-only. Commit all explicit deletions before adding
+      // any visual edits, and fail closed if the reopened text differs.
+      async function readText(bytes:ArrayBuffer,n:number){
+        const task=pdfjs.getDocument({data:new Uint8Array(bytes.slice(0))});
+        try{
+          const doc=await task.promise;
+          if(doc.numPages!==document!.pages)throw Error('Deletion changed page count.');
+          const p=await doc.getPage(n),content=await p.getTextContent();
+          return content.items.flatMap(t=>'str' in t&&t.str.trim()?[t.str]:[]);
+        }finally{await task.destroy();}
+      }
+      if(deletions.length){
+        setStatus('Permanently removing selected PDF text and verifying the reopened output…');
+        const sourceCheck=await PDFDocument.load(sourceBytes.slice(0),{updateMetadata:false});
+        if(sourceCheck.getForm().getFields().some(f=>f.constructor.name==='PDFSignature'))throw Error('Signed document. First create an unsigned working copy in Clean marks.');
+        sourceBytes=await removeSelectedText(sourceBytes,deletions,(window as any).proPdfDesktop?.removeUniqueTextBytes,readText);
+      }
+      const originalEdits = annotations.filter(item => !item.deletedOriginal && item.coverOriginal && item.sourceRect && item.originalText && !item.ocrRebuilt);
       // Only use the audited native byte route for a single unchanged-style,
       // unmoved source object. Other edits retain the existing visual fallback.
       const nativeByteBridge=(window as any).proPdfDesktop?.replaceTextBytes;
@@ -4574,6 +4599,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       const exportLayer = (item: TextAnnotation) => item.kind === 'whiteout' || item.deletedOriginal ? 0 : item.coverOriginal ? 1 : 2;
       const exportAnnotations = [...annotations].sort((a, b) => exportLayer(a) - exportLayer(b));
       for (const annotation of exportAnnotations) {
+        if(annotation.deletedOriginal)continue;
         if (annotation.kind === 'whiteout') {
           const target = pdf.getPage(annotation.page - 1);
           const viewport = await getExportViewport(annotation.page);
@@ -4981,6 +5007,9 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       // or truncated file in some browser/runtime combinations.
       const pdfBuffer = new ArrayBuffer(bytes.byteLength);
       new Uint8Array(pdfBuffer).set(bytes);
+      for(const edit of deletions){
+        if((await readText(pdfBuffer,edit.page)).some(t=>t.includes(edit.originalText!)))throw Error('Deleted text is still searchable in the final PDF. Export blocked.');
+      }
       const downloadBytes = new Uint8Array(pdfBuffer.byteLength);
       downloadBytes.set(new Uint8Array(pdfBuffer));
       const pdfBlob = new Blob([downloadBytes], { type: 'application/pdf' });
@@ -5052,12 +5081,13 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       // A successful PDF save is not proof that the underlying source text
       // was removed. Full Editor uses a visual mask if the native rewrite
       // was unavailable. Keep that distinction visible after export.
+      const deletionNotice=deletions.length?' Selected PDF text removed and reopened successfully. Original file preserved.':'';
       const visualOnlyNotice=originalEdits.length&&!nativeEditsApplied
         ? (nativeObjectRemoved?' One unique native text object was removed; other PDF content may remain. This is not secure redaction.':' Warning: original native text may remain searchable underneath the visual replacement; this is not secure redaction.')
         : '';
       setStatus((savedToFile
         ? 'Edited PDF saved successfully as ' + downloadName + ' (' + Math.round(pdfBlob.size / 1024) + ' KB).'
-        : 'Download started: ' + downloadName + ' (' + pdfBlob.size.toLocaleString() + ' bytes). Check your browser Downloads list.')+visualOnlyNotice);
+        : 'Download started: ' + downloadName + ' (' + pdfBlob.size.toLocaleString() + ' bytes). Check your browser Downloads list.')+visualOnlyNotice+deletionNotice);
 
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'PDF export failed.');

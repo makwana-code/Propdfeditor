@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState,useMemo} from 'react';
 import {PDFDocument} from 'pdf-lib';
 import * as pdfjs from 'pdfjs-dist';
-import {universalCopy,universalInk} from './markRemoval';
+import {universalCopy,universalInk,cleanCopy,inspect,hasSignature,unsignedCopy} from './markRemoval';
 import {pageGroups} from './studioDialog';
 import './cleanMarks.css';
 
@@ -61,6 +61,21 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
   const [result,setResult]=useState<Result>(),[view,setView]=useState<string[]>([]);
   const [review,setReview]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState('');
   const [zoom,setZoom]=useState(1);
+  const [manual,setManual]=useState(false),[objects,setObjects]=useState<{key:string;label:string}[]>([]),[object,setObject]=useState('');
+  const [signed,setSigned]=useState(false),[unsigned,setUnsigned]=useState(false);
+  useEffect(()=>{
+    let active=true;setObject('');setObjects([]);setSigned(false);
+    if(input&&!nativeId&&!input.photo){
+      void PDFDocument.load(input.data.slice(0),{updateMetadata:false}).then(pdf=>{
+        if(!active)return;
+        setSigned(hasSignature(pdf));
+        const info=inspect(pdf,index);
+        setObjects([...info.marks.map(m=>({key:'a'+m.index,label:m.kind+' #'+(m.index+1)})),...info.images.map(m=>({key:'i'+m.name,label:'Image '+m.name+' ('+m.width+' × '+m.height+')'}))]);
+      }).catch(e=>{if(active)setError(e.message);});
+    }
+    return()=>{active=false;};
+  },[input,index,nativeId]);
+
   const token=useRef('');
   const discard=()=>{
     const key=token.current;token.current='';
@@ -101,9 +116,9 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
   },[selection,input]);
   async function choose(file?:File){
     if(!file)return;
-    reset();setBusy('Opening…');setInput(undefined);
+    reset();setBusy('Opening…');setInput(undefined);setUnsigned(false);setManual(false);setOwned(undefined);
     try{
-      if(/\.pdf$/i.test(file.name)&&window.proPdfDesktop?.routeLocalPdf){
+      if(file.size>100*1024**2&&/\.pdf$/i.test(file.name)&&window.proPdfDesktop?.routeLocalPdf){
         const opened=await window.proPdfDesktop.routeLocalPdf(file,false);
         if(opened){
           setOwned(opened.documentId);
@@ -161,10 +176,31 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
       setBusy(phase+' page '+n+' of '+input!.count+' · '+pages.length+' selected');
     }
     try{
+      if(signed)throw Error('Create an unsigned copy before cleaning signature fields.');
+      if(manual){
+        if(!object||nativeId||input.photo)throw Error('Select a supported object.');
+        if(object[0]==='i'&&!window.confirm('Remove the entire selected image object? It may contain printed text.'))return;
+        const output=await cleanCopy(input.data,{page:index,annotations:object[0]==='a'?[Number(object.slice(1))]:[],image:object[0]==='i'?object.slice(1):undefined,color:'all'});
+        const r={output,changed:[index],marks:object[0]==='a'?1:0,scans:0,skipped:[]};
+        if(object[0]==='a')await verify(input.data,r,n=>update(n,'Checking'));
+        setSelection(String(index));setView([]);setResult(r);return;
+      }
       const r=nativeId?await processGroups(nativeId,pages,update):input.photo?await cleanPhoto(input):await universalCopy(input.data,pages,n=>update(n,'Cleaning'));
       if(!nativeId&&!input.photo)await verify(input.data,r,n=>update(n,'Checking'));
       if(!stop.current){setView([]);setIndex(pages[0]);setResult(r);}else discard();
     }catch(e){discard();setError((e as Error).message);}finally{setBusy('');}
+  }
+  async function makeUnsigned(){
+    if(!input||nativeId||!signed)return;
+    if(!window.confirm('Create a separate UNSIGNED copy? All digital signature fields and their appearances will be removed. The original signatures will not be valid on the edited copy. The original file stays unchanged.'))return;
+    reset();setBusy('Creating unsigned copy…');
+    try{
+      const {output,removed}=await unsignedCopy(input.data);
+      const name=(input.name||'document.pdf').replace(/\.pdf$/i,'')+'-unsigned.pdf';
+      download(new Blob([output],{type:'application/pdf'}),name);
+      setInput({...input,data:output,name});setUnsigned(true);setSigned(false);
+      setError('Unsigned copy downloaded. '+removed+' signature field(s) removed. You can now clean other marks.');
+    }catch(e){setError((e as Error).message);}finally{setBusy('');}
   }
   async function finish(){
     if(!result||!input||!review)return;
@@ -191,6 +227,11 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
         {!nativeId&&<label className="cm-file">{input?'Choose another PDF or photo':'Open PDF or photo'}<input type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" onChange={e=>{void choose(e.target.files?.[0]);e.target.value='';}}/></label>}
         {input?.name&&<p className="cm-name">{input.name}</p>}
         {input&&!input.photo&&<>
+            {signed&&<div className="cm-warning"><p>Digital signature fields detected. Editing invalidates the original signatures. Keep the signed PDF and create a separate unsigned working copy.</p><button onClick={()=>void makeUnsigned()}>Create unsigned copy</button></div>}
+            {unsigned&&<p>Working on unsigned copy.</p>}
+            {!nativeId&&!signed&&!result&&<><label className="check"><input type="checkbox" checked={manual} onChange={e=>{reset();setManual(e.target.checked);}}/>Select individual object</label>
+              {manual&&<label>Object on preview page<select value={object} onChange={e=>setObject(e.target.value)}><option value="">Choose object</option>{objects.map(o=><option key={o.key} value={o.key}>{o.label}</option>)}</select></label>}</>}
+
 
             <strong style={{fontSize:16}}>{pages.length===input.count?'All '+input.count+' pages':pages.length+' of '+input.count+' pages'}</strong>
             <label>Pages (1–{input.count})<input type="text" aria-label="Pages to clean" placeholder="1, 3, 8-15, 50" value={selection}
@@ -201,7 +242,7 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
             <p>{reason||'Preview removal checks every selected page in one click. Enter a range to limit cleanup.'}</p>
         </>}
         {input&&<>
-          <button className="primary" disabled={!pages.length||!!result} onClick={()=>void build()}>Preview removal</button>
+          <button className="primary" disabled={!pages.length||!!result||signed||(manual&&!object)} onClick={()=>void build()}>Preview removal</button>
           {result&&<>
             <button onClick={()=>{discard();reset();}}>Change selection</button>
             <p role="status">{pages.length} checked · {result.changed.length} changed · {pages.length-result.changed.length} unchanged<br/>{result.marks} annotations · {result.scans} images</p>
