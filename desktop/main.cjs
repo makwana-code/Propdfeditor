@@ -150,6 +150,7 @@ async function runNativeEngine(args) {
     return stdout.trim();
   } catch (error) {
     const detail = String(error.stderr || error.message || 'Unknown native engine error').trim();
+    if(detail.includes('GRAPHIC_REOPEN_AUDIT_FAILED'))throw new Error('GRAPHIC_REOPEN_AUDIT_FAILED: regenerated graphic objects did not match the expected page object audit. No edited copy was accepted. Original unchanged.');
     throw new Error(`Native PDF engine failed: ${detail.slice(0, 500)}${nativeReadCommands.has(args[0]) ? '' : ' Editing is subject to the native memory budget; large exports may exceed it. The source PDF is not changed by a failed export.'}`);
   }
 }

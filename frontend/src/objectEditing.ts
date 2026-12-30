@@ -87,3 +87,20 @@ export async function verifyObjectPixels(before:ArrayBuffer,after:ArrayBuffer,in
       throw Error('Pixels outside the selected object changed. Export blocked.');
   }
 }
+
+// Compare page geometry and all searchable source text before adopting bytes.
+export async function verifyObjectLayout(before:ArrayBuffer,after:ArrayBuffer,index:number){
+  const a=load(before),b=load(after);
+  try{
+    const [left,right]=await Promise.all([a.promise,b.promise]);
+    if(left.numPages!==right.numPages)throw Error('Page count changed. Edit blocked.');
+    async function fingerprint(doc:pdfjs.PDFDocumentProxy,n:number){
+      const p=await doc.getPage(n);
+      try{
+        const text=await p.getTextContent();
+        return JSON.stringify([p.view,p.rotate,p.userUnit,text.items.map((t:any)=>[t.str,t.transform,t.width,t.height])]);
+      }finally{p.cleanup();}
+    }
+    if(await fingerprint(left,index)!==await fingerprint(right,index))throw Error('Original text or page geometry changed. Edit blocked.');
+  }finally{await Promise.allSettled([a.destroy(),b.destroy()]);}
+}

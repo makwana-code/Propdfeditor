@@ -1066,29 +1066,45 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   execFileSync(nativeExe,['insert-jpeg',fixture,graphicSource,'0',jpegPath,'150','30','70','50'],{encoding:'utf8'});
   const graphicOriginal=await fs.readFile(graphicSource);
   await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',graphicSource);
-  const graphicResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+  const startHit=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
     const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-1300));};
     await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('remove-object-ribbon-source.pdf · 2 pages.'),'Graphic source not ready');
     await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Edit'),'Edit tab unavailable').then(b=>b.click());
     await wait(()=>{const b=document.querySelector('[data-tool="Remove Object"] button');return b&&!b.disabled?b:null;},'Remove Object unavailable').then(b=>b.click());
-    const dlg=await wait(()=>document.querySelector('dialog[aria-label="Remove Object"][open]'),'Dedicated object dialog unavailable');
-    const object=await wait(()=>[...dlg.querySelectorAll('.cm-object')].find(b=>b.getAttribute('aria-label').startsWith('Select Image / logo')),'Native image hit missing');
-    object.click();
-    const oldConfirm=window.confirm,oldClick=HTMLAnchorElement.prototype.click;
+    const hit=await wait(()=>document.querySelector('.inline-object-hit[aria-label^="Select Image / logo"]:not([disabled])'),'Inline native image hit missing');
+    if(document.querySelector('dialog[open]'))throw Error('Unexpected separate object dialog');
+    if(!hit.closest('.pdf-page-stage,.continuous-page-stage'))throw Error('Object not on existing editor page');
+    hit.scrollIntoView({block:'center',inline:'nearest'});
+    const r=hit.getBoundingClientRect();
+    window.__originalObjectConfirm=window.confirm;window.confirm=()=>true;
+    return {x:r.x+r.width/2,y:r.y+r.height/2,left:hit.style.left,top:hit.style.top};
+  }.toString()+')()',180000);
+  await dispatchMouseSequence(page.webSocketDebuggerUrl,[{type:'mousePressed',x:startHit.x,y:startHit.y},{type:'mouseMoved',x:startHit.x+24,y:startHit.y-18,buttons:1},{type:'mouseReleased',x:startHit.x+24,y:startHit.y-18}]);
+  const graphicResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(start){
+    const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-1300));};
+    const hit=()=>document.querySelector('.inline-object-hit[aria-label^="Select Image / logo"]:not([disabled])');
+    const oldClick=HTMLAnchorElement.prototype.click;
     let captured='';
     try{
-      window.confirm=()=>true;
+      await wait(()=>hit()&&hit().style.left!==start.left&&document.querySelector('[data-tool="Undo"] button:not([disabled])'),'Inline move not committed');
+      document.querySelector('[data-tool="Undo"] button').click();
+      await wait(()=>hit()&&hit().style.left===start.left&&document.querySelector('[data-tool="Redo"] button:not([disabled])'),'Object undo failed');
+      document.querySelector('[data-tool="Redo"] button').click();
+      await wait(()=>hit()&&hit().style.left!==start.left,'Object redo failed');
+      hit().click();
+      await wait(()=>document.querySelector('button[aria-label="Delete selected PDF object"]:not([disabled])'),'Inline deletion control missing');
+      hit().focus();hit().dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}));
+      await wait(()=>!hit()&&document.querySelector('.inline-object-layer[aria-busy="false"]')&&document.querySelector('[data-tool="Download"] button:not([disabled])'),'Inline object deletion did not finish');
+      if(document.querySelector('dialog[open]'))throw Error('Unexpected modal after object deletion');
+      if(document.querySelector('input[aria-label="Go to page"]').value!=='1')throw Error('Object edit changed page');
       HTMLAnchorElement.prototype.click=function(){if(this.download==='remove-object-ribbon-source-objects.pdf'){captured=this.href;return;}return oldClick.call(this);};
-      await wait(()=>[...dlg.querySelectorAll('button')].find(b=>b.textContent==='Preview removal'&&!b.disabled),'Object preview unavailable').then(b=>b.click());
-      await wait(()=>dlg.querySelector('[role=status]')?.textContent.includes('1 changed'),'Object deletion did not pass layout audit');
-      await wait(()=>[...dlg.querySelectorAll('label')].find(l=>l.textContent.includes('I checked the text and layout'))?.querySelector('input'),'Review unavailable').then(b=>b.click());
-      await wait(()=>[...dlg.querySelectorAll('button')].find(b=>b.textContent==='Download clean PDF'&&!b.disabled),'Object download unavailable').then(b=>b.click());
+      document.querySelector('[data-tool="Download"] button').click();
       await wait(()=>captured,'Object copy download was not produced');
       const bytes=new Uint8Array(await (await fetch(captured)).arrayBuffer());let binary='';
       for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
       return btoa(binary);
-    }finally{window.confirm=oldConfirm;HTMLAnchorElement.prototype.click=oldClick;}
-  }.toString()+')()',180000);
+    }finally{window.confirm=window.__originalObjectConfirm;delete window.__originalObjectConfirm;HTMLAnchorElement.prototype.click=oldClick;}
+  }.toString()+')('+JSON.stringify(startHit)+')',180000);
   const graphicOutput=save('remove-object-ribbon-result.pdf');
   await fs.writeFile(graphicOutput,Buffer.from(graphicResult,'base64'));
   assert.equal(JSON.parse(execFileSync(nativeExe,['list-graphic-objects',graphicOutput,'0'],{encoding:'utf8'})).objects.length,0);
@@ -1098,7 +1114,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     assert.deepEqual(await fs.readFile(before),await fs.readFile(after));
   }
   assert.deepEqual(await fs.readFile(graphicSource),graphicOriginal);
-  console.log('Edit > Remove Object directly opened existing PDF, removed independent image and preserved both underlying pages.');
+  console.log('Edit > Remove Object stayed in the existing page: drag, undo, redo, keyboard delete and separate download preserved both underlying pages.');
 
   await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',scanPdf);
   const fullEditorResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
