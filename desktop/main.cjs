@@ -911,6 +911,26 @@ ipcMain.handle('desktop:replace-text-bytes', async (event,bytes,pageIndex,origin
 
 // Remove one exact, uniquely decoded top-level object from an isolated copy.
 // No general redaction guarantee: hidden images and other PDF objects remain.
+ipcMain.handle('desktop:graphic-object-bytes',async(event,bytes,pageIndex,action)=>{
+  assertTrustedSender(event);
+  const limit=100*1024*1024;
+  if(!(bytes instanceof Uint8Array)||bytes.byteLength<100||bytes.byteLength>limit||Buffer.from(bytes.subarray(0,5)).toString('ascii')!=='%PDF-')throw Error('Object editing requires a PDF up to 100 MiB.');
+  if(!Number.isSafeInteger(pageIndex)||pageIndex<0)throw Error('Invalid page index.');
+  const folder=await fs.mkdtemp(path.join(app.getPath('temp'),'propdf-object-'));
+  const input=path.join(folder,'input.pdf'),output=path.join(folder,'output.pdf');
+  try{
+    await fs.writeFile(input,bytes,{flag:'wx',mode:0o600});
+    if(action===null)return JSON.parse(await runNativeEngine(['list-graphic-objects',input,String(pageIndex)]));
+    if(!action||!['move','delete'].includes(action.op)||!Number.isSafeInteger(action.index)||action.index<0||
+       ![action.dx,action.dy].every(v=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=100000))throw Error('Invalid graphic selection.');
+    const audit=JSON.parse(await runNativeEngine(['edit-graphic-object',input,output,String(pageIndex),String(action.index),action.op,String(action.dx),String(action.dy)]));
+    if(!audit.saved||!audit.reopenAuditPassed)throw Error('Graphic edit audit failed.');
+    const stat=await fs.stat(output);if(!stat.isFile()||stat.size<100||stat.size>limit)throw Error('Invalid graphic edit output size.');
+    const out=await fs.readFile(output);if(out.subarray(0,5).toString('ascii')!=='%PDF-')throw Error('Invalid PDF output.');
+    return new Uint8Array(out);
+  }finally{await fs.rm(folder,{recursive:true,force:true}).catch(()=>{});}
+});
+
 ipcMain.handle('desktop:remove-unique-text-bytes', async(event,bytes,pageIndex,original)=>{
   assertTrustedSender(event);
   const limit=100*1024*1024;

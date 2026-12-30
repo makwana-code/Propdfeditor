@@ -5,7 +5,7 @@ export type Box={x:number,y:number,w:number,h:number};
 export type Ink='blue'|'red'|'green'|'all'|'dark'|'pencil'|'brush';
 export type Stroke={points:number[][],width:number,protect:boolean};
 export type Action={page:number,annotations:number[],image?:string,box?:Box,color:Ink,strokes?:Stroke[],threshold?:number};
-export type Mark={index:number,kind:string};
+export type Mark={index:number,kind:string,rect?:number[]};
 const imageTable=(pdf:PDFDocument,page:number)=>pdf.getPage(page-1).node.Resources()?.lookupMaybe(n('XObject'),PDFDict);
 
 export function inspect(pdf:PDFDocument,page:number){
@@ -15,7 +15,10 @@ export function inspect(pdf:PDFDocument,page:number){
     const d=pdf.context.lookup(a.get(i));
     if(!(d instanceof PDFDict))continue;
     const kind=String(d.lookup(n('Subtype')));
-    if(['/Stamp','/Ink','/Highlight','/Underline','/StrikeOut','/Squiggly','/Line','/Circle','/Square','/Polygon','/PolyLine','/FreeText','/Caret'].includes(kind))marks.push({index:i,kind:kind.slice(1)});
+    if(['/Stamp','/Ink','/Highlight','/Underline','/StrikeOut','/Squiggly','/Line','/Circle','/Square','/Polygon','/PolyLine','/FreeText','/Caret'].includes(kind)){
+      const a=d.lookup(n('Rect'));const rect=a instanceof PDFArray&&a.size()===4?Array.from({length:4},(_,j)=>Number(a.lookup(j))):undefined;
+      marks.push({index:i,kind:kind.slice(1),rect:rect?.every(Number.isFinite)?rect:undefined});
+    }
   }
   const images=[];
   for(const [name,ref] of imageTable(pdf,page)?.entries()||[]){
@@ -244,6 +247,42 @@ export async function unsignedCopy(bytes:ArrayBuffer){
   const reopened=await PDFDocument.load(output.slice(0),{updateMetadata:false});
   if(hasSignature(reopened))throw Error('Signature data remains; unsigned copy blocked.');
   return {output,removed:fields.length};
+}
+
+export async function moveMark(bytes:ArrayBuffer,page:number,index:number,dx:number,dy:number){
+  const pdf=await PDFDocument.load(bytes.slice(0),{updateMetadata:false});
+  if(hasSignature(pdf))throw Error('Create an unsigned working copy first.');
+  if(![dx,dy].every(v=>Number.isFinite(v)&&Math.abs(v)<=100000)||(!dx&&!dy))throw Error('Invalid move.');
+  const mark=inspect(pdf,page).marks.find(x=>x.index===index);
+  if(!mark?.rect)throw Error('Annotation selection changed.');
+  const pg=pdf.getPage(page-1),ctx=pdf.context;
+  const annotationRef=pg.node.Annots()!.get(index);
+  for(const other of pdf.getPages())if(other!==pg){const a=other.node.Annots();for(let i=0;a&&i<a.size();i++)if(a.get(i)===annotationRef)throw Error('Shared annotation cannot be moved independently.');}
+  const dict=ctx.lookup(annotationRef);
+  if(!(dict instanceof PDFDict))throw Error('Annotation not found.');
+  const translate=(arr:PDFArray)=>{
+    if(arr.size()%2)throw Error('Unsupported annotation coordinates.');
+    const values=Array.from({length:arr.size()},(_,i)=>Number(arr.lookup(i))+(i%2?dy:dx));
+    if(!values.every(Number.isFinite))throw Error('Unsupported annotation coordinates.');
+    return ctx.obj(values);
+  };
+  for(const name of ['Rect','QuadPoints','Vertices','L','CL']){
+    const arr=dict.lookup(n(name));if(arr instanceof PDFArray)dict.set(n(name),translate(arr));
+  }
+  const ink=dict.lookup(n('InkList'));
+  if(ink instanceof PDFArray){
+    const strokes=ctx.obj([]);
+    for(let i=0;i<ink.size();i++){
+      const a=ink.lookup(i);if(!(a instanceof PDFArray))throw Error('Unsupported ink path.');
+      strokes.push(translate(a));
+    }
+    dict.set(n('InkList'),strokes);
+  }
+  const popup=dict.lookup(n('Popup'));
+  if(popup instanceof PDFDict){
+    const rect=popup.lookup(n('Rect'));if(rect instanceof PDFArray)popup.set(n('Rect'),translate(rect));
+  }
+  return finishCopy(pdf,reachable(pdf));
 }
 
 export async function cleanCopy(bytes:ArrayBuffer,action:Action){

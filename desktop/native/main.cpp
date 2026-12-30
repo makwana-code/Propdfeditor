@@ -589,6 +589,88 @@ int wmain(int argc, wchar_t** argv) {
 
   // Experimental exact top-level text object removal. Never remove a
   // duplicate or an unrecognized object; no general redaction guarantee.
+  // Inspect and edit independent image / form placements. Never select a
+  // path (it may be part of a table) or alter a shared resource dictionary.
+  if ((command == L"list-graphic-objects" && argc == 4) ||
+      (command == L"edit-graphic-object" && argc == 9)) {
+    const bool edit=command==L"edit-graphic-object";
+    auto countObjects=reinterpret_cast<int (__cdecl *)(FPDF_PAGE)>(GetProcAddress(pdf.dll,"FPDFPage_CountObjects"));
+    auto objectAt=reinterpret_cast<FPDF_PAGEOBJECT (__cdecl *)(FPDF_PAGE,int)>(GetProcAddress(pdf.dll,"FPDFPage_GetObject"));
+    auto kind=reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT)>(GetProcAddress(pdf.dll,"FPDFPageObj_GetType"));
+    auto getBounds=reinterpret_cast<int (__cdecl *)(FPDF_PAGEOBJECT,float*,float*,float*,float*)>(GetProcAddress(pdf.dll,"FPDFPageObj_GetBounds"));
+    auto removeObject=reinterpret_cast<int (__cdecl *)(FPDF_PAGE,FPDF_PAGEOBJECT)>(GetProcAddress(pdf.dll,"FPDFPage_RemoveObject"));
+    FPDF_PAGE page=nullptr;
+    auto done=[&](){if(page)pdf.ClosePage(page);pdf.CloseDocument(document);pdf.DestroyLibrary();};
+    auto error=[&](const char* why){fail(why);done();return 67;};
+    if(!countObjects||!objectAt||!kind||!getBounds||!removeObject)return error("GRAPHIC_OBJECT_API_UNAVAILABLE");
+    wchar_t* end=nullptr;
+    const wchar_t* pageArg=argv[edit?4:3];
+    long index=wcstol(pageArg,&end,10);
+    if(end==pageArg||*end||index<0||index>=pdf.GetPageCount(document))return error("INVALID_GRAPHIC_PAGE");
+    page=pdf.LoadPage(document,static_cast<int>(index));
+    if(!page)return error("PAGE_LOAD_FAILED");
+    const int pageCount=pdf.GetPageCount(document);
+    struct Graphic {int type;float l,b,r,t;};
+    auto snapshot=[&](FPDF_PAGE p,std::vector<Graphic>& out){
+      int n=countObjects(p);if(n<0||n>100000)return false;
+      for(int i=0;i<n;i++){
+        auto o=objectAt(p,i);if(!o)return false;
+        Graphic g{kind(o),0,0,0,0};
+        if(!getBounds(o,&g.l,&g.b,&g.r,&g.t)||!std::isfinite(g.l)||!std::isfinite(g.b)||
+           !std::isfinite(g.r)||!std::isfinite(g.t))return false;
+        out.push_back(g);
+      }
+      return true;
+    };
+    std::vector<Graphic> expected;
+    if(!snapshot(page,expected))return error("GRAPHIC_OBJECT_BOUNDS_UNAVAILABLE");
+    if(!edit){
+      std::cout<<"{\"objects\":[";bool first=true;
+      for(size_t i=0;i<expected.size();i++){
+        auto g=expected[i];if((g.type!=3&&g.type!=5)||g.r<=g.l||g.t<=g.b)continue;
+        if(!first)std::cout<<",";first=false;
+        std::cout<<"{\"index\":"<<i<<",\"type\":"<<g.type<<",\"rect\":["<<g.l<<","<<g.b<<","<<g.r<<","<<g.t<<"]}";
+      }
+      std::cout<<"]}"<<std::endl;done();return 0;
+    }
+    long object=wcstol(argv[5],&end,10);
+    if(end==argv[5]||*end||object<0||static_cast<size_t>(object)>=expected.size()||_wcsicmp(argv[2],argv[3])==0)return error("INVALID_GRAPHIC_OBJECT");
+    auto& g=expected[object];
+    if(g.type!=3&&g.type!=5)return error("NOT_AN_INDEPENDENT_GRAPHIC");
+    const std::wstring op=argv[6];
+    const double dx=wcstod(argv[7],&end);
+    if(end==argv[7]||*end||!std::isfinite(dx)||std::abs(dx)>100000)return error("INVALID_GRAPHIC_OFFSET");
+    const double dy=wcstod(argv[8],&end);
+    if(end==argv[8]||*end||!std::isfinite(dy)||std::abs(dy)>100000)return error("INVALID_GRAPHIC_OFFSET");
+    auto target=objectAt(page,static_cast<int>(object));
+    if(op==L"delete"){
+      if(!removeObject(page,target))return error("GRAPHIC_DELETE_FAILED");
+      pdf.PageObjDestroy(target);expected.erase(expected.begin()+object);
+    }else if(op==L"move"){
+      pdf.PageObjTransform(target,1,0,0,1,dx,dy);
+      g.l+=static_cast<float>(dx);g.r+=static_cast<float>(dx);
+      g.b+=static_cast<float>(dy);g.t+=static_cast<float>(dy);
+    }else return error("INVALID_GRAPHIC_ACTION");
+    if(!pdf.PageGenerateContent(page))return error("GRAPHIC_GENERATE_FAILED");
+    const std::string outputPath=toUtf8(argv[3]);FILE* output=nullptr;
+    fopen_s(&output,outputPath.c_str(),"wbx");if(!output)return error("OUTPUT_CREATE_FAILED");
+    FileWriterContext writer{{1,writePdfBlock},output,false};
+    const int saved=pdf.SaveAsCopy(document,&writer.interface,0);
+    const int flushed=std::fflush(output),closed=std::fclose(output);
+    if(!saved||writer.failed||flushed||closed){std::remove(outputPath.c_str());return error("GRAPHIC_SAVE_FAILED");}
+    FPDF_DOCUMENT reopened=pdf.LoadDocument(outputPath.c_str(),nullptr);
+    FPDF_PAGE rp=reopened&&pdf.GetPageCount(reopened)==pageCount?pdf.LoadPage(reopened,static_cast<int>(index)):nullptr;
+    std::vector<Graphic> actual;
+    bool ok=rp&&snapshot(rp,actual)&&actual.size()==expected.size();
+    for(size_t i=0;ok&&i<actual.size();i++){
+      const auto a=actual[i],b=expected[i];
+      ok=a.type==b.type&&std::abs(a.l-b.l)<.05&&std::abs(a.b-b.b)<.05&&std::abs(a.r-b.r)<.05&&std::abs(a.t-b.t)<.05;
+    }
+    if(rp)pdf.ClosePage(rp);if(reopened)pdf.CloseDocument(reopened);
+    if(!ok){std::remove(outputPath.c_str());return error("GRAPHIC_REOPEN_AUDIT_FAILED");}
+    std::cout<<"{\"saved\":true,\"reopenAuditPassed\":true}"<<std::endl;done();return 0;
+  }
+
   if (command == L"remove-unique-text-object" && argc == 6) {
     auto countObjects = reinterpret_cast<int (__cdecl *)(FPDF_PAGE)>(GetProcAddress(pdf.dll, "FPDFPage_CountObjects"));
     auto getObject = reinterpret_cast<FPDF_PAGEOBJECT (__cdecl *)(FPDF_PAGE, int)>(GetProcAddress(pdf.dll, "FPDFPage_GetObject"));

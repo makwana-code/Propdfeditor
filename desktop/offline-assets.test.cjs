@@ -767,3 +767,27 @@ test('Create explicit unsigned copy removes signature widgets and retains ordina
   assert.equal(out.getPage(0).getWidth(),300);assert.equal(out.getPage(0).node.Annots().size(),1);
   assert.ok(hasSignature(await lib.PDFDocument.load(original)));
 });
+
+test('Move one stamp or ink annotation without changing page content or other pages',async()=>{
+  const lib=require('pdf-lib'),src=await fs.readFile(path.join(ROOT,'frontend','src','markRemoval.ts'),'utf8');
+  const code=require('node:module').stripTypeScriptTypes(src.replace(/^import .*$/m,'').replace(/^export /gm,''));
+  const {moveMark,inspect,cleanCopy}=require('node:vm').runInNewContext(code+'\n({moveMark,inspect,cleanCopy})',{...lib,Uint8Array,ArrayBuffer});
+  const doc=await lib.PDFDocument.create(),ctx=doc.context,p=doc.addPage([300,400]),q=doc.addPage([300,400]);
+  p.drawText('KEEP TEXT');p.drawLine({start:{x:10,y:80},end:{x:290,y:80},thickness:1});
+  const ink=ctx.register(ctx.obj({Type:'Annot',Subtype:'Ink',Rect:[30,50,70,90],InkList:[[30,50,50,80,70,90]]}));
+  const stamp=ctx.register(ctx.obj({Type:'Annot',Subtype:'Stamp',Rect:[100,100,160,140]}));
+  p.node.addAnnot(ink);q.node.addAnnot(stamp);
+  const input=new Uint8Array(await doc.save()).buffer;
+  const out=await lib.PDFDocument.load(await moveMark(input,1,0,20,30));
+  assert.deepEqual(Array.from(inspect(out,1).marks[0].rect),[50,80,90,120]);
+  assert.deepEqual(Array.from(inspect(out,2).marks[0].rect),[100,100,160,140]);
+  const coords=out.context.lookup(out.getPage(0).node.Annots().get(0)).lookup(lib.PDFName.of('InkList')).lookup(0);
+  assert.deepEqual(Array.from({length:coords.size()},(_,i)=>Number(coords.lookup(i))),[50,80,70,110,90,120]);
+  const before=await lib.PDFDocument.load(input);
+  assert.deepEqual(Array.from(inspect(before,1).marks[0].rect),[30,50,70,90]);
+  const stream=page=>Buffer.from(page.node.Contents().lookup(0,lib.PDFStream).getContents());
+  assert.deepEqual(stream(out.getPage(0)),stream(before.getPage(0)));
+  const removed=await lib.PDFDocument.load(await cleanCopy(input,{page:1,annotations:[0],color:'all'}));
+  assert.equal(inspect(removed,1).marks.length,0);assert.equal(inspect(removed,2).marks.length,1);
+  assert.deepEqual(stream(removed.getPage(0)),stream(before.getPage(0)));
+});

@@ -34,3 +34,7 @@ dialog.clean-marks{width:min(1240px,96vw);height:min(850px,92vh);border:0;border
 .cm-actions input{box-sizing:border-box;text-align:center}
 .clean-marks .cm-warning{color:#8a4607}
 .clean-marks .cm-view img{max-width:none}
+.cm-page{position:relative;width:100%;line-height:0}
+.clean-marks .cm-object{position:absolute;margin:0;padding:0;min-width:0;border:1px dashed #007bc7;border-radius:2px;background:#168bd215;cursor:grab;touch-action:none;z-index:1}
+.clean-marks .cm-object.selected{border:2px solid #0872d2;background:#168bd220;z-index:2;box-shadow:0 0 0 1px #fff}
+.clean-marks .cm-object:active{cursor:grabbing}

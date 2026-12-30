@@ -1,7 +1,10 @@
 import {useEffect,useRef,useState,useMemo} from 'react';
+import type {PointerEvent as ReactPointerEvent} from 'react';
+import {objectHits,editObject,verifyObjectPixels} from './objectEditing';
+import type {ObjectHit} from './objectEditing';
 import {PDFDocument} from 'pdf-lib';
 import * as pdfjs from 'pdfjs-dist';
-import {universalCopy,universalInk,cleanCopy,inspect,hasSignature,unsignedCopy} from './markRemoval';
+import {universalCopy,universalInk,hasSignature,unsignedCopy} from './markRemoval';
 import {pageGroups} from './studioDialog';
 import './cleanMarks.css';
 
@@ -61,21 +64,47 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
   const [result,setResult]=useState<Result>(),[view,setView]=useState<string[]>([]);
   const [review,setReview]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState('');
   const [zoom,setZoom]=useState(1);
-  const [manual,setManual]=useState(false),[objects,setObjects]=useState<{key:string;label:string}[]>([]),[object,setObject]=useState('');
+  const [manual,setManual]=useState(false),[objects,setObjects]=useState<ObjectHit[]>([]),[object,setObject]=useState('');
+  const [offset,setOffset]=useState<[number,number]>([0,0]),[redo,setRedo]=useState<[number,number]|null>(null);
+  const [op,setOp]=useState<'move'|'delete'>('delete');
+  const drag=useRef<{key:string;x:number;y:number;w:number;h:number;base:[number,number]}|null>(null);
+  const [objectLoading,setObjectLoading]=useState(false);
   const [signed,setSigned]=useState(false),[unsigned,setUnsigned]=useState(false);
   useEffect(()=>{
-    let active=true;setObject('');setObjects([]);setSigned(false);
+    let active=true;setObject('');setObjects([]);setOffset([0,0]);setRedo(null);setOp('delete');setSigned(false);setObjectLoading(false);
     if(input&&!nativeId&&!input.photo){
-      void PDFDocument.load(input.data.slice(0),{updateMetadata:false}).then(pdf=>{
+      void PDFDocument.load(input.data.slice(0),{updateMetadata:false}).then(async pdf=>{
         if(!active)return;
-        setSigned(hasSignature(pdf));
-        const info=inspect(pdf,index);
-        setObjects([...info.marks.map(m=>({key:'a'+m.index,label:m.kind+' #'+(m.index+1)})),...info.images.map(m=>({key:'i'+m.name,label:'Image '+m.name+' ('+m.width+' × '+m.height+')'}))]);
-      }).catch(e=>{if(active)setError(e.message);});
+        const sign=hasSignature(pdf);setSigned(sign);
+        if(manual&&!sign){
+          setObjectLoading(true);
+          const items=await objectHits(input.data,index);
+          if(active)setObjects(items);
+        }
+      }).catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setObjectLoading(false);});
     }
     return()=>{active=false;};
-  },[input,index,nativeId]);
+  },[input,index,nativeId,manual]);
 
+  function selectObject(key:string){
+    setObject(key);setOffset([0,0]);setRedo(null);setOp('delete');
+  }
+  function beginDrag(e:ReactPointerEvent<HTMLButtonElement>,hit:ObjectHit){
+    if(busy||result)return;
+    e.preventDefault();e.stopPropagation();
+    const area=e.currentTarget.parentElement!.getBoundingClientRect();
+    const base=object===hit.key?offset:[0,0] as [number,number];
+    if(object!==hit.key)selectObject(hit.key);
+    drag.current={key:hit.key,x:e.clientX,y:e.clientY,w:area.width,h:area.height,base};
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }
+  function updateDrag(e:ReactPointerEvent<HTMLButtonElement>,hit:ObjectHit){
+    const d=drag.current;if(!d||d.key!==hit.key)return;
+    const x=Math.max(-hit.screen[0],Math.min(1-hit.screen[2],d.base[0]+(e.clientX-d.x)/d.w));
+    const y=Math.max(-hit.screen[1],Math.min(1-hit.screen[3],d.base[1]+(e.clientY-d.y)/d.h));
+    if(Math.abs(e.clientX-d.x)+Math.abs(e.clientY-d.y)>2){setOffset([x,y]);setOp('move');setRedo(null);}
+  }
+  function endDrag(){drag.current=null;}
   const token=useRef('');
   const discard=()=>{
     const key=token.current;token.current='';
@@ -178,11 +207,14 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
     try{
       if(signed)throw Error('Create an unsigned copy before cleaning signature fields.');
       if(manual){
-        if(!object||nativeId||input.photo)throw Error('Select a supported object.');
-        if(object[0]==='i'&&!window.confirm('Remove the entire selected image object? It may contain printed text.'))return;
-        const output=await cleanCopy(input.data,{page:index,annotations:object[0]==='a'?[Number(object.slice(1))]:[],image:object[0]==='i'?object.slice(1):undefined,color:'all'});
-        const r={output,changed:[index],marks:object[0]==='a'?1:0,scans:0,skipped:[]};
-        if(object[0]==='a')await verify(input.data,r,n=>update(n,'Checking'));
+        const hit=objects.find(o=>o.key===object);
+        if(!hit||nativeId||input.photo)throw Error('Select a supported object.');
+        if(hit.key.startsWith('g')&&!window.confirm((op==='move'?'Move':'Delete')+' this entire independent graphic object? Review the result before saving.'))return;
+        if(op==='move'&&!offset.some(Boolean))throw Error('Drag the selected object to its new position.');
+        const output=await editObject(input.data,index,hit,op,offset);
+        const r={output,changed:[index],marks:hit.key.startsWith('a')?1:0,scans:0,skipped:[]};
+        await verify(input.data,r,n=>update(n,'Checking text and geometry'));
+        await verifyObjectPixels(input.data,output,index,hit,op==='move'?offset:null);
         setSelection(String(index));setView([]);setResult(r);return;
       }
       const r=nativeId?await processGroups(nativeId,pages,update):input.photo?await cleanPhoto(input):await universalCopy(input.data,pages,n=>update(n,'Cleaning'));
@@ -219,7 +251,7 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
   }
   const list=pages;
   const at=list.indexOf(index);
-  return <dialog className="clean-marks" ref={dialog} aria-label="Universal cleanup" onCancel={e=>{e.preventDefault();if(!busy)close();else stop.current=true;}}>
+  return <dialog className="clean-marks" ref={dialog} aria-label="Universal cleanup" onCancel={e=>{e.preventDefault();if(!busy)close();else stop.current=true;}} onKeyDown={e=>{if(e.key==='Delete'&&manual&&object&&!busy&&!result&&!(e.target instanceof HTMLInputElement)&&!(e.target instanceof HTMLSelectElement)){e.preventDefault();setOp('delete');setOffset([0,0]);}}}>
     <header><strong>Universal sign, stamp &amp; markup removal</strong>
       <button disabled={busy==='Saving…'} onClick={()=>{if(busy)stop.current=true;else close();}}>{busy?'Stop':'Cancel'}</button></header>
     <section>
@@ -230,7 +262,13 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
             {signed&&<div className="cm-warning"><p>Digital signature fields detected. Editing invalidates the original signatures. Keep the signed PDF and create a separate unsigned working copy.</p><button onClick={()=>void makeUnsigned()}>Create unsigned copy</button></div>}
             {unsigned&&<p>Working on unsigned copy.</p>}
             {!nativeId&&!signed&&!result&&<><label className="check"><input type="checkbox" checked={manual} onChange={e=>{reset();setManual(e.target.checked);}}/>Select individual object</label>
-              {manual&&<label>Object on preview page<select value={object} onChange={e=>setObject(e.target.value)}><option value="">Choose object</option>{objects.map(o=><option key={o.key} value={o.key}>{o.label}</option>)}</select></label>}</>}
+              {manual&&<>{objectLoading?<p>Finding independent objects…</p>:<p>Click an outlined logo, image or mark. Drag it to move. Press Delete to select removal, then preview.</p>}
+                <label>Object on preview page<select value={object} onChange={e=>selectObject(e.target.value)}><option value="">Choose object</option>{objects.map(o=><option key={o.key} value={o.key}>{o.label}</option>)}</select></label>
+                {!objectLoading&&!objects.length&&<p>No independent graphics or annotation objects detected. Flattened scan marks require automatic cleanup or redaction.</p>}
+                {object&&<><label>Action<select value={op} onChange={e=>{setOp(e.target.value as 'move'|'delete');if(e.target.value==='delete')setOffset([0,0]);}}><option value="delete">Delete selected object</option><option value="move">Move selected object</option></select></label>
+                  <div className="cm-actions"><button disabled={!offset.some(Boolean)} onClick={()=>{setRedo(offset);setOffset([0,0]);}}>Undo move</button><button disabled={!redo} onClick={()=>{if(redo){setOp('move');setOffset(redo);setRedo(null);}}}>Redo move</button></div>
+                </>}
+              </>}</>}
 
 
             <strong style={{fontSize:16}}>{pages.length===input.count?'All '+input.count+' pages':pages.length+' of '+input.count+' pages'}</strong>
@@ -242,7 +280,7 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
             <p>{reason||'Preview removal checks every selected page in one click. Enter a range to limit cleanup.'}</p>
         </>}
         {input&&<>
-          <button className="primary" disabled={!pages.length||!!result||signed||(manual&&!object)} onClick={()=>void build()}>Preview removal</button>
+          <button className="primary" disabled={!pages.length||!!result||signed||(manual&&!object)} onClick={()=>void build()}>{manual&&op==='move'?'Preview move':'Preview removal'}</button>
           {result&&<>
             <button onClick={()=>{discard();reset();}}>Change selection</button>
             <p role="status">{pages.length} checked · {result.changed.length} changed · {pages.length-result.changed.length} unchanged<br/>{result.marks} annotations · {result.scans} images</p>
@@ -263,7 +301,13 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
         {!input?<p>Choose a PDF or a photo of a document to start.</p>:!view.length?<p>Loading preview…</p>:
           view.map((url,i)=><figure key={i} style={{minWidth:'calc('+100*zoom/view.length+'% - 8px)'}}>
             <figcaption>{i?(result?.changed.includes(index)?'Cleaned preview':'Unchanged'):'Original'}{!input.photo?' · '+index:''}</figcaption>
-            <img src={url} alt={i?'After cleanup':'Before cleanup'}/></figure>)}
+            <div className="cm-page"><img src={url} alt={i?'After cleanup':'Before cleanup'}/>
+              {manual&&!result&&!signed&&!i&&objects.map(hit=>{
+                const selected=object===hit.key,shift=selected&&op==='move'?offset:[0,0];
+                const r=hit.screen;
+                return <button type="button" key={hit.key} aria-label={'Select '+hit.label} title={hit.label} className={'cm-object '+(selected?'selected':'')} style={{left:(r[0]+shift[0])*100+'%',top:(r[1]+shift[1])*100+'%',width:(r[2]-r[0])*100+'%',height:(r[3]-r[1])*100+'%'}} onPointerDown={e=>beginDrag(e,hit)} onPointerMove={e=>updateDrag(e,hit)} onPointerUp={endDrag} onPointerCancel={endDrag} onClick={()=>{if(object!==hit.key)selectObject(hit.key);}}/>;
+              })}
+            </div></figure>)}
       </div>
     </section>
     <footer><span>{busy||'Only selected pages are processed. The original stays unchanged.'}</span>

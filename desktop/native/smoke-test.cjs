@@ -265,6 +265,23 @@ try {
   execFileSync(exe, ['render', imagePdf, '0', imagePpm], { encoding: 'utf8' });
   execFileSync(exe, ['render', pdf, '0', imageOriginalPpm], { encoding: 'utf8' });
   if (fs.readFileSync(imagePpm).equals(fs.readFileSync(imageOriginalPpm))) throw new Error('Inserted JPEG did not change rendered page pixels.');
+  // Native graphics are selected by actual placement index, never resource name.
+  const graphics=file=>JSON.parse(execFileSync(exe,['list-graphic-objects',file,'0'],{encoding:'utf8'})).objects;
+  const originalImageBytes=fs.readFileSync(imagePdf);
+  const item=graphics(imagePdf).find(o=>o.type===3);
+  if(!item)throw Error('Independent image placement was not found.');
+  const movedGraphic=path.join(dir,'graphic-moved.pdf'),deletedGraphic=path.join(dir,'graphic-deleted.pdf');
+  const moveAudit=JSON.parse(execFileSync(exe,['edit-graphic-object',imagePdf,movedGraphic,'0',String(item.index),'move','10','15'],{encoding:'utf8'}));
+  if(!moveAudit.saved||!moveAudit.reopenAuditPassed)throw Error('Graphic move audit failed.');
+  const moved=graphics(movedGraphic).find(o=>o.type===3);
+  if(!moved||moved.rect.some((v,i)=>Math.abs(v-item.rect[i]-(i%2?15:10))>.05))throw Error('Moved image bounds incorrect.');
+  const deleteAudit=JSON.parse(execFileSync(exe,['edit-graphic-object',movedGraphic,deletedGraphic,'0',String(moved.index),'delete','0','0'],{encoding:'utf8'}));
+  if(!deleteAudit.saved||!deleteAudit.reopenAuditPassed||graphics(deletedGraphic).some(o=>o.type===3))throw Error('Graphic deletion audit failed.');
+  if(!fs.readFileSync(imagePdf).equals(originalImageBytes))throw Error('Graphic source changed.');
+  const deletedPpm=path.join(dir,'graphic-deleted.ppm');
+  execFileSync(exe,['render',deletedGraphic,'0',deletedPpm],{encoding:'utf8'});
+  if(!fs.readFileSync(deletedPpm).equals(fs.readFileSync(imageOriginalPpm)))throw Error('Underlying page pixels changed after deleting image.');
+  console.log('Independent native graphic move/delete and original underlying page pixels verified.');
   for (const shape of ['rect', 'ellipse']) {
     const shapePdf = path.join(dir, 'drawn-' + shape + '.pdf');
     const shapeResult = JSON.parse(execFileSync(exe, ['draw-' + shape, pdf, shapePdf, '0', '60', '50', '120', '80', '2', '20', '80', '220'], { encoding: 'utf8' }).trim());
