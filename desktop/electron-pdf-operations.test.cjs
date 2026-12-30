@@ -33,19 +33,20 @@ function ocrQuality(reference,observed,language){
 }
 
 
-function makeTwoPagePdf(filePath) {
+function makeTwoPagePdf(filePath, graphic=false) {
   const streams = [
-    'BT /F1 18 Tf 30 100 Td (PAGE ONE) Tj ET\n',
+    'BT /F1 18 Tf 30 100 Td (PAGE ONE) Tj ET\n'+(graphic?'q /GS gs 0.5 0 0 0.5 10 10 cm 140 0 0 100 280 40 cm /Mark Do Q\n':''),
     'BT /F1 18 Tf 30 100 Td (PAGE TWO) Tj ET\n'
   ];
   const objects = [
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
     '2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n',
-    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> '+(graphic?'/XObject << /Mark 8 0 R >> /ExtGState << /GS << /Type /ExtGState /ca 1 /CA 1 >> >> ':'')+'>> /Contents 6 0 R >>\nendobj\n',
     '4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>\nendobj\n',
     '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
     ...streams.map((stream, index) => (index + 6) + ' 0 obj\n<< /Length ' + Buffer.byteLength(stream, 'ascii') + ' >>\nstream\n' + stream + 'endstream\nendobj\n')
   ];
+  if(graphic){const data='1144CCEE44221144CCEE4422>\n';objects.push('8 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length '+Buffer.byteLength(data,'ascii')+' >>\nstream\n'+data+'endstream\nendobj\n');}
   let body = '%PDF-1.4\n';
   const offsets = [0];
   for (const object of objects) {
@@ -53,9 +54,9 @@ function makeTwoPagePdf(filePath) {
     body += object;
   }
   const xref = Buffer.byteLength(body, 'ascii');
-  body += 'xref\n0 8\n0000000000 65535 f \n';
-  for (let i = 1; i <= 7; i++) body += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
-  body += 'trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
+  body += 'xref\n0 '+(objects.length+1)+'\n0000000000 65535 f \n';
+  for (let i = 1; i <= objects.length; i++) body += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+  body += 'trailer\n<< /Size '+(objects.length+1)+' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
   require('node:fs').writeFileSync(filePath, body, 'ascii');
 }
 
@@ -1063,11 +1064,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   // The Edit ribbon launches individual object editing with the current PDF
   // already loaded. Exercise the actual renderer, IPC, and native engine.
   const graphicSource=save('remove-object-ribbon-source.pdf');
-  const {PDFDocument}=require('../frontend/node_modules/pdf-lib');
-  const graphicDoc=await PDFDocument.load(await fs.readFile(fixture),{updateMetadata:false});
-  const graphicImage=await graphicDoc.embedJpg(await fs.readFile(jpegPath));
-  graphicDoc.getPage(0).drawImage(graphicImage,{x:150,y:30,width:70,height:50,opacity:0.85});
-  await fs.writeFile(graphicSource,await graphicDoc.save({useObjectStreams:false}));
+  makeTwoPagePdf(graphicSource,true);
   const graphicOriginal=await fs.readFile(graphicSource);
   await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',graphicSource);
   const startHit=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
