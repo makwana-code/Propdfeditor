@@ -8,7 +8,7 @@ import {universalCopy,universalInk,hasSignature,unsignedCopy} from './markRemova
 import {pageGroups} from './studioDialog';
 import './cleanMarks.css';
 
-type Props={nativeId?:string;source?:ArrayBuffer;current:number;count:number;close:()=>void;save:(b:ArrayBuffer)=>Promise<void>;download:(b:Blob,name:string)=>void};
+type Props={objectMode?:boolean;nativeId?:string;source?:ArrayBuffer;current:number;count:number;close:()=>void;save:(b:ArrayBuffer)=>Promise<void>;download:(b:Blob,name:string)=>void};
 type Input={data:ArrayBuffer;name:string;count:number;photo:boolean};
 type Result={rendered?:number[];output:ArrayBuffer;changed:number[];skipped:number[];marks:number;scans:number};
 const openPdf=(data:ArrayBuffer)=>pdfjs.getDocument({data:new Uint8Array(data.slice(0)),isEvalSupported:false});
@@ -55,7 +55,7 @@ async function cleanPhoto(input:Input):Promise<Result>{
   }finally{bitmap.close();c.width=c.height=0;}
 }
 
-export default function CleanMarks({nativeId:sessionId,source,current,count,close,save,download}:Props){
+export default function CleanMarks({objectMode=false,nativeId:sessionId,source,current,count,close,save,download}:Props){
   const [owned,setOwned]=useState<string>();
   const nativeId=sessionId||owned;
   const dialog=useRef<HTMLDialogElement>(null),stop=useRef(false);
@@ -64,7 +64,7 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
   const [result,setResult]=useState<Result>(),[view,setView]=useState<string[]>([]);
   const [review,setReview]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState('');
   const [zoom,setZoom]=useState(1);
-  const [manual,setManual]=useState(false),[objects,setObjects]=useState<ObjectHit[]>([]),[object,setObject]=useState('');
+  const [manual,setManual]=useState(objectMode),[objects,setObjects]=useState<ObjectHit[]>([]),[object,setObject]=useState('');
   const [offset,setOffset]=useState<[number,number]>([0,0]),[redo,setRedo]=useState<[number,number]|null>(null);
   const [op,setOp]=useState<'move'|'delete'>('delete');
   const drag=useRef<{key:string;x:number;y:number;w:number;h:number;base:[number,number]}|null>(null);
@@ -91,7 +91,7 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
   }
   function beginDrag(e:ReactPointerEvent<HTMLButtonElement>,hit:ObjectHit){
     if(busy||result)return;
-    e.preventDefault();e.stopPropagation();
+    e.preventDefault();e.stopPropagation();e.currentTarget.focus();
     const area=e.currentTarget.parentElement!.getBoundingClientRect();
     const base=object===hit.key?offset:[0,0] as [number,number];
     if(object!==hit.key)selectObject(hit.key);
@@ -145,8 +145,9 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
   },[selection,input]);
   async function choose(file?:File){
     if(!file)return;
-    reset();setBusy('Opening…');setInput(undefined);setUnsigned(false);setManual(false);setOwned(undefined);
+    reset();setBusy('Opening…');setInput(undefined);setUnsigned(false);setManual(objectMode);setOwned(undefined);
     try{
+      if(objectMode&&(!/\.pdf$/i.test(file.name)||file.size>100*1024**2))throw Error('Remove Object requires a PDF up to 100 MiB.');
       if(file.size>100*1024**2&&/\.pdf$/i.test(file.name)&&window.proPdfDesktop?.routeLocalPdf){
         const opened=await window.proPdfDesktop.routeLocalPdf(file,false);
         if(opened){
@@ -249,19 +250,19 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
       }
     }catch(e){setError((e as Error).message);}finally{setBusy('');}
   }
-  const list=pages;
+  const list=objectMode&&!result&&input?Array.from({length:input.count},(_,i)=>i+1):pages;
   const at=list.indexOf(index);
-  return <dialog className="clean-marks" ref={dialog} aria-label="Universal cleanup" onCancel={e=>{e.preventDefault();if(!busy)close();else stop.current=true;}} onKeyDown={e=>{if(e.key==='Delete'&&manual&&object&&!busy&&!result&&!(e.target instanceof HTMLInputElement)&&!(e.target instanceof HTMLSelectElement)){e.preventDefault();setOp('delete');setOffset([0,0]);}}}>
-    <header><strong>Universal sign, stamp &amp; markup removal</strong>
+  return <dialog className="clean-marks" ref={dialog} aria-label={objectMode?"Remove Object":"Universal cleanup"} onCancel={e=>{e.preventDefault();if(!busy)close();else stop.current=true;}} onKeyDown={e=>{if(e.key==='Delete'&&manual&&object&&!busy&&!result&&!(e.target instanceof HTMLInputElement)&&!(e.target instanceof HTMLSelectElement)){e.preventDefault();setOp('delete');setOffset([0,0]);}}}>
+    <header><strong>{objectMode?"Remove Object · Move or Delete":"Universal sign, stamp & markup removal"}</strong>
       <button disabled={busy==='Saving…'} onClick={()=>{if(busy)stop.current=true;else close();}}>{busy?'Stop':'Cancel'}</button></header>
     <section>
       <fieldset disabled={!!busy}>
-        {!nativeId&&<label className="cm-file">{input?'Choose another PDF or photo':'Open PDF or photo'}<input type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" onChange={e=>{void choose(e.target.files?.[0]);e.target.value='';}}/></label>}
+        {!nativeId&&<label className="cm-file">{objectMode?'Choose PDF':input?'Choose another PDF or photo':'Open PDF or photo'}<input type="file" accept={objectMode?'.pdf':'.pdf,.jpg,.jpeg,.png,.webp'} onChange={e=>{void choose(e.target.files?.[0]);e.target.value='';}}/></label>}
         {input?.name&&<p className="cm-name">{input.name}</p>}
         {input&&!input.photo&&<>
             {signed&&<div className="cm-warning"><p>Digital signature fields detected. Editing invalidates the original signatures. Keep the signed PDF and create a separate unsigned working copy.</p><button onClick={()=>void makeUnsigned()}>Create unsigned copy</button></div>}
             {unsigned&&<p>Working on unsigned copy.</p>}
-            {!nativeId&&!signed&&!result&&<><label className="check"><input type="checkbox" checked={manual} onChange={e=>{reset();setManual(e.target.checked);}}/>Select individual object</label>
+            {!nativeId&&!signed&&!result&&<><label className="check"><input type="checkbox" checked={manual} disabled={objectMode} onChange={e=>{reset();setManual(e.target.checked);}}/>Select individual object</label>
               {manual&&<>{objectLoading?<p>Finding independent objects…</p>:<p>Click an outlined logo, image or mark. Drag it to move. Press Delete to select removal, then preview.</p>}
                 <label>Object on preview page<select value={object} onChange={e=>selectObject(e.target.value)}><option value="">Choose object</option>{objects.map(o=><option key={o.key} value={o.key}>{o.label}</option>)}</select></label>
                 {!objectLoading&&!objects.length&&<p>No independent graphics or annotation objects detected. Flattened scan marks require automatic cleanup or redaction.</p>}
@@ -271,18 +272,19 @@ export default function CleanMarks({nativeId:sessionId,source,current,count,clos
               </>}</>}
 
 
-            <strong style={{fontSize:16}}>{pages.length===input.count?'All '+input.count+' pages':pages.length+' of '+input.count+' pages'}</strong>
+            {!objectMode&&<><strong style={{fontSize:16}}>{pages.length===input.count?'All '+input.count+' pages':pages.length+' of '+input.count+' pages'}</strong>
             <label>Pages (1–{input.count})<input type="text" aria-label="Pages to clean" placeholder="1, 3, 8-15, 50" value={selection}
               onFocus={e=>e.currentTarget.select()} onChange={e=>{reset();setSelection(e.target.value);}}
               onBlur={()=>{if(pages.length&&!pages.includes(index))setIndex(pages[0]);}}/></label>
             <div className="cm-actions"><button onClick={()=>{reset();setSelection('all');setIndex(1);}} aria-pressed={pages.length===input.count} className={pages.length===input.count?'primary':''}>All pages</button>
             <button onClick={()=>{reset();setSelection(String(index));}}>Current only</button></div>
-            <p>{reason||'Preview removal checks every selected page in one click. Enter a range to limit cleanup.'}</p>
+            <p>{reason||'Preview removal checks every selected page in one click. Enter a range to limit cleanup.'}</p></>}
+            {objectMode&&<p>Only the selected object on the preview page is edited. Text, geometry and surrounding pixels are verified before download.</p>}
         </>}
         {input&&<>
           <button className="primary" disabled={!pages.length||!!result||signed||(manual&&!object)} onClick={()=>void build()}>{manual&&op==='move'?'Preview move':'Preview removal'}</button>
           {result&&<>
-            <button onClick={()=>{discard();reset();}}>Change selection</button>
+            <button onClick={()=>{discard();reset();if(objectMode)setSelection('all');}}>Change selection</button>
             <p role="status">{pages.length} checked · {result.changed.length} changed · {pages.length-result.changed.length} unchanged<br/>{result.marks} annotations · {result.scans} images</p>
             {!!result.rendered?.length&&<p>Visual cleanup on {result.rendered.length} page(s). Original scan data remains in the PDF. Review before saving.</p>}
             {result.skipped.length>0&&<p className="cm-warning">Some images skipped on pages {result.skipped.join(', ')}.</p>}

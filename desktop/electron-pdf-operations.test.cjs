@@ -1060,6 +1060,46 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   }
 
 
+  // The Edit ribbon launches individual object editing with the current PDF
+  // already loaded. Exercise the actual renderer, IPC, and native engine.
+  const graphicSource=save('remove-object-ribbon-source.pdf');
+  execFileSync(nativeExe,['insert-jpeg',fixture,graphicSource,'0',jpegPath,'150','30','70','50'],{encoding:'utf8'});
+  const graphicOriginal=await fs.readFile(graphicSource);
+  await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',graphicSource);
+  const graphicResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-1300));};
+    await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('remove-object-ribbon-source.pdf · 2 pages.'),'Graphic source not ready');
+    await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Edit'),'Edit tab unavailable').then(b=>b.click());
+    await wait(()=>{const b=document.querySelector('[data-tool="Remove Object"] button');return b&&!b.disabled?b:null;},'Remove Object unavailable').then(b=>b.click());
+    const dlg=await wait(()=>document.querySelector('dialog[aria-label="Remove Object"][open]'),'Dedicated object dialog unavailable');
+    const object=await wait(()=>[...dlg.querySelectorAll('.cm-object')].find(b=>b.getAttribute('aria-label').startsWith('Select Image / logo')),'Native image hit missing');
+    object.click();
+    const oldConfirm=window.confirm,oldClick=HTMLAnchorElement.prototype.click;
+    let captured='';
+    try{
+      window.confirm=()=>true;
+      HTMLAnchorElement.prototype.click=function(){if(this.download==='remove-object-ribbon-source-objects.pdf'){captured=this.href;return;}return oldClick.call(this);};
+      await wait(()=>[...dlg.querySelectorAll('button')].find(b=>b.textContent==='Preview removal'&&!b.disabled),'Object preview unavailable').then(b=>b.click());
+      await wait(()=>dlg.querySelector('[role=status]')?.textContent.includes('1 changed'),'Object deletion did not pass layout audit');
+      await wait(()=>[...dlg.querySelectorAll('label')].find(l=>l.textContent.includes('I checked the text and layout'))?.querySelector('input'),'Review unavailable').then(b=>b.click());
+      await wait(()=>[...dlg.querySelectorAll('button')].find(b=>b.textContent==='Download clean PDF'&&!b.disabled),'Object download unavailable').then(b=>b.click());
+      await wait(()=>captured,'Object copy download was not produced');
+      const bytes=new Uint8Array(await (await fetch(captured)).arrayBuffer());let binary='';
+      for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
+      return btoa(binary);
+    }finally{window.confirm=oldConfirm;HTMLAnchorElement.prototype.click=oldClick;}
+  }.toString()+')()',180000);
+  const graphicOutput=save('remove-object-ribbon-result.pdf');
+  await fs.writeFile(graphicOutput,Buffer.from(graphicResult,'base64'));
+  assert.equal(JSON.parse(execFileSync(nativeExe,['list-graphic-objects',graphicOutput,'0'],{encoding:'utf8'})).objects.length,0);
+  for(const i of [0,1]){
+    const before=save('object-ribbon-before-'+i+'.ppm'),after=save('object-ribbon-after-'+i+'.ppm');
+    execFileSync(nativeExe,['render',fixture,String(i),before]);execFileSync(nativeExe,['render',graphicOutput,String(i),after]);
+    assert.deepEqual(await fs.readFile(before),await fs.readFile(after));
+  }
+  assert.deepEqual(await fs.readFile(graphicSource),graphicOriginal);
+  console.log('Edit > Remove Object directly opened existing PDF, removed independent image and preserved both underlying pages.');
+
   await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',scanPdf);
   const fullEditorResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
     const delay=()=>new Promise(r=>setTimeout(r,100));
