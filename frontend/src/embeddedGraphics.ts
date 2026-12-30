@@ -36,68 +36,133 @@ function numericArray(obj:unknown,count:number):number[]|undefined{
   if(!(obj instanceof PDFArray)||obj.size()!==count)return;
   const v=Array.from({length:count},(_,i)=>Number(obj.lookup(i)));return v.every(Number.isFinite)?v:undefined;
 }
-type Hit={key:string;rect:Rect;kind:string;stream:number;start:number;end:number;matrix:Matrix;name:string;source:string};
+const identity:Matrix=[1,0,0,1,0,0];
+function multiply(a:Matrix,b:Matrix):Matrix{
+  return [a[0]*b[0]+a[2]*b[1],a[1]*b[0]+a[3]*b[1],a[0]*b[2]+a[2]*b[3],a[1]*b[2]+a[3]*b[3],a[0]*b[4]+a[2]*b[5]+a[4],a[1]*b[4]+a[3]*b[5]+a[5]];
+}
+function inverse(m:Matrix):Matrix|undefined{
+  const [a,b,c,d,e,f]=m,det=a*d-b*c;
+  if(!Number.isFinite(det)||Math.abs(det)<1e-12)return;
+  return [d/det,-b/det,-c/det,a/det,(c*f-d*e)/det,(b*e-a*f)/det];
+}
+function inside(r:Rect,c:Rect){return r[0]>=c[0]-.03&&r[1]>=c[1]-.03&&r[2]<=c[2]+.03&&r[3]<=c[3]+.03;}
+function intersect(a:Rect|undefined,b:Rect):Rect{return a?[Math.max(a[0],b[0]),Math.max(a[1],b[1]),Math.min(a[2],b[2]),Math.min(a[3],b[3])]:b;}
+type Invocation={stream:number;start:number;end:number;name:string;source:string;resource:PDFName;form?:PDFRawStream;resources:PDFDict};
+type Hit={key:string;rect:Rect;kind:string;matrix:Matrix;clip?:Rect;path:Invocation[]};
+type State={matrix:Matrix;clip?:Rect;unsafeClip:boolean};
+function resourceFor(resources:PDFDict,name:string){
+  const x=resources.lookupMaybe(n('XObject'),PDFDict);
+  return x?.entries().find(([key])=>String(key)===name||key.decodeText()===name.slice(1).replace(/#([0-9A-Fa-f]{2})/g,(_,hex)=>String.fromCharCode(parseInt(hex,16))));
+}
 export function embeddedGraphics(pdf:PDFDocument,pageNo:number):Hit[]{
-  const page=pdf.getPage(pageNo-1),contents=page.node.Contents(),resources=page.node.Resources()?.lookupMaybe(n('XObject'),PDFDict);
+  const page=pdf.getPage(pageNo-1),contents=page.node.Contents(),resources=page.node.Resources();
   if(!contents||!resources)return [];
   const streams=contents instanceof PDFArray?Array.from({length:contents.size()},(_,i)=>contents.lookup(i)):[contents];
-  const found:Hit[]=[];let safe=true,stack:boolean[]=[];let inText=false;
-  try{
-    for(let k=0;k<streams.length;k++){
-      const stream=streams[k];if(!(stream instanceof PDFRawStream))return [];
-      const bytes=decodePDFRawStream(stream).decode();if(bytes.length>24*1024*1024)return [];
+  let budget=24*1024*1024;
+  function walk(items:unknown[],res:PDFDict,state:State,path:Invocation[],seen:Set<PDFRawStream>):Hit[]{
+    if(path.length>7)return [];
+    const stack:State[]=[];let inText=false,depth=0,args:Token[]=[],rectPath:Rect|undefined,complexPath=false;
+    const local:Hit[]=[]; // Do not expose hits from malformed streams.
+    for(let k=0;k<items.length;k++){
+      const stream=items[k];if(!(stream instanceof PDFRawStream))return [];
+      const bytes=decodePDFRawStream(stream).decode();budget-=bytes.length;if(budget<0)throw Error('Page content exceeds object inspection budget.');
       const source=latin(bytes),t=tokens(source);
-      for(let i=0;i<t.length;i++){
-        const v=t[i].value;
-        if(v==='q'){
-          const group=t.slice(i,i+11).map(x=>x.value);
-          if(safe&&!inText&&group.length===11&&group.slice(1,7).every(x=>number.test(x))&&group[7]==='cm'&&group[8].startsWith('/')&&group[9]==='Do'&&group[10]==='Q'){
-            const name=group[8],resource=resources.entries().find(([key])=>String(key)===name||key.decodeText()===name.slice(1).replace(/#([0-9A-Fa-f]{2})/g,(_,hex)=>String.fromCharCode(parseInt(hex,16))));
-            const x=resource&&pdf.context.lookup(resource[1]),m=group.slice(1,7).map(Number) as Matrix;
-            if(x instanceof PDFRawStream&&m.every(Number.isFinite)){
-              const subtype=String(x.dict.lookup(n('Subtype')));
-              // A form may include native text; the independent text audit rejects edits that change it.
-              let box:Rect|undefined=subtype==='/Image'?[0,0,1,1]:undefined;
-              if(subtype==='/Form'){
-                const b=numericArray(x.dict.lookup(n('BBox')),4),fm=numericArray(x.dict.lookup(n('Matrix')),6);
-                if(b)box=(fm?bounds(fm as Matrix,b as Rect):b) as Rect;
-              }
-              if(box){const rect=bounds(m,box);found.push({key:'x'+k+'-'+t[i].start,rect,kind:subtype==='/Image'?'Embedded image':'Graphic form',stream:k,start:t[i].start,end:t[i+10].end,matrix:m,name,source});}
-            }
-            i+=10;continue;
-          }
-          stack.push(safe);
-        }else if(v==='Q'){if(!stack.length)return [];safe=stack.pop()!;}
+      for(const tok of t){
+        const v=tok.value;
+        if(v==='['||v==='<<'){depth++;args.push(tok);continue;}
+        if(v===']'||v==='>>'){depth--;args.push(tok);continue;}
+        if(depth>0||number.test(v)||v.startsWith('/')||v.startsWith('(')||v.startsWith('<')||['true','false','null'].includes(v)){args.push(tok);continue;}
+        if(depth!==0)return [];
+        const nums=(count:number)=>args.length===count&&args.every(a=>number.test(a.value))?args.map(a=>Number(a.value)):undefined;
+        if(v==='q')stack.push({...state});
+        else if(v==='Q'){if(!stack.length)return [];state=stack.pop()!;}
         else if(v==='BT')inText=true;
         else if(v==='ET')inText=false;
-        else if(['cm','W','W*','gs','Do','sh'].includes(v)&&!inText)safe=false;
+        else if(v==='cm'&&!inText){const m=nums(6);if(!m)return [];state={...state,matrix:multiply(state.matrix,m as Matrix)};}
+        else if(v==='re'&&!inText){const p=nums(4);if(!p||rectPath||Math.abs(state.matrix[1])>.000001||Math.abs(state.matrix[2])>.000001)complexPath=true;else rectPath=bounds(state.matrix,[p[0],p[1],p[0]+p[2],p[1]+p[3]]);}
+        else if(['m','l','c','v','y'].includes(v)&&!inText)complexPath=true;
+        else if(['W','W*'].includes(v)&&!inText){
+          state={...state,unsafeClip:state.unsafeClip||complexPath||!rectPath,clip:rectPath&&!complexPath?intersect(state.clip,rectPath):state.clip};
+        }else if(['n','S','s','f','F','f*','B','B*','b','b*'].includes(v)){rectPath=undefined;complexPath=false;}
+        else if(v==='Do'&&!inText&&!state.unsafeClip&&args.length===1&&args[0].value.startsWith('/')&&inverse(state.matrix)){
+          const arg=args[0];if(arg.start>tok.start||source.slice(arg.end,tok.start).includes('\u0000')){args=[];continue;}
+          const entry=resourceFor(res,arg.value),x=entry&&pdf.context.lookup(entry[1]);
+          if(x instanceof PDFRawStream&&entry){
+            const subtype=String(x.dict.lookup(n('Subtype'))),form=subtype==='/Form';
+            const b=form?numericArray(x.dict.lookup(n('BBox')),4):subtype==='/Image'?[0,0,1,1]:undefined;
+            const fm=form?numericArray(x.dict.lookup(n('Matrix')),6):undefined;
+            if(b){
+              const m=fm?multiply(state.matrix,fm as Matrix):state.matrix,r=bounds(m,b as Rect);
+              const call:Invocation={stream:k,start:arg.start,end:tok.end,name:arg.value,source,resource:entry[0],form:form?x:undefined,resources:res};
+              const chain=[...path,call],key='x'+chain.map(p=>p.stream+'-'+p.start).join('.');
+              // Forms can contain multiple items: expose independently painted children too.
+              if(form&&!seen.has(x)&&path.length<7){
+                const childRes=x.dict.lookupMaybe(n('Resources'),PDFDict)??res;
+                // A rectangular form bounding box clips descendants. Non-axis-aligned forms are conservatively not traversed.
+                if(Math.abs(m[1])<1e-6&&Math.abs(m[2])<1e-6){
+                  try{local.push(...walk([x],childRes,{matrix:m,clip:intersect(state.clip,r),unsafeClip:false},chain,new Set([...seen,x])));}catch{/* unsupported nested content */}
+                }
+              }
+              if((!state.clip||inside(r,state.clip))&&r[2]-r[0]>.01&&r[3]-r[1]>.01)local.push({key,rect:r,kind:form?'Graphic form':'Embedded image',matrix:state.matrix,clip:state.clip,path:chain});
+            }
+          }
+        }
+        args=[];
       }
+      if(args.length)return []; // do not rewrite an operand split across streams
     }
-  }catch{return [];}
-  return stack.length||inText?[]:found;
+    return !stack.length&&!inText&&depth===0?local:[];
+  }
+  try{return walk(streams,resources,{matrix:identity,unsafeClip:false},[],new Set());}catch{return [];}
+}
+function fmt(v:number){const s=v.toFixed(10).replace(/\.?0+$/,'');return s==='-0'||!s?'0':s;}
+function replace(call:Invocation,replacement:string){return call.source.slice(0,call.start)+'\n'+replacement+'\n'+call.source.slice(call.end);}
+function withResource(pdf:PDFDocument,original:PDFDict,ref:ReturnType<PDFDocument['context']['register']>){
+  const res=original.clone(pdf.context),x=original.lookupMaybe(n('XObject'),PDFDict)?.clone(pdf.context)??pdf.context.obj({});
+  let i=1,name=n('ProPDFObject'+i);while(x.has(name))name=n('ProPDFObject'+(++i));
+  x.set(name,ref);res.set(n('XObject'),x);return {res,name:String(name)};
+}
+function cloneForm(pdf:PDFDocument,form:PDFRawStream,source:string,res?:PDFDict){
+  const dict=form.dict.clone(pdf.context),compressed=pdf.context.flateStream(encode(source));
+  dict.delete(n('DecodeParms'));dict.delete(n('Length'));dict.set(n('Filter'),n('FlateDecode'));
+  if(res)dict.set(n('Resources'),res);
+  return pdf.context.register(PDFRawStream.of(dict,compressed.getContents()));
 }
 export async function changeEmbedded(pdf:PDFDocument,pageNo:number,key:string,op:'move'|'delete'|'resize'|'copy',dx:number,dy:number,sx:number,sy:number){
   const hits=embeddedGraphics(pdf,pageNo),h=hits.find(x=>x.key===key);
-  const before=reachable(pdf);
   if(!h)throw Error('Object is no longer independently editable.');
-  const page=pdf.getPage(pageNo-1),contents=page.node.Contents()!;
-  const [a,b,c,d,e,f]=h.matrix;
-  const values=[sx*a,sy*b,sx*c,sy*d,sx*e+dx,sy*f+dy];
+  const before=reachable(pdf),page=pdf.getPage(pageNo-1),contents=page.node.Contents()!;
+  const transform:Matrix=[sx,0,0,sy,dx,dy];
+  const destination=bounds(transform,h.rect);
+  if(op!=='delete'&&h.clip&&!inside(destination,h.clip))throw Error('The destination is outside the object’s clipping boundary. Move it within the available area.');
+  const inv=inverse(h.matrix);if(!inv)throw Error('Object transform is not invertible.');
+  // Convert the page-space transform to the current local graphics state.
+  const values=multiply(multiply(inv,transform),h.matrix);
   if(values.some(v=>!Number.isFinite(v)||Math.abs(v)>1e9))throw Error('Invalid object transform.');
-  const fmt=(v:number)=>v.toFixed(8).replace(/\.?0+$/,'')||'0';
-  const block='q\n'+values.map(fmt).join(' ')+' cm\n'+h.name+' Do\nQ';
-  const replacement=op==='delete'?'':op==='copy'?h.source.slice(h.start,h.end)+'\n'+block:block;
-  const next=h.source.slice(0,h.start)+'\n'+replacement+'\n'+h.source.slice(h.end);
+  let call=h.path[h.path.length-1];
+  const block='q\n'+values.map(fmt).join(' ')+' cm\n'+call.name+' Do\nQ';
+  let next=replace(call,op==='delete'?'':op==='copy'?call.source.slice(call.start,call.end)+'\n'+block:block);
+  let localResources:PDFDict|undefined;
+  // Clone every enclosing form on the selected occurrence's path. Shared forms
+  // and image resources on other pages or elsewhere on this page remain untouched.
+  for(let i=h.path.length-2;i>=0;i--){
+    const parent=h.path[i];if(!parent.form)throw Error('Missing enclosing form.');
+    const ref=cloneForm(pdf,parent.form,next,localResources??call.resources);
+    const assigned=withResource(pdf,parent.resources,ref);
+    next=replace(parent,assigned.name+' Do');localResources=assigned.res;call=parent;
+  }
+  if(localResources)page.node.set(n('Resources'),localResources);
   const ref=pdf.context.register(pdf.context.flateStream(encode(next)));
   if(contents instanceof PDFArray){
-    const refs=Array.from({length:contents.size()},(_,i)=>i===h.stream?ref:contents.get(i));
+    const refs=Array.from({length:contents.size()},(_,i)=>i===call.stream?ref:contents.get(i));
     page.node.set(n('Contents'),pdf.context.obj(refs));
   }else page.node.set(n('Contents'),ref);
   const buffer=await finishCopy(pdf,before);
-  const reopened=await PDFDocument.load(buffer,{updateMetadata:false});
-  // Source streams are never mutated; each edit replaces only one page's stream.
-  const expected=embeddedGraphics(reopened,pageNo).length;
-  // The calling layer performs independent rendered-pixel and text audits.
-  if(expected!==hits.length+(op==='copy'?1:op==='delete'?-1:0))throw Error('Object count audit failed after reopening.');
+  const reopened=await PDFDocument.load(buffer,{updateMetadata:false}),after=embeddedGraphics(reopened,pageNo);
+  const same=(a:Rect,b:Rect)=>a.every((v,i)=>Math.abs(v-b[i])<.03);
+  const matches=(list:Hit[],r:Rect)=>list.filter(v=>v.kind===h.kind&&same(v.rect,r)).length;
+  if(op==='delete'?(matches(after,h.rect)!==matches(hits,h.rect)-1):
+    op==='copy'?(matches(after,destination)!==matches(hits,destination)+1):
+    !same(destination,h.rect)&&(matches(after,destination)!==matches(hits,destination)+1||matches(after,h.rect)!==matches(hits,h.rect)-1))throw Error('Object placement audit failed after reopening.');
   return buffer;
 }
