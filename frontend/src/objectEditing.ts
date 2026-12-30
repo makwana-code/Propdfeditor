@@ -1,10 +1,11 @@
 import {PDFDocument} from 'pdf-lib';
 import * as pdfjs from 'pdfjs-dist';
-import {inspect,hasSignature,cleanCopy,moveMark} from './markRemoval';
+import {inspect,hasSignature,cleanCopy,moveMark,changeMark} from './markRemoval';
 export type Rect=[number,number,number,number];
-export type ObjectHit={key:string;label:string;rect:Rect;screen:Rect};
+export type ObjectHit={key:string;label:string;rect:Rect;screen:Rect;kind?:string;text?:string};
+export type ObjectOperation='move'|'delete'|'resize'|'copy'|'text';
 type NativeGraphic={index:number;type:number;rect:number[]};
-type GraphicAPI=(bytes:Uint8Array,page:number,action:null|{op:'move'|'delete';index:number;dx:number;dy:number})=>Promise<{objects:NativeGraphic[]}|Uint8Array>;
+type GraphicAPI=(bytes:Uint8Array,page:number,action:null|{op:'move'|'delete'|'resize';index:number;dx:number;dy:number;sx?:number;sy?:number})=>Promise<{objects:NativeGraphic[]}|Uint8Array>;
 const api=():GraphicAPI|undefined=>(window as any).proPdfDesktop?.graphicObjectBytes;
 const load=(bytes:ArrayBuffer)=>pdfjs.getDocument({data:new Uint8Array(bytes.slice(0)),isEvalSupported:false});
 const rect=(v:number[]):Rect=>[Math.min(v[0],v[2]),Math.min(v[1],v[3]),Math.max(v[0],v[2]),Math.max(v[1],v[3])];
@@ -19,13 +20,13 @@ export async function objectHits(bytes:ArrayBuffer,index:number){
   try{
     const p=await (await task.promise).getPage(index),v=p.getViewport({scale:1});
     const hits:ObjectHit[]=[];
-    function add(key:string,label:string,raw:number[]){
+    function add(key:string,label:string,raw:number[],kind?:string,text?:string){
       if(raw.length!==4||!raw.every(Number.isFinite))return;
       const r=rect(raw),s=screenRect(v,r);
       if(s[2]<=s[0]||s[3]<=s[1]||s[0]<-.002||s[1]<-.002||s[2]>1.002||s[3]>1.002)return;
-      hits.push({key,label,rect:r,screen:s});
+      hits.push({key,label,rect:r,screen:s,kind,text});
     }
-    for(const m of inspect(doc,index).marks)if(m.rect)add('a'+m.index,m.kind+' #'+(m.index+1),m.rect);
+    for(const m of inspect(doc,index).marks)if(m.rect)add('a'+m.index,m.kind+' #'+(m.index+1),m.rect,m.kind,m.text);
     const bridge=api();
     if(bridge&&bytes.byteLength<=100*1024*1024){
       try{
@@ -42,29 +43,40 @@ export async function objectHits(bytes:ArrayBuffer,index:number){
     return hits;
   }finally{await task.destroy();}
 }
-export async function editObject(bytes:ArrayBuffer,index:number,hit:ObjectHit,op:'move'|'delete',offset:[number,number]){
+export async function editObject(bytes:ArrayBuffer,index:number,hit:ObjectHit,op:ObjectOperation,offset:[number,number],destination?:Rect,text?:string){
   const pdf=await PDFDocument.load(bytes.slice(0),{updateMetadata:false});
   if(hasSignature(pdf))throw Error('Create an unsigned working copy first.');
   const task=load(bytes);
-  let dx=0,dy=0;
+  let dx=0,dy=0,sx=1,sy=1,target:Rect|undefined;
   try{
     const page=await (await task.promise).getPage(index),v=page.getViewport({scale:1});
     const a=v.convertToPdfPoint(0,0),b=v.convertToPdfPoint(offset[0]*v.width,offset[1]*v.height);
     dx=b[0]-a[0];dy=b[1]-a[1];
-    if(op==='move'){
-      const s=hit.screen;
-      if(s[0]+offset[0]<-1e-6||s[1]+offset[1]<-1e-6||s[2]+offset[0]>1+1e-6||s[3]+offset[1]>1+1e-6)throw Error('Keep the object inside the page.');
+    const s=hit.screen;
+    if(op==='move'||op==='copy'||op==='resize'){
+      const d=destination??[s[0]+offset[0],s[1]+offset[1],s[2]+offset[0],s[3]+offset[1]];
+      if(!d.every(Number.isFinite)||d[0]<-1e-6||d[1]<-1e-6||d[2]>1+1e-6||d[3]>1+1e-6||d[2]<=d[0]||d[3]<=d[1])throw Error('Keep the object inside the page.');
+      const p=v.convertToPdfPoint(d[0]*v.width,d[1]*v.height),q=v.convertToPdfPoint(d[2]*v.width,d[3]*v.height);
+      target=rect([...p,...q]);
+      sx=(target[2]-target[0])/(hit.rect[2]-hit.rect[0]);sy=(target[3]-target[1])/(hit.rect[3]-hit.rect[1]);
+      if(op==='resize'){dx=target[0]-sx*hit.rect[0];dy=target[1]-sy*hit.rect[1];}
     }
   }finally{await task.destroy();}
-  if(hit.key.startsWith('a'))return op==='move'?moveMark(bytes,index,Number(hit.key.slice(1)),dx,dy):cleanCopy(bytes,{page:index,annotations:[Number(hit.key.slice(1))],color:'all'});
+  if(hit.key.startsWith('a')){
+    const n=Number(hit.key.slice(1));
+    if(op==='move')return moveMark(bytes,index,n,dx,dy);
+    if(op==='delete')return cleanCopy(bytes,{page:index,annotations:[n],color:'all'});
+    return changeMark(bytes,index,n,op,target,text);
+  }
+  if(op==='copy'||op==='text')throw Error('This embedded graphic is not a separate editable annotation. Use Edit Text for native PDF text.');
   const bridge=api();if(!bridge)throw Error('Independent image editing requires the Windows desktop engine.');
-  const output=await bridge(new Uint8Array(bytes),index-1,{op,index:Number(hit.key.slice(1)),dx,dy});
+  const output=await bridge(new Uint8Array(bytes),index-1,{op,index:Number(hit.key.slice(1)),dx,dy,sx,sy});
   if(!(output instanceof Uint8Array))throw Error('Invalid edited object output.');
   return new Uint8Array(output).buffer;
 }
 // Render both pages and reject any difference outside the source/destination
 // selection. The independent text/geometry verification runs separately.
-export async function verifyObjectPixels(before:ArrayBuffer,after:ArrayBuffer,index:number,hit:ObjectHit,offset:[number,number]|null){
+export async function verifyObjectPixels(before:ArrayBuffer,after:ArrayBuffer,index:number,hit:ObjectHit,offset:[number,number]|null,destination?:Rect){
   async function pixels(bytes:ArrayBuffer){
     const task=load(bytes),c=document.createElement('canvas');
     try{
@@ -78,7 +90,7 @@ export async function verifyObjectPixels(before:ArrayBuffer,after:ArrayBuffer,in
   }
   const a=await pixels(before),b=await pixels(after);
   if(a.width!==b.width||a.height!==b.height)throw Error('Page geometry changed.');
-  const boxes=[hit.screen,...(offset?[[hit.screen[0]+offset[0],hit.screen[1]+offset[1],hit.screen[2]+offset[0],hit.screen[3]+offset[1]]]:[])];
+  const boxes=[hit.screen,...(destination?[destination]:[]),...(offset?[[hit.screen[0]+offset[0],hit.screen[1]+offset[1],hit.screen[2]+offset[0],hit.screen[3]+offset[1]]]:[])];
   const pad=3;
   for(let y=0;y<a.height;y++)for(let x=0;x<a.width;x++){
     if(boxes.some(r=>x>=r[0]*a.width-pad&&x<=r[2]*a.width+pad&&y>=r[1]*a.height-pad&&y<=r[3]*a.height+pad))continue;

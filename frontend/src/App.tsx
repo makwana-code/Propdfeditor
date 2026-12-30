@@ -1,7 +1,7 @@
 import {removeSelectedText} from './permanentDelete';
 import CleanMarks from './CleanMarks';
 import InlineObjects from './InlineObjects';
-import {editObject,verifyObjectPixels,verifyObjectLayout,type ObjectHit} from './objectEditing';
+import {editObject,verifyObjectPixels,verifyObjectLayout,type ObjectHit,type ObjectOperation,type Rect} from './objectEditing';
 import {unsignedCopy} from './markRemoval';
 import {visiblePages} from './visiblePages';
 import {askStudio,selectPages,pageGroups} from './studioDialog';
@@ -2150,19 +2150,20 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     setDocument({file:new File([bytes],name,{type:'application/pdf'}),bytes,pages:base.pages});
     setTextHits([]);setSearchResults([]);setSearchHighlights([]);setSelectedId(null);setEditingTextId(null);
   }
-  async function applyInlineObject(hit:ObjectHit,op:'move'|'delete',offset:[number,number]){
+  async function applyInlineObject(hit:ObjectHit,op:ObjectOperation,offset:[number,number],target?:Rect,text?:string){
     if(!document||busy||objectGuard.current||tool!=='object')return;
     if(annotations.length||comments.length||strokes.length||Object.keys(ocrWords).length){setStatus('Save other pending edits before editing PDF objects.');return;}
-    if(hit.key.startsWith('g')&&!window.confirm((op==='move'?'Move':'Delete')+' the entire selected graphic? Only independent objects can be edited safely.'))return;
+    if(op==='copy'&&(hit.kind==='Stamp'||hit.kind==='Ink')&&!window.confirm('Duplicate this annotation in a separate edited copy? Only copy stamps or handwriting you are authorized to reproduce. This does not transfer any digital signature or approval.'))return;
+    if(hit.key.startsWith('g')&&!window.confirm((op==='move'?'Move':op==='resize'?'Resize':'Delete')+' the entire selected graphic? Only independent objects can be edited safely.'))return;
     objectGuard.current=true;setBusy(true);const base=document,index=page;
     try{
       setStatus('Checking object edit and original layout…');
-      const output=await editObject(base.bytes,index,hit,op,offset);
+      const output=await editObject(base.bytes,index,hit,op,offset,target,text);
       await verifyObjectLayout(base.bytes,output,index);
-      await verifyObjectPixels(base.bytes,output,index,hit,op==='move'?offset:null);
+      await verifyObjectPixels(base.bytes,output,index,hit,op==='move'?offset:null,target);
       // Keep the original file separate; the editor now uses the verified PDF bytes.
       adoptObjectBytes(output,base,op);
-      setStatus('Object '+(op==='move'?'moved':'deleted')+'. Layout verified. Save or Download a separate edited copy.');
+      setStatus('Object '+({move:'moved',delete:'deleted',resize:'resized',copy:'copied',text:'text updated'}[op])+'. Layout verified. Save or Download a separate edited copy.');
     }catch(e){
       const message=(e as Error).message;
       setStatus(message.includes('GRAPHIC_REOPEN_AUDIT_FAILED')?'Object edit blocked: the native engine could not verify the regenerated PDF. Original is unchanged. Try another independent object.':'Object edit blocked. '+message);
@@ -2176,7 +2177,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     finally{objectGuard.current=false;setBusy(false);}
   }
   function inlineObjects(n:number){
-    return tool==='object'&&document&&n===page?<InlineObjects key={n} bytes={document.bytes} page={n} busy={busy} status={setStatus} apply={(hit,op,offset)=>void applyInlineObject(hit,op,offset)} unsigned={()=>void makeInlineUnsigned()} exit={()=>setTool('select-text')}/>:null;
+    return tool==='object'&&document&&n===page?<InlineObjects key={n} bytes={document.bytes} page={n} busy={busy} status={setStatus} apply={(hit,op,offset,target,text)=>void applyInlineObject(hit,op,offset,target,text)} unsigned={()=>void makeInlineUnsigned()} exit={()=>setTool('select-text')}/>:null;
   }
 
   useEffect(()=>{if(tool!=='object')setObjectHistory({undo:[],redo:[]});},[tool]);
@@ -2974,7 +2975,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     function onKey(event: KeyboardEvent) {
       if(window.document.querySelector('dialog[open]'))return;
       if (browsing) return;
-      if(tool==='object'&&event.key==='Delete')return;
+      if(tool==='object'&&(event.key==='Delete'||((event.ctrlKey||event.metaKey)&&['c','v'].includes(event.key.toLowerCase()))))return;
       const target = event.target as HTMLElement | null;
       const isTyping = !!target && (
         target.isContentEditable ||
@@ -3106,6 +3107,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
 
       // Keep the browser's native undo while the user is typing in a field;
       // otherwise undo the latest editor operation.
+      if(command&&(event.key.toLowerCase()==='y'||(event.key.toLowerCase()==='z'&&event.shiftKey))){if(!isTyping){event.preventDefault();if(!busy)redoEdit();}return;}
       if (command && event.key.toLowerCase() === 'z' && !event.shiftKey) {
         if (!isTyping) {
           event.preventDefault();

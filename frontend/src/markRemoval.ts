@@ -1,11 +1,11 @@
-import {PDFDocument,PDFDict,PDFArray,PDFName,PDFRawStream,PDFRef,PDFStream,PDFObject,PDFObjectCopier,PDFSignature} from 'pdf-lib';
+import {PDFDocument,PDFDict,PDFArray,PDFName,PDFRawStream,PDFRef,PDFStream,PDFObject,PDFObjectCopier,PDFSignature,PDFHexString,StandardFonts} from 'pdf-lib';
 
 const n=PDFName.of;
 export type Box={x:number,y:number,w:number,h:number};
 export type Ink='blue'|'red'|'green'|'all'|'dark'|'pencil'|'brush';
 export type Stroke={points:number[][],width:number,protect:boolean};
 export type Action={page:number,annotations:number[],image?:string,box?:Box,color:Ink,strokes?:Stroke[],threshold?:number};
-export type Mark={index:number,kind:string,rect?:number[]};
+export type Mark={index:number,kind:string,rect?:number[],text?:string};
 const imageTable=(pdf:PDFDocument,page:number)=>pdf.getPage(page-1).node.Resources()?.lookupMaybe(n('XObject'),PDFDict);
 
 export function inspect(pdf:PDFDocument,page:number){
@@ -17,7 +17,9 @@ export function inspect(pdf:PDFDocument,page:number){
     const kind=String(d.lookup(n('Subtype')));
     if(['/Stamp','/Ink','/Highlight','/Underline','/StrikeOut','/Squiggly','/Line','/Circle','/Square','/Polygon','/PolyLine','/FreeText','/Caret'].includes(kind)){
       const a=d.lookup(n('Rect'));const rect=a instanceof PDFArray&&a.size()===4?Array.from({length:4},(_,j)=>Number(a.lookup(j))):undefined;
-      marks.push({index:i,kind:kind.slice(1),rect:rect?.every(Number.isFinite)?rect:undefined});
+      const contents=d.lookup(n('Contents'));
+      const text=kind==='/FreeText'&&contents&&'decodeText' in contents?String((contents as PDFHexString).decodeText()):undefined;
+      marks.push({index:i,kind:kind.slice(1),rect:rect?.every(Number.isFinite)?rect:undefined,text});
     }
   }
   const images=[];
@@ -283,6 +285,67 @@ export async function moveMark(bytes:ArrayBuffer,page:number,index:number,dx:num
     const rect=popup.lookup(n('Rect'));if(rect instanceof PDFArray)popup.set(n('Rect'),translate(rect));
   }
   return finishCopy(pdf,reachable(pdf));
+}
+
+// Independent annotation editing. Page contents and shared appearance streams
+// are untouched; only the selected annotation dictionary is replaced or copied.
+export async function changeMark(bytes:ArrayBuffer,page:number,index:number,op:'copy'|'resize'|'text',target?:number[],text?:string){
+  const pdf=await PDFDocument.load(bytes.slice(0),{updateMetadata:false});
+  if(hasSignature(pdf))throw Error('Create an unsigned working copy first.');
+  const mark=inspect(pdf,page).marks.find(x=>x.index===index);
+  if(!mark?.rect)throw Error('Annotation selection changed.');
+  const pg=pdf.getPage(page-1),ctx=pdf.context,annots=pg.node.Annots()!;
+  const ref=annots.get(index),original=ctx.lookup(ref);
+  if(!(original instanceof PDFDict))throw Error('Annotation not found.');
+  for(const other of pdf.getPages())if(other!==pg){const a=other.node.Annots();for(let i=0;a&&i<a.size();i++)if(a.get(i)===ref)throw Error('Shared annotation cannot be edited independently.');}
+  const before=reachable(pdf),dict=op==='copy'?original.clone(ctx):original;
+  const source=mark.rect;
+  const [l,b,r,t]=[Math.min(source[0],source[2]),Math.min(source[1],source[3]),Math.max(source[0],source[2]),Math.max(source[1],source[3])];
+  if(op==='text'){
+    if(mark.kind!=='FreeText')throw Error('Only independent editable text annotations support double-click editing.');
+    if(typeof text!=='string'||!text.trim()||text.length>4000)throw Error('Enter 1–4000 text characters.');
+    const font=await pdf.embedFont(StandardFonts.Helvetica,{subset:false});
+    const lines=text.replace(/\r/g,'').split('\n'),w=r-l,h=t-b;
+    if(w<8||h<8)throw Error('Text box is too small.');
+    const da=String(original.lookup(n('DA'))??'');
+    const color=da.match(/([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+rg/);
+    const rgb=color?color.slice(1).map(x=>Math.max(0,Math.min(1,Number(x)))):[0,0,0];
+    const maxSize=Math.min(12,(h-6)/(lines.length*1.2),...lines.map(line=>line?((w-6)/font.widthOfTextAtSize(line,1)):12));
+    if(!Number.isFinite(maxSize)||maxSize<4)throw Error('Text does not fit. Resize the annotation first.');
+    const ops=['q', '0 0 '+w+' '+h+' re W n',rgb.join(' ')+' rg','BT','/F0 '+maxSize+' Tf'];
+    for(let i=0;i<lines.length;i++)ops.push('1 0 0 1 3 '+(h-3-maxSize-i*maxSize*1.2)+' Tm',font.encodeText(lines[i]).toString()+' Tj');
+    ops.push('ET','Q');
+    const appearance=ctx.flateStream(ops.join('\n'),{Type:'XObject',Subtype:'Form',BBox:[0,0,w,h],Resources:{Font:{F0:font.ref}}});
+    dict.set(n('AP'),ctx.obj({N:ctx.register(appearance)}));
+    dict.set(n('Contents'),PDFHexString.fromText(text));
+    dict.set(n('DA'),PDFHexString.fromText('/F0 '+maxSize+' Tf '+rgb.join(' ')+' rg'));
+    dict.delete(n('RC'));dict.delete(n('DS'));
+  }else{
+    if(!target||target.length!==4||!target.every(Number.isFinite)||r<=l||t<=b||target[2]<=target[0]||target[3]<=target[1])throw Error('Invalid object rectangle.');
+    if(dict.has(n('Popup'))&&op==='resize')throw Error('Annotations with attached popups cannot be resized independently.');
+    const sx=(target[2]-target[0])/(r-l),sy=(target[3]-target[1])/(t-b);
+    const transform=(arr:PDFArray)=>{
+      if(arr.size()%2)throw Error('Unsupported annotation coordinates.');
+      const values=Array.from({length:arr.size()},(_,j)=>j%2?target[1]+(Number(arr.lookup(j))-b)*sy:target[0]+(Number(arr.lookup(j))-l)*sx);
+      if(!values.every(Number.isFinite))throw Error('Unsupported annotation coordinates.');
+      return ctx.obj(values);
+    };
+    for(const name of ['Rect','QuadPoints','Vertices','L','CL']){
+      const arr=original.lookup(n(name));if(arr instanceof PDFArray)dict.set(n(name),transform(arr));
+    }
+    const ink=original.lookup(n('InkList'));
+    if(ink instanceof PDFArray){const paths=ctx.obj([]);for(let j=0;j<ink.size();j++){const path=ink.lookup(j);if(!(path instanceof PDFArray))throw Error('Unsupported ink path.');paths.push(transform(path));}dict.set(n('InkList'),paths);}
+    if(op==='copy'){
+      for(const key of ['Popup','IRT','RT','NM','StructParent'])dict.delete(n(key));
+      dict.set(n('P'),pg.ref);
+      annots.push(ctx.register(dict));
+    }
+  }
+  const output=await finishCopy(pdf,before);
+  const reopened=await PDFDocument.load(output.slice(0),{updateMetadata:false});
+  const checked=inspect(reopened,page).marks;
+  if(op==='copy'&&!checked.some(m=>m.index===annots.size()-1&&m.kind===mark.kind))throw Error('Copied annotation did not survive reopening.');
+  return output;
 }
 
 export async function cleanCopy(bytes:ArrayBuffer,action:Action){

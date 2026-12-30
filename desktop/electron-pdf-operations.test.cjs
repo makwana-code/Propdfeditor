@@ -1089,8 +1089,8 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
       await wait(()=>hit()&&hit().style.left!==start.left&&document.querySelector('[data-tool="Undo"] button:not([disabled])'),'Inline move not committed');
       document.querySelector('[data-tool="Undo"] button').click();
       await wait(()=>hit()&&hit().style.left===start.left&&document.querySelector('[data-tool="Redo"] button:not([disabled])'),'Object undo failed');
-      document.querySelector('[data-tool="Redo"] button').click();
-      await wait(()=>hit()&&hit().style.left!==start.left,'Object redo failed');
+      document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'y',ctrlKey:true,bubbles:true,cancelable:true}));
+      await wait(()=>hit()&&hit().style.left!==start.left,'Object Ctrl+Y redo failed');
       hit().click();
       await wait(()=>document.querySelector('button[aria-label="Delete selected PDF object"]:not([disabled])'),'Inline deletion control missing');
       hit().focus();hit().dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}));

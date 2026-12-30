@@ -275,7 +275,12 @@ try {
   if(!moveAudit.saved||!moveAudit.reopenAuditPassed)throw Error('Graphic move audit failed.');
   const moved=graphics(movedGraphic).find(o=>o.type===3);
   if(!moved||moved.rect.some((v,i)=>Math.abs(v-item.rect[i]-(i%2?15:10))>.05))throw Error('Moved image bounds incorrect.');
-  const deleteAudit=JSON.parse(execFileSync(exe,['edit-graphic-object',movedGraphic,deletedGraphic,'0',String(moved.index),'delete','0','0'],{encoding:'utf8'}));
+  const resizedGraphic=path.join(dir,'graphic-resized.pdf');
+  const resizeAudit=JSON.parse(execFileSync(exe,['edit-graphic-object',movedGraphic,resizedGraphic,'0',String(moved.index),'resize','0','0','1.2','0.8'],{encoding:'utf8'}));
+  const resized=graphics(resizedGraphic).find(o=>o.type===3);
+  if(!resizeAudit.saved||!resizeAudit.reopenAuditPassed||!resized||resized.rect.some((v,i)=>Math.abs(v-moved.rect[i]*(i%2?.8:1.2))>.05))throw Error('Graphic resize audit failed.');
+  console.log('Native image resize and reopened bounds verified.');
+  const deleteAudit=JSON.parse(execFileSync(exe,['edit-graphic-object',resizedGraphic,deletedGraphic,'0',String(resized.index),'delete','0','0'],{encoding:'utf8'}));
   if(!deleteAudit.saved||!deleteAudit.reopenAuditPassed||graphics(deletedGraphic).some(o=>o.type===3))throw Error('Graphic deletion audit failed.');
   if(!fs.readFileSync(imagePdf).equals(originalImageBytes))throw Error('Graphic source changed.');
   const deletedPpm=path.join(dir,'graphic-deleted.ppm');

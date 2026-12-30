@@ -592,7 +592,7 @@ int wmain(int argc, wchar_t** argv) {
   // Inspect and edit independent image / form placements. Never select a
   // path (it may be part of a table) or alter a shared resource dictionary.
   if ((command == L"list-graphic-objects" && argc == 4) ||
-      (command == L"edit-graphic-object" && argc == 9)) {
+      (command == L"edit-graphic-object" && (argc == 9 || argc == 11))) {
     const bool edit=command==L"edit-graphic-object";
     auto countObjects=reinterpret_cast<int (__cdecl *)(FPDF_PAGE)>(GetProcAddress(pdf.dll,"FPDFPage_CountObjects"));
     auto objectAt=reinterpret_cast<FPDF_PAGEOBJECT (__cdecl *)(FPDF_PAGE,int)>(GetProcAddress(pdf.dll,"FPDFPage_GetObject"));
@@ -650,6 +650,14 @@ int wmain(int argc, wchar_t** argv) {
       pdf.PageObjTransform(target,1,0,0,1,dx,dy);
       g.l+=static_cast<float>(dx);g.r+=static_cast<float>(dx);
       g.b+=static_cast<float>(dy);g.t+=static_cast<float>(dy);
+    }else if(op==L"resize"&&argc==11){
+      const double sx=wcstod(argv[9],&end);
+      if(end==argv[9]||*end||!std::isfinite(sx)||sx<.02||sx>50)return error("INVALID_GRAPHIC_SCALE");
+      const double sy=wcstod(argv[10],&end);
+      if(end==argv[10]||*end||!std::isfinite(sy)||sy<.02||sy>50)return error("INVALID_GRAPHIC_SCALE");
+      pdf.PageObjTransform(target,sx,0,0,sy,dx,dy);
+      g.l=static_cast<float>(g.l*sx+dx);g.r=static_cast<float>(g.r*sx+dx);
+      g.b=static_cast<float>(g.b*sy+dy);g.t=static_cast<float>(g.t*sy+dy);
     }else return error("INVALID_GRAPHIC_ACTION");
     if(!pdf.PageGenerateContent(page))return error("GRAPHIC_GENERATE_FAILED");
     const std::string outputPath=toUtf8(argv[3]);FILE* output=nullptr;

@@ -922,9 +922,11 @@ ipcMain.handle('desktop:graphic-object-bytes',async(event,bytes,pageIndex,action
   try{
     await fs.writeFile(input,bytes,{flag:'wx',mode:0o600});
     if(action===null)return JSON.parse(await runNativeEngine(['list-graphic-objects',input,String(pageIndex)]));
-    if(!action||!['move','delete'].includes(action.op)||!Number.isSafeInteger(action.index)||action.index<0||
+    if(!action||!['move','delete','resize'].includes(action.op)||!Number.isSafeInteger(action.index)||action.index<0||
        ![action.dx,action.dy].every(v=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=100000))throw Error('Invalid graphic selection.');
-    const audit=JSON.parse(await runNativeEngine(['edit-graphic-object',input,output,String(pageIndex),String(action.index),action.op,String(action.dx),String(action.dy)]));
+    const scales=action.op==='resize'?[action.sx,action.sy]:[];
+    if(!scales.every(v=>typeof v==='number'&&Number.isFinite(v)&&v>=.02&&v<=50))throw Error('Invalid object scale.');
+    const audit=JSON.parse(await runNativeEngine(['edit-graphic-object',input,output,String(pageIndex),String(action.index),action.op,String(action.dx),String(action.dy),...scales.map(String)]));
     if(!audit.saved||!audit.reopenAuditPassed)throw Error('Graphic edit audit failed.');
     const stat=await fs.stat(output);if(!stat.isFile()||stat.size<100||stat.size>limit)throw Error('Invalid graphic edit output size.');
     const out=await fs.readFile(output);if(out.subarray(0,5).toString('ascii')!=='%PDF-')throw Error('Invalid PDF output.');
