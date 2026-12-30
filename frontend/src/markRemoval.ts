@@ -202,7 +202,7 @@ function maskFor(box:Box,strokes:Stroke[],brush:boolean){
   return data;
 }
 
-function reachable(pdf:PDFDocument){
+export function reachable(pdf:PDFDocument){
   const seen=new Set<PDFObject>(),todo=Object.values(pdf.context.trailerInfo) as PDFObject[];
   while(todo.length){
     const x=todo.pop();
@@ -405,7 +405,7 @@ async function editPage(pdf:PDFDocument,action:Action){
   }
 }
 
-async function finishCopy(pdf:PDFDocument,before:Set<PDFObject>){
+export async function finishCopy(pdf:PDFDocument,before:Set<PDFObject>){
   const ctx=pdf.context;
   // Drop displaced annotation appearances and unshared image streams.
   const after=reachable(pdf);

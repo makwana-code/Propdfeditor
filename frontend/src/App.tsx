@@ -2142,7 +2142,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
   }, [document?.file.name, document?.file.size, document?.file.lastModified, annotations, comments, strokes]);
 
   function adoptObjectBytes(bytes:ArrayBuffer,base:PdfDocument,label:string){
-    const name=base.file.name.replace(/(?:-objects|-unsigned)?\.pdf$/i,'')+(label==='Unsigned copy'?'-unsigned.pdf':'-objects.pdf');
+    const name=base.file.name.replace(/(?:-objects|-unsigned)?\.pdf$/i,'')+(label==='Unsigned copy'||base.file.name.endsWith('-unsigned.pdf')?'-unsigned.pdf':'-objects.pdf');
     if(!objectEdited)objectOrigin.current=sourceFileHandleRef.current;
     sourceFileHandleRef.current=null;
     setObjectHistory(h=>({undo:[...h.undo.slice(-2),base],redo:[]}));
@@ -2153,7 +2153,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
   async function applyInlineObject(hit:ObjectHit,op:ObjectOperation,offset:[number,number],target?:Rect,text?:string){
     if(!document||busy||objectGuard.current||tool!=='object')return;
     if(annotations.length||comments.length||strokes.length||Object.keys(ocrWords).length){setStatus('Save other pending edits before editing PDF objects.');return;}
-    if(op==='copy'&&(hit.kind==='Stamp'||hit.kind==='Ink')&&!window.confirm('Duplicate this annotation in a separate edited copy? Only copy stamps or handwriting you are authorized to reproduce. This does not transfer any digital signature or approval.'))return;
+    if(op==='copy'&&(hit.kind==='Stamp'||hit.kind==='Ink'||hit.key.startsWith('x'))&&!window.confirm('Duplicate this object in a separate edited copy? Only copy graphics, stamps or handwriting you are authorized to reproduce. This does not transfer any digital signature or approval.'))return;
     if(hit.key.startsWith('g')&&!window.confirm((op==='move'?'Move':op==='resize'?'Resize':'Delete')+' the entire selected graphic? Only independent objects can be edited safely.'))return;
     objectGuard.current=true;setBusy(true);const base=document,index=page;
     try{

@@ -1063,7 +1063,11 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   // The Edit ribbon launches individual object editing with the current PDF
   // already loaded. Exercise the actual renderer, IPC, and native engine.
   const graphicSource=save('remove-object-ribbon-source.pdf');
-  execFileSync(nativeExe,['insert-jpeg',fixture,graphicSource,'0',jpegPath,'150','30','70','50'],{encoding:'utf8'});
+  const {PDFDocument}=require('../frontend/node_modules/pdf-lib');
+  const graphicDoc=await PDFDocument.load(await fs.readFile(fixture),{updateMetadata:false});
+  const graphicImage=await graphicDoc.embedJpg(await fs.readFile(jpegPath));
+  graphicDoc.getPage(0).drawImage(graphicImage,{x:150,y:30,width:70,height:50,opacity:0.85});
+  await fs.writeFile(graphicSource,await graphicDoc.save({useObjectStreams:false}));
   const graphicOriginal=await fs.readFile(graphicSource);
   await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',graphicSource);
   const startHit=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
@@ -1092,6 +1096,14 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
       document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'y',ctrlKey:true,bubbles:true,cancelable:true}));
       await wait(()=>hit()&&hit().style.left!==start.left,'Object Ctrl+Y redo failed');
       hit().click();
+      await wait(()=>[...document.querySelectorAll('.inline-object-layer button')].find(b=>b.textContent==='Copy'&&!b.disabled),'Object copy control missing').then(b=>b.click());
+      await wait(()=>[...document.querySelectorAll('.inline-object-layer button')].find(b=>b.textContent==='Paste'&&!b.disabled),'Object paste control missing').then(b=>b.click());
+      const list=()=>[...document.querySelectorAll('.inline-object-hit[aria-label^="Select Image / logo"]:not([disabled])')];
+      await wait(()=>list().length===2,'Embedded image copy not committed');
+      list()[1].click();
+      await wait(()=>document.querySelector('button[aria-label="Delete selected PDF object"]:not([disabled])'),'Copied graphic delete control missing').then(b=>b.click());
+      await wait(()=>list().length===1,'Copied embedded graphic deletion not committed');
+      hit().click();
       await wait(()=>document.querySelector('button[aria-label="Delete selected PDF object"]:not([disabled])'),'Inline deletion control missing');
       hit().focus();hit().dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}));
       await wait(()=>!hit()&&document.querySelector('.inline-object-layer[aria-busy="false"]')&&document.querySelector('[data-tool="Download"] button:not([disabled])'),'Inline object deletion did not finish');
@@ -1114,7 +1126,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
     assert.deepEqual(await fs.readFile(before),await fs.readFile(after));
   }
   assert.deepEqual(await fs.readFile(graphicSource),graphicOriginal);
-  console.log('Edit > Remove Object stayed in the existing page: drag, undo, redo, keyboard delete and separate download preserved both underlying pages.');
+  console.log('Edit > Remove Object stayed in the existing page: drag, undo, redo, embedded graphic copy/paste, keyboard delete and separate download preserved both underlying pages.');
 
   await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',scanPdf);
   const fullEditorResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){

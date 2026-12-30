@@ -1,4 +1,5 @@
 import {PDFDocument} from 'pdf-lib';
+import {embeddedGraphics,changeEmbedded} from './embeddedGraphics';
 import * as pdfjs from 'pdfjs-dist';
 import {inspect,hasSignature,cleanCopy,moveMark,changeMark} from './markRemoval';
 export type Rect=[number,number,number,number];
@@ -27,6 +28,10 @@ export async function objectHits(bytes:ArrayBuffer,index:number){
       hits.push({key,label,rect:r,screen:s,kind,text});
     }
     for(const m of inspect(doc,index).marks)if(m.rect)add('a'+m.index,m.kind+' #'+(m.index+1),m.rect,m.kind,m.text);
+    for(const [i,o] of embeddedGraphics(doc,index).entries()){
+      const r=screenRect(v,o.rect);if((r[2]-r[0])*(r[3]-r[1])>.60)continue;
+      add(o.key,(o.kind==='Embedded image'?'Image / logo':o.kind)+' #'+(i+1),o.rect,o.kind);
+    }
     const bridge=api();
     if(bridge&&bytes.byteLength<=100*1024*1024){
       try{
@@ -36,6 +41,7 @@ export async function objectHits(bytes:ArrayBuffer,index:number){
           const r=screenRect(v,rect(o.rect));
           // A full-page scan or large form is not an independent signature.
           if((r[2]-r[0])*(r[3]-r[1])>.60)continue;
+          if(hits.some(h=>h.key.startsWith('x')&&h.screen.every((v,i)=>Math.abs(v-r[i])<.003)))continue;
           add('g'+o.index,(o.type===3?'Image / logo':'Graphic form')+' #'+(o.index+1),o.rect);
         }
       }catch{/* Annotations remain available if the native object list is unsupported. */}
@@ -67,6 +73,10 @@ export async function editObject(bytes:ArrayBuffer,index:number,hit:ObjectHit,op
     if(op==='move')return moveMark(bytes,index,n,dx,dy);
     if(op==='delete')return cleanCopy(bytes,{page:index,annotations:[n],color:'all'});
     return changeMark(bytes,index,n,op,target,text);
+  }
+  if(hit.key.startsWith('x')){
+    if(op==='text')throw Error('Image text is not independently editable.');
+    return changeEmbedded(pdf,index,hit.key,op,dx,dy,op==='resize'?sx:1,op==='resize'?sy:1);
   }
   if(op==='copy'||op==='text')throw Error('This embedded graphic is not a separate editable annotation. Use Edit Text for native PDF text.');
   const bridge=api();if(!bridge)throw Error('Independent image editing requires the Windows desktop engine.');

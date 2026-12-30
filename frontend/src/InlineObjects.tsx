@@ -21,7 +21,7 @@ export default function InlineObjects({bytes,page,busy,status,apply,unsigned,exi
         setSigned(sign);
         if(sign){status('Digitally signed document. Create a separate unsigned working copy to edit objects.');return;}
         const items=await objectHits(bytes,page);
-        if(live){setHits(items);status(items.length?'Edit object: select, drag, resize, copy annotation, double-click editable text.':'No separable objects detected on this page. Flattened marks cannot be individually moved.');}
+        if(live){setHits(items);status(items.length?'Edit object: select, drag, resize, copy object, double-click editable text.':'No separable objects detected on this page. Flattened marks cannot be individually moved.');}
       }catch(e){if(live)status('Object selection unavailable: '+(e as Error).message);}
       finally{if(live)setLoading(false);}
     })();
@@ -48,7 +48,7 @@ export default function InlineObjects({bytes,page,busy,status,apply,unsigned,exi
     if(!busy&&d?.id===h.key&&d.delta.some(Boolean))apply(h,'move',d.delta);
   }
   function remove(){if(hit&&!busy&&!loading)apply(hit,'delete',[0,0]);}
-  function copy(){if(!hit||busy||loading)return;if(!hit.key.startsWith('a')){status('Only independent PDF annotations can currently be copied.');return;}setCopied(hit);status('Object copied. Press Ctrl+V or click Paste to duplicate on this page.');}
+  function copy(){if(!hit||busy||loading)return;if(!/^[ax]/.test(hit.key)){status('This native graphic is not a copyable independent image or annotation.');return;}setCopied(hit);status('Object copied. Press Ctrl+V or click Paste to duplicate on this page.');}
   function paste(){
     const h=copied;if(!h||busy||loading)return;
     const s=h.screen,dx=s[2]+.035<=1?.035:s[0]>=.035?-.035:0,dy=s[3]+.035<=1?.035:s[1]>=.035?-.035:0;
@@ -97,7 +97,7 @@ export default function InlineObjects({bytes,page,busy,status,apply,unsigned,exi
      return <>{handles.map(edge=>{const [x,y]=point(edge);return <button key={edge} type="button" aria-label={'Resize object '+edge} disabled={busy} style={{position:'absolute',left:x*100+'%',top:y*100+'%',width:10,height:10,transform:'translate(-50%,-50%)',padding:0,background:'#fff',border:'1.5px solid #1764bc',pointerEvents:'auto',zIndex:5,cursor:edge+'-resize',touchAction:'none'}} onPointerDown={e=>resizeStart(e,edge)} onPointerMove={resizeMove} onPointerUp={resizeEnd} onPointerCancel={()=>{resize.current=null;setDraft(null);}}/>})}
        {!draft&&<div style={{position:'absolute',left:Math.min(l,.65)*100+'%',top:Math.min(b+.012,.94)*100+'%',display:'flex',gap:3,flexWrap:'wrap',pointerEvents:'auto',zIndex:6,background:'#fff',padding:3,border:'1px solid #a6b7cd',borderRadius:4,boxShadow:'0 2px 8px #0002'}}>
          <button type="button" disabled={busy} aria-label="Delete selected PDF object" onClick={remove} style={{color:'#a61c26'}}>Delete object</button>
-         {hit.key.startsWith('a')&&<button type="button" disabled={busy} onClick={copy}>Copy</button>}
+         {/^[ax]/.test(hit.key)&&<button type="button" disabled={busy} onClick={copy}>Copy</button>}
          {hit.kind==='FreeText'&&<button type="button" disabled={busy} onClick={()=>editText(hit)}>Edit text</button>}
          <button type="button" disabled={busy||!copied} onClick={paste}>Paste</button>
        </div>}
