@@ -609,19 +609,94 @@ function paleClusters(lum:Uint8Array,safe:Uint8Array,d:Uint8ClampedArray,w:numbe
   return changed;
 }
 
-export function universalInk(canvas:HTMLCanvasElement){
+// A pale grey header/cell is a different paper tone from the white page.
+// Detect large, nearly rectangular flat neutral regions using sparse samples.
+// Clean only the interior on its own local background; never whiten the cell.
+function grayPanels(ctx:CanvasRenderingContext2D,w:number,h:number){
+  const source=ctx.getImageData(0,0,w,h),d=source.data;
+  const step=8,nx=Math.floor(w/step),ny=Math.floor(h/step);
+  const labels=new Uint8Array(nx*ny),q=new Int32Array(nx*ny);
+  for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){
+    const bins=new Uint8Array(64);
+    for(const [dx,dy] of [[2,2],[5,2],[2,5],[5,5],[4,4]]){
+      const k=4*((y*step+dy)*w+x*step+dx),lo=Math.min(d[k],d[k+1],d[k+2]),hi=Math.max(d[k],d[k+1],d[k+2]);
+      if(d[k+3]===255&&lo>=178&&hi<=244&&hi-lo<=22)bins[Math.round((d[k]+d[k+1]+d[k+2])/12)]++;
+    }
+    for(let i=0;i<64;i++)if(bins[i]>=3){labels[y*nx+x]=i;break;}
+  }
+  const panels:{x:number;y:number;image:ImageData;changed:number}[]=[];
+  for(let i=0;i<labels.length;i++){
+    const tone=labels[i];if(!tone)continue;
+    let l=nx,r=0,t=ny,b=0,len=1;
+    labels[i]=0;q[0]=i;
+    for(let a=0;a<len;a++){
+      const k=q[a],x=k%nx,y=Math.floor(k/nx);
+      l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);
+      for(let v=Math.max(0,y-1);v<=Math.min(ny-1,y+1);v++)
+        for(let u=Math.max(0,x-1);u<=Math.min(nx-1,x+1);u++){
+          const p=v*nx+u;
+          if(labels[p]&&Math.abs(labels[p]-tone)<=1){labels[p]=0;q[len++]=p;}
+        }
+    }
+    const cw=(r-l+1)*step,ch=(b-t+1)*step;
+    if(cw<48||ch<40||len<(r-l+1)*(b-t+1)*.62||cw*ch>w*h*.85)continue;
+    const x=l*step,y=t*step;
+    const image=ctx.getImageData(x,y,cw,ch),data=image.data;
+    // Estimate the exact original background RGB from the dominant flat tone.
+    const modes=new Map<number,number>();
+    for(let k=0;k<data.length;k+=4){
+      const rr=data[k],gg=data[k+1],bb=data[k+2];
+      if(Math.abs((rr+gg+bb)/12-tone)>1||Math.max(rr,gg,bb)-Math.min(rr,gg,bb)>22)continue;
+      const key=(rr<<16)|(gg<<8)|bb;modes.set(key,(modes.get(key)||0)+1);
+    }
+    let key=0,count=0;for(const [k,n] of modes)if(n>count){key=k;count=n;}
+    if(count<cw*ch*.30)continue; // not a flat panel (e.g. a photo)
+    const rgb=[key>>16,(key>>8)&255,key&255],bg=Math.round((rgb[0]+rgb[1]+rgb[2])/3);
+    const canvas=document.createElement('canvas');canvas.width=cw;canvas.height=ch;
+    const c=canvas.getContext('2d',{willReadFrequently:true})!,normalized=c.createImageData(cw,ch);
+    for(let k=0;k<data.length;k+=4){
+      for(let z=0;z<3;z++)normalized.data[k+z]=Math.min(255,data[k+z]+255-rgb[z]);
+      normalized.data[k+3]=data[k+3];
+    }
+    c.putImageData(normalized,0,0);
+    // Use the existing rule/print protection on the local white-equivalent crop.
+    let changed=0;
+    if(universalInk(canvas,false)){
+      const cleaned=c.getImageData(0,0,cw,ch).data;
+      for(let yy=2;yy<ch-2;yy++)for(let xx=2;xx<cw-2;xx++){
+        const k=(yy*cw+xx)*4;
+        if(cleaned[k]===normalized.data[k]&&cleaned[k+1]===normalized.data[k+1]&&cleaned[k+2]===normalized.data[k+2])continue;
+        // Preserve dark printed strokes and cell-edge geometry.
+        if(Math.max(data[k],data[k+1],data[k+2])<bg*.48)continue;
+        for(let z=0;z<3;z++)data[k+z]=rgb[z];changed++;
+      }
+    }
+    canvas.width=canvas.height=0;
+    panels.push({x,y,image,changed});
+  }
+  return panels;
+}
+
+export function universalInk(canvas:HTMLCanvasElement,includePanels=true){
   const w=canvas.width,h=canvas.height,N=w*h;
   if(!N||N>16000000)throw Error('Image exceeds 16 megapixels.');
   const ctx=canvas.getContext('2d',{willReadFrequently:true})!;
+  const panels=includePanels?grayPanels(ctx,w,h):[];
+  const restorePanels=()=>{let total=0;for(const p of panels){ctx.putImageData(p.image,p.x,p.y);total+=p.changed;}return total;};
   const bg=paper(ctx,{x:0,y:0,w,h});
-  if(bg<190)return 0;
+  if(bg<190)return restorePanels();
   const frame=ctx.getImageData(0,0,w,h),d=frame.data;
   const {out:safe,blur,lum}=protectPrint(d,w,h,bg);
+  // Keep local panels out of the global white-paper classification and count
+  // only real pixel changes, not temporary changes later restored.
+  for(const p of panels)for(let y=p.y;y<p.y+p.image.height;y++)
+    safe.fill(2,y*w+p.x,y*w+p.x+p.image.width);
   const labels=new Uint8Array(N);
   let light=0;
   for(let i=0;i<N;i++){
     const k=4*i,r=d[k],g=d[k+1],b=d[k+2],hi=Math.max(r,g,b),lo=Math.min(r,g,b);
     if(d[k+3]<250)continue;
+    if(safe[i]===2){light++;continue;}
     if(lo>=bg-22){light++;continue;}
     if(safe[i]){
       if(blur||lum[i]<bg*.5||lum[i]===255||lum[i]>=bg-22)continue;
@@ -636,7 +711,7 @@ export function universalInk(canvas:HTMLCanvasElement){
     if(blur&&lum[i]<255){labels[i]=2;continue;}
     labels[i]=hi-lo>=24&&hi>=85?1:lo>=105&&hi-lo<24?2:hi<105?3:0;
   }
-  if(light<N*.55)return 0;
+  if(light<N*.55)return restorePanels();
   const queue=new Int32Array(N);
   let changed=0;
   for(let i=0;i<N;i++){
@@ -698,16 +773,16 @@ export function universalInk(canvas:HTMLCanvasElement){
     }
   }
   if(changed)ctx.putImageData(frame,0,0);
-  return changed;
+  return changed+restorePanels();
 }
 
-function addScanOverlay(pdf:PDFDocument,num:number,bounds:number[],w:number,h:number,gray:Uint8Array,alpha:Uint8Array){
+function addScanOverlay(pdf:PDFDocument,num:number,bounds:number[],w:number,h:number,rgb:Uint8Array,alpha:Uint8Array){
   // Keep the original page content and searchable text. Only put
   // paper colour over changed pixels. This is not secure redaction.
   const ctx=pdf.context,pg=pdf.getPage(num-1),node=pg.node;
   const spec={Type:'XObject',Subtype:'Image',Width:w,Height:h,ColorSpace:'DeviceGray',BitsPerComponent:8,Interpolate:false};
   const mask=ctx.register(ctx.flateStream(alpha,spec));
-  const overlay=ctx.register(ctx.flateStream(gray,{...spec,SMask:mask}));
+  const overlay=ctx.register(ctx.flateStream(rgb,{...spec,ColorSpace:'DeviceRGB',SMask:mask}));
   const resources=node.Resources()?.clone()||ctx.obj({});
   const objects=resources.lookupMaybe(n('XObject'),PDFDict)?.clone()||ctx.obj({});
   const key=objects.uniqueKey('CleanScan');
@@ -752,11 +827,11 @@ function renderedScans(source:ArrayBuffer){
         const original=c.getImageData(0,0,w,h).data;
         if(!universalInk(canvas))return false;
         const clean=c.getImageData(0,0,w,h).data;
-        const gray=new Uint8Array(w*h),alpha=new Uint8Array(w*h);
+        const rgb=new Uint8Array(w*h*3),alpha=new Uint8Array(w*h);
         let diff=0;
         for(let i=0;i<alpha.length;i++){
           const k=i*4;
-          gray[i]=clean[k];
+          rgb[i*3]=clean[k];rgb[i*3+1]=clean[k+1];rgb[i*3+2]=clean[k+2];
           if(Math.max(original[k],original[k+1],original[k+2])<90)continue;
           if(original[k]===clean[k]&&original[k+1]===clean[k+1]&&original[k+2]===clean[k+2])continue;
           alpha[i]=255;diff++;
@@ -790,7 +865,7 @@ function renderedScans(source:ArrayBuffer){
           }
           if(!alpha.some(v=>v!==0))return false;
         }
-        addScanOverlay(pdf,num,page.view,w,h,gray,alpha);
+        addScanOverlay(pdf,num,page.view,w,h,rgb,alpha);
         return true;
       }finally{canvas.width=canvas.height=0;page.cleanup();}
     },

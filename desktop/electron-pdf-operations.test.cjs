@@ -10,6 +10,10 @@ const ROOT = path.resolve(__dirname);
 const PORT = 9230;
 const TIMEOUT_MS = 45000;
 
+test('gray header graphite cleanup preserves printed strokes and panel color',()=>{
+  execFileSync(process.execPath,[path.join(ROOT,'gray-panel-cleanup.test.mjs')],{stdio:'inherit'});
+});
+
 // Quantitative recognition accuracy on known synthetic ground truth. NFC and
 // whitespace normalization only; code-point CER and whitespace-token WER.
 function ocrQuality(reference,observed,language){
@@ -1036,13 +1040,28 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
       hit.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}));
       const remove=await wait(()=>[...document.querySelectorAll('.pdf-context-menu button')].find(b=>b.textContent.includes('Delete Original Text')),'Delete Original Text action unavailable');
       remove.click();
-      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('Original text marked for deletion'),'Deletion not recorded');
+      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('PDF text permanently deleted and reopened for verification'),'Immediate deletion not verified');
+      // Click the page after deletion, then verify the live text layer and search.
+      const sourceHit=()=>[...document.querySelectorAll('.source-text-hit')].some(el=>el.title.startsWith('Original text: '+target+' |'));
+      await wait(()=>!sourceHit(),'Deleted source text hit is still present');
+      const canvas=document.querySelector('.pdf-page-stage canvas, .continuous-page-stage canvas');
+      canvas?.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+      const search=await wait(()=>[...document.querySelectorAll('.side-tab')].find(b=>b.textContent.trim()==='Search'&&!b.disabled),'Search unavailable');
+      search.click();
+      const query=await wait(()=>document.querySelector('.search-panel input'),'Search input unavailable');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(query,target);
+      query.dispatchEvent(new Event('input',{bubbles:true}));
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const find=await wait(()=>{const b=document.querySelector('.search-inline button');return b&&!b.disabled?b:null;},'Find unavailable');
+      find.click();
+      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('No matches found'),'Deleted text remains searchable in editor');
+      if(sourceHit())throw Error('Deleted text reappeared after click/search');
       const convert=await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Convert'),'Convert unavailable');
       convert.click();
       const download=await wait(()=>{const b=document.querySelector('[data-tool="Download"] button');return b&&!b.disabled?b:null;},'Download unavailable');
       const old=document.querySelector('.download-retry-link')?.href;download.click();
-      const url=await wait(()=>{const a=document.querySelector('.download-retry-link');return a?.download===name+'-editor-delete-source-edited.pdf'&&a.href!==old?a.href:null;},'Deletion output unavailable');
-      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('One unique native text object was removed'),'Audited native removal not confirmed');
+      const url=await wait(()=>{const a=document.querySelector('.download-retry-link');return a?.download===name+'-editor-delete-source-objects.pdf'&&a.href!==old?a.href:null;},'Deletion output unavailable');
+      await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('Verified object-edited copy saved'),'Audited edited copy save not confirmed');
       const bytes=new Uint8Array(await (await fetch(url)).arrayBuffer());let binary='';
       for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
       return btoa(binary);

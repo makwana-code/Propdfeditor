@@ -2148,7 +2148,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     setObjectHistory(h=>({undo:[...h.undo.slice(-2),base],redo:[]}));
     setObjectEdited(true);
     setDocument({file:new File([bytes],name,{type:'application/pdf'}),bytes,pages:base.pages});
-    setTextHits([]);setSearchResults([]);setSearchHighlights([]);setSelectedId(null);setEditingTextId(null);
+    setTextHits([]);setContinuousHits([]);setFormatPainterSourceHit(null);setSearchResults([]);setSearchHighlights([]);setSelectedId(null);setEditingTextId(null);
   }
   async function applyInlineObject(hit:ObjectHit,op:ObjectOperation,offset:[number,number],target?:Rect,text?:string){
     if(!document||busy||objectGuard.current||tool!=='object')return;
@@ -3192,7 +3192,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       window.removeEventListener('wheel', onPdfWheel, true);
       window.removeEventListener('paste', onPaste, true);
     };
-  }, [selectedId, editingTextId, document, busy, annotations, comments, strokes, ocrWords, tool, objectHistory]);
+  }, [selectedId, editingTextId, document, busy, annotations, comments, strokes, ocrWords, tool, objectHistory, formatPainterSourceHit]);
 
   useEffect(() => {
     function moveResize(event: PointerEvent) {
@@ -3673,27 +3673,42 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     setStatus('Text box selected. Drag to move it; use Edit Text mode to change its text.');
   }
 
-  function markNativeTextDeleted(hit: PdfTextHit) {
-    const existing = annotations.find(item => item.sourceHitId === hit.id);
-    if (existing) {
-      setAnnotations(old => old.map(item => item.id === existing.id ? { ...item, text: '', deletedOriginal: true, coverOriginal: true } : item));
-    } else {
-      const appearance = sampleTextAppearance(hit);
-      const style = TEXT_STYLES.find(item => item.id === 'body') || TEXT_STYLES[6];
-      const id = crypto.randomUUID();
-      setAnnotations(old => [...old, {
-        id, page: hit.page, text: '', originalText: hit.text, deletedOriginal: true,
-        sourceRect: { x0: hit.x, y0: hit.y, x1: hit.x + hit.w, y1: hit.y + hit.h },
-        x: hit.x, y: hit.y, w: Math.max(hit.w, .012), h: Math.max(hit.h, .012),
-        maskColor: '#ffffff', font: style.font,
-        size: Math.max(6, Math.min(36, hit.fontSize)), color: appearance.color,
-        styleId: 'body', align: 'left', coverOriginal: true, sourceHitId: hit.id, ocrRebuilt: hit.id.startsWith('ocr-')
-      }]);
+  // Remove PDF content immediately, then replace the active editor document
+  // only after the native engine and independent PDF.js reader agree.
+  async function permanentlyDeleteText(edit: Parameters<typeof removeSelectedText>[1][number], selectedBox?:string) {
+    if(!document||busy||objectGuard.current)return;
+    if(annotations.some(a=>a.id!==selectedBox)||comments.length||strokes.length||Object.keys(ocrWords).length){
+      setStatus('Save other pending edits and reopen the edited copy before permanently deleting PDF text.');return;
     }
-    setSelectedId(null);
-    setEditingTextId(null);
-    setFormatPainterSourceHit(null);setSearchResults([]);setSearchHighlights([]);
-    setStatus('Original text marked for deletion. Save a separate PDF to permanently remove it.');
+    const base=document;
+    objectGuard.current=true;setBusy(true);
+    setContextMenu(null);setEditingTextId(null);
+    try{
+      setStatus('Permanently removing selected PDF text…');
+      const check=await PDFDocument.load(base.bytes.slice(0),{updateMetadata:false});
+      if(check.getForm().getFields().some(f=>f.constructor.name==='PDFSignature'))throw Error('Signed document: create a separate unsigned working copy first.');
+      const read=async(bytes:ArrayBuffer,n:number)=>{
+        const task=pdfjs.getDocument({data:new Uint8Array(bytes.slice(0))});
+        try{
+          const doc=await task.promise;
+          if(doc.numPages!==base.pages)throw Error('Deletion changed page count.');
+          const content=await (await doc.getPage(n)).getTextContent();
+          return content.items.flatMap(t=>'str' in t&&t.str.trim()?[t.str]:[]);
+        }finally{await task.destroy();}
+      };
+      const output=await removeSelectedText(base.bytes,[edit],(window as any).proPdfDesktop?.removeUniqueTextBytes,read);
+      // No whiteout, tombstone or old text-hit cache survives a successful edit.
+      setAnnotations([]);setFormatPainterSourceHit(null);setContinuousHits([]);
+      undoRef.current=[];redoRef.current=[];setHistoryItems([]);lastSnapshotRef.current={annotations:[],comments:[],strokes:[]};
+      adoptObjectBytes(output,base,'Permanent text deletion');
+      setStatus('PDF text permanently deleted and reopened for verification. Save or Download a separate edited copy. Original unchanged.');
+    }catch(e){setStatus('Permanent deletion blocked: '+(e as Error).message+' Original unchanged.');}
+    finally{objectGuard.current=false;setBusy(false);}
+  }
+
+  function markNativeTextDeleted(hit: PdfTextHit) {
+    const existing=annotations.find(a=>a.sourceHitId===hit.id);
+    void permanentlyDeleteText({page:hit.page,originalText:hit.text,sourceHitId:hit.id,ocrRebuilt:hit.id.startsWith('ocr-')},existing?.id);
   }
 
   async function addCommentAt(point: {x:number;y:number}, targetPage = page) {
@@ -3994,18 +4009,15 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
     const annotation = annotations.find(item => item.id === id);
     if (!annotation) return;
     if (annotation.sourceHitId && annotation.sourceRect && annotation.originalText) {
-      // Keep a deletion tombstone so the original PDF glyphs are masked on export.
-      setAnnotations(old => old.map(item => item.id === id
-        ? { ...item, text: '', deletedOriginal: true, coverOriginal: true, maskColor: '#ffffff' }
-        : item));
-    } else {
-      setAnnotations(old => old.filter(item => item.id !== id));
+      void permanentlyDeleteText(annotation,id);
+      return;
     }
+    setAnnotations(old => old.filter(item => item.id !== id));
     setSelectedId(null);
     setEditingTextId(null);
     setContextMenu(null);
     setFormatPainterSourceHit(null);setSearchResults([]);setSearchHighlights([]);
-    setStatus('Text selected for deletion. Save a separate PDF to commit it.');
+    setStatus('Added text deleted. Save a separate PDF to commit it.');
   }
 
   function beginDrawing(event: ReactPointerEvent<HTMLDivElement>) {
