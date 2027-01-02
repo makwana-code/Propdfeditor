@@ -2166,7 +2166,7 @@ function WebApp({ onOpenLargePdf, large }: { large?:LargeView; onOpenLargePdf?: 
       setStatus('Object '+({move:'moved',delete:'deleted',resize:'resized',copy:'copied',text:'text updated'}[op])+'. Layout verified. Save or Download a separate edited copy.');
     }catch(e){
       const message=(e as Error).message;
-      setStatus(message.includes('GRAPHIC_REOPEN_AUDIT_FAILED')?'Object edit blocked: the native engine could not verify the regenerated PDF. Original is unchanged. Try another independent object.':'Object edit blocked. '+message);
+      setStatus(message.includes('OBJECT_PIXEL_AUDIT_FAILED')?'Object was not changed because nearby content could not be preserved. Select a smaller independent graphic or use Clean marks preview for a flattened mark. Original unchanged.':message.includes('GRAPHIC_REOPEN_AUDIT_FAILED')?'Object edit blocked: the native engine could not verify the regenerated PDF. Original is unchanged. Try another independent object.':'Object edit blocked. '+message);
     }finally{objectGuard.current=false;setBusy(false);}
   }
   async function makeInlineUnsigned(){

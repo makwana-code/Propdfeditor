@@ -1,9 +1,10 @@
 import {PDFDocument} from 'pdf-lib';
 import {embeddedGraphics,changeEmbedded} from './embeddedGraphics';
+import {auditObjectPixels} from './objectPixelAudit';
 import * as pdfjs from 'pdfjs-dist';
 import {inspect,hasSignature,cleanCopy,moveMark,changeMark} from './markRemoval';
 export type Rect=[number,number,number,number];
-export type ObjectHit={key:string;label:string;rect:Rect;screen:Rect;kind?:string;text?:string};
+export type ObjectHit={key:string;label:string;rect:Rect;screen:Rect;kind?:string;text?:string;deleteOnly?:boolean};
 export type ObjectOperation='move'|'delete'|'resize'|'copy'|'text';
 type NativeGraphic={index:number;type:number;rect:number[]};
 type GraphicAPI=(bytes:Uint8Array,page:number,action:null|{op:'move'|'delete'|'resize';index:number;dx:number;dy:number;sx?:number;sy?:number})=>Promise<{objects:NativeGraphic[]}|Uint8Array>;
@@ -21,16 +22,16 @@ export async function objectHits(bytes:ArrayBuffer,index:number){
   try{
     const p=await (await task.promise).getPage(index),v=p.getViewport({scale:1});
     const hits:ObjectHit[]=[];
-    function add(key:string,label:string,raw:number[],kind?:string,text?:string){
+    function add(key:string,label:string,raw:number[],kind?:string,text?:string,deleteOnly?:boolean){
       if(raw.length!==4||!raw.every(Number.isFinite))return;
       const r=rect(raw),s=screenRect(v,r);
       if(s[2]<=s[0]||s[3]<=s[1]||s[0]<-.002||s[1]<-.002||s[2]>1.002||s[3]>1.002)return;
-      hits.push({key,label,rect:r,screen:s,kind,text});
+      hits.push({key,label,rect:r,screen:s,kind,text,deleteOnly});
     }
     for(const m of inspect(doc,index).marks)if(m.rect)add('a'+m.index,m.kind+' #'+(m.index+1),m.rect,m.kind,m.text);
     for(const [i,o] of embeddedGraphics(doc,index).entries()){
       const r=screenRect(v,o.rect);if((r[2]-r[0])*(r[3]-r[1])>.60)continue;
-      add(o.key,(o.kind==='Embedded image'?'Image / logo':o.kind)+' #'+(i+1),o.rect,o.kind);
+      add(o.key,(o.kind==='Embedded image'?'Image / logo':o.kind)+' #'+(i+1),o.rect,o.kind,undefined,o.deleteOnly);
     }
     const bridge=api();
     if(bridge&&bytes.byteLength<=100*1024*1024){
@@ -41,7 +42,9 @@ export async function objectHits(bytes:ArrayBuffer,index:number){
           const r=screenRect(v,rect(o.rect));
           // A full-page scan or large form is not an independent signature.
           if((r[2]-r[0])*(r[3]-r[1])>.60)continue;
-          if(hits.some(h=>h.key.startsWith('x')&&h.screen.every((v,i)=>Math.abs(v-r[i])<.003)))continue;
+          if(hits.some(h=>h.key.startsWith('x')&&(
+            h.screen.every((v,i)=>Math.abs(v-r[i])<.003)||
+            (h.deleteOnly&&h.kind===(o.type===3?'Embedded image':'Graphic form')&&h.screen[0]>=r[0]-.003&&h.screen[1]>=r[1]-.003&&h.screen[2]<=r[2]+.003&&h.screen[3]<=r[3]+.003))))continue;
           add('g'+o.index,(o.type===3?'Image / logo':'Graphic form')+' #'+(o.index+1),o.rect);
         }
       }catch{/* Annotations remain available if the native object list is unsupported. */}
@@ -93,21 +96,17 @@ export async function verifyObjectPixels(before:ArrayBuffer,after:ArrayBuffer,in
       const p=await (await task.promise).getPage(index),base=p.getViewport({scale:1});
       const v=p.getViewport({scale:Math.min(2,1600/Math.max(base.width,base.height))});
       c.width=Math.ceil(v.width);c.height=Math.ceil(v.height);
-      const ctx=c.getContext('2d')!;
-      await p.render({canvasContext:ctx,viewport:v}).promise;
-      return ctx.getImageData(0,0,c.width,c.height);
+      const ctx=c.getContext('2d',{alpha:false,willReadFrequently:true})!;
+      ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
+      await p.render({canvasContext:ctx,viewport:v,background:'#ffffff'}).promise;
+      return {image:ctx.getImageData(0,0,c.width,c.height),viewportWidth:v.width,viewportHeight:v.height};
     }finally{c.width=c.height=0;await task.destroy();}
   }
   const a=await pixels(before),b=await pixels(after);
-  if(a.width!==b.width||a.height!==b.height)throw Error('Page geometry changed.');
-  const boxes=[hit.screen,...(destination?[destination]:[]),...(offset?[[hit.screen[0]+offset[0],hit.screen[1]+offset[1],hit.screen[2]+offset[0],hit.screen[3]+offset[1]]]:[])];
-  const pad=3;
-  for(let y=0;y<a.height;y++)for(let x=0;x<a.width;x++){
-    if(boxes.some(r=>x>=r[0]*a.width-pad&&x<=r[2]*a.width+pad&&y>=r[1]*a.height-pad&&y<=r[3]*a.height+pad))continue;
-    const i=(y*a.width+x)*4;
-    if(a.data[i]!==b.data[i]||a.data[i+1]!==b.data[i+1]||a.data[i+2]!==b.data[i+2])
-      throw Error('Pixels outside the selected object changed. Export blocked.');
-  }
+  if(a.viewportWidth!==b.viewportWidth||a.viewportHeight!==b.viewportHeight)throw Error('Page geometry changed.');
+  const boxes:Rect[]=[hit.screen,...(destination?[destination]:[]),...(offset?[[hit.screen[0]+offset[0],hit.screen[1]+offset[1],hit.screen[2]+offset[0],hit.screen[3]+offset[1]] as Rect]:[])];
+  auditObjectPixels(a.image,b.image,a.viewportWidth,a.viewportHeight,boxes,hit.key.startsWith('x')||hit.key.startsWith('a'));
+
 }
 
 // Compare page geometry and all searchable source text before adopting bytes.

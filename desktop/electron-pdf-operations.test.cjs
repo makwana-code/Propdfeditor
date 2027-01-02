@@ -10,6 +10,10 @@ const ROOT = path.resolve(__dirname);
 const PORT = 9230;
 const TIMEOUT_MS = 45000;
 
+test('object pixel audit allows only limited rendering rounding and rejects genuine changes',()=>{
+  execFileSync(process.execPath,[path.join(ROOT,'object-pixel-audit.test.mjs')],{stdio:'inherit'});
+});
+
 test('gray header graphite cleanup preserves printed strokes and panel color',()=>{
   execFileSync(process.execPath,[path.join(ROOT,'gray-panel-cleanup.test.mjs')],{stdio:'inherit'});
 });
@@ -38,8 +42,11 @@ function ocrQuality(reference,observed,language){
 
 
 function makeTwoPagePdf(filePath, graphic=false) {
+  const clipped=graphic==='clipped'||graphic==='clipped-baseline';
+  const header='BT /F1 18 Tf 30 100 Td (PAGE ONE) Tj ET\n';
+  const rule='0 G 0.8 w 20 62 m 240 62 l S\n';
   const streams = [
-    'BT /F1 18 Tf 30 100 Td (PAGE ONE) Tj ET\n'+(graphic?'q /GS gs 0.5 0 0 0.5 10 10 cm 140 0 0 100 280 40 cm /Mark Do Q\n':''),
+    clipped?(graphic==='clipped'?'q 110 70 70 65 re W n 110 0 0 80 80 65 cm /Mark Do Q\n':'')+header+rule:header+(graphic?'q /GS gs 0.5 0 0 0.5 10 10 cm 140 0 0 100 280 40 cm /Mark Do Q\n':''),
     'BT /F1 18 Tf 30 100 Td (PAGE TWO) Tj ET\n'
   ];
   const objects = [
@@ -1121,7 +1128,7 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
       await wait(()=>list().length===1,'Copied embedded graphic deletion not committed');
       hit().click();
       await wait(()=>document.querySelector('button[aria-label="Delete selected PDF object"]:not([disabled])'),'Inline deletion control missing');
-      hit().focus();hit().dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}));
+      hit().blur();document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}));
       await wait(()=>!hit()&&document.querySelector('.inline-object-layer[aria-busy="false"]')&&document.querySelector('[data-tool="Download"] button:not([disabled])'),'Inline object deletion did not finish');
       if(document.querySelector('dialog[open]'))throw Error('Unexpected modal after object deletion');
       if(document.querySelector('input[aria-label="Go to page"]').value!=='1')throw Error('Object edit changed page');
@@ -1143,6 +1150,47 @@ test('Electron IPC edits, page operations, undo/redo and crash recovery round-tr
   }
   assert.deepEqual(await fs.readFile(graphicSource),graphicOriginal);
   console.log('Edit > Remove Object stayed in the existing page: drag, undo, redo, embedded graphic copy/paste, keyboard delete and separate download preserved both underlying pages.');
+
+  // Screenshot regression: a partially clipped independent graphic overlaps
+  // native header text and sits immediately above an existing vector rule.
+  const clippedSource=save('clipped-signature-source.pdf'),clippedBaseline=save('clipped-signature-baseline.pdf');
+  makeTwoPagePdf(clippedSource,'clipped');makeTwoPagePdf(clippedBaseline,'clipped-baseline');
+  const clippedOriginal=await fs.readFile(clippedSource);
+  await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',clippedSource);
+  const clippedResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){
+    const wait=async(check,label)=>{for(let i=0;i<600;i++){const v=check();if(v)return v;await new Promise(r=>setTimeout(r,100));}throw Error(label+': '+document.body.innerText.slice(-1300));};
+    await wait(()=>document.querySelector('.studio-statusbar')?.textContent.includes('clipped-signature-source.pdf · 2 pages.'),'Clipped source not ready');
+    await wait(()=>[...document.querySelectorAll('.studio-tab')].find(b=>b.textContent.trim()==='Edit'),'Edit tab unavailable').then(b=>b.click());
+    await wait(()=>document.querySelector('[data-tool="Remove Object"] button:not([disabled])'),'Remove Object unavailable').then(b=>{if(b.getAttribute('aria-pressed')!=='true')b.click();});
+    const button=await wait(()=>document.querySelector('.inline-object-hit[aria-label^="Select Image / logo"]:not([disabled])'),'Clipped signature selection unavailable');
+    if(!button.title.includes('Delete to remove'))throw Error('Clipped object was not classified as a safe delete-only invocation');
+    button.click();
+    await wait(()=>document.querySelector('button[aria-label="Delete selected PDF object"]:not([disabled])'),'Not selected');
+    // Typing into a real field must not delete a selected PDF object.
+    const input=document.createElement('input');document.body.appendChild(input);input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}));
+    await new Promise(r=>setTimeout(r,200));
+    if(!document.querySelector('.inline-object-hit[aria-pressed="true"]'))throw Error('Typing Delete removed sign');
+    input.remove();
+    button.blur();
+    document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}));
+    await wait(()=>!document.querySelector('.inline-object-hit')&&document.querySelector('.inline-object-layer[aria-busy="false"]'),'Keyboard delete did not commit or graphic remained selectable');
+    const old=document.querySelector('.download-retry-link')?.href;
+    await wait(()=>document.querySelector('[data-tool="Download"] button:not([disabled])'),'Download unavailable').then(b=>b.click());
+    const url=await wait(()=>{const a=document.querySelector('.download-retry-link');return a?.download==='clipped-signature-source-objects.pdf'&&a.href!==old?a.href:null;},'Clipped signature output missing');
+    const bytes=new Uint8Array(await (await fetch(url)).arrayBuffer());let binary='';
+    for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
+    return btoa(binary);
+  }.toString()+')()',180000);
+  const clippedOutput=save('clipped-signature-result.pdf');await fs.writeFile(clippedOutput,Buffer.from(clippedResult,'base64'));
+  assert.deepEqual(await fs.readFile(clippedSource),clippedOriginal);
+  assert.equal(JSON.parse(execFileSync(nativeExe,['list-graphic-objects',clippedOutput,'0'],{encoding:'utf8'})).objects.length,0);
+  for(const i of [0,1]){
+    const before=save('clipped-expected-'+i+'.ppm'),after=save('clipped-actual-'+i+'.ppm');
+    execFileSync(nativeExe,['render',clippedBaseline,String(i),before]);execFileSync(nativeExe,['render',clippedOutput,String(i),after]);
+    assert.deepEqual(await fs.readFile(before),await fs.readFile(after),'Clipped signature removal changed underlying text, rules or the untouched page');
+  }
+  console.log('Clipped signature object keyboard Delete with focus outside selection, input protection, reopened object absence, exact native pixel reference and original preservation passed.');
 
   await setBrowserFile(page.webSocketDebuggerUrl,'input[type="file"][accept="application/pdf,.pdf"]:not([multiple])',scanPdf);
   const fullEditorResult=await evaluate(page.webSocketDebuggerUrl,'('+async function(){

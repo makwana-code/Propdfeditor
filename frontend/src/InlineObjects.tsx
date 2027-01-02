@@ -37,7 +37,7 @@ export default function InlineObjects({bytes,page,busy,status,apply,unsigned,exi
     e.currentTarget.setPointerCapture(e.pointerId);
   }
   function position(e:PointerEvent<HTMLButtonElement>,h:ObjectHit){
-    const d=drag.current;if(!d||d.id!==h.key)return;
+    const d=drag.current;if(!d||d.id!==h.key||h.deleteOnly)return;
     if(Math.abs(e.clientX-d.x)+Math.abs(e.clientY-d.y)<4&&!d.delta.some(Boolean))return;
     const x=Math.max(-h.screen[0],Math.min(1-h.screen[2],(e.clientX-d.x)/d.w));
     const y=Math.max(-h.screen[1],Math.min(1-h.screen[3],(e.clientY-d.y)/d.h));
@@ -47,8 +47,21 @@ export default function InlineObjects({bytes,page,busy,status,apply,unsigned,exi
     e.stopPropagation();position(e,h);const d=drag.current;drag.current=null;setOffset([0,0]);
     if(!busy&&d?.id===h.key&&d.delta.some(Boolean))apply(h,'move',d.delta);
   }
-  function remove(){if(hit&&!busy&&!loading)apply(hit,'delete',[0,0]);}
-  function copy(){if(!hit||busy||loading)return;if(!/^[ax]/.test(hit.key)){status('This native graphic is not a copyable independent image or annotation.');return;}setCopied(hit);status('Object copied. Press Ctrl+V or click Paste to duplicate on this page.');}
+  function remove(){if(hit&&!busy&&!loading&&!editing)apply(hit,'delete',[0,0]);}
+  // The page owns the selection, not the currently focused toolbar button.
+  // Capture Delete even when a pointer action or the ribbon has moved focus.
+  useEffect(()=>{
+    const onDelete=(event:KeyboardEvent)=>{
+      if(event.key!=='Delete'||!hit||editing||event.defaultPrevented||document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]'))return;
+      const target=event.target;
+      if(target instanceof HTMLElement&&(target.isContentEditable||target.closest('input,textarea,select,[contenteditable="true"]')))return;
+      event.preventDefault();event.stopImmediatePropagation();
+      if(!event.repeat&&!busy&&!loading&&!drag.current&&!resize.current)remove();
+    };
+    window.addEventListener('keydown',onDelete,true);
+    return()=>window.removeEventListener('keydown',onDelete,true);
+  });
+  function copy(){if(!hit||busy||loading)return;if(hit.deleteOnly||!/^[ax]/.test(hit.key)){status('This native graphic is not a copyable independent image or annotation.');return;}setCopied(hit);status('Object copied. Press Ctrl+V or click Paste to duplicate on this page.');}
   function paste(){
     const h=copied;if(!h||busy||loading)return;
     const s=h.screen,dx=s[2]+.035<=1?.035:s[0]>=.035?-.035:0,dy=s[3]+.035<=1?.035:s[1]>=.035?-.035:0;
@@ -61,7 +74,7 @@ export default function InlineObjects({bytes,page,busy,status,apply,unsigned,exi
     setSelected(h.key);setValue(h.text||'');setEditing(true);
   }
   function resizeStart(e:PointerEvent<HTMLButtonElement>,edge:string){
-    if(!hit||busy||editing||loading)return;
+    if(!hit||hit.deleteOnly||busy||editing||loading)return;
     e.preventDefault();e.stopPropagation();e.currentTarget.focus();
     const r=layer.current!.getBoundingClientRect();
     resize.current={edge,x:e.clientX,y:e.clientY,w:r.width,h:r.height,rect:[...hit.screen],next:[...hit.screen]};
@@ -80,13 +93,13 @@ export default function InlineObjects({bytes,page,busy,status,apply,unsigned,exi
   }
   return <div ref={layer} className="inline-object-layer" aria-label="Objects on current page" aria-busy={loading||busy}
     style={{position:'absolute',inset:0,zIndex:40,pointerEvents:'none'}}
-    onKeyDown={e=>{if(editing)return;const key=e.key.toLowerCase();if((e.ctrlKey||e.metaKey)&&key==='c'){e.preventDefault();e.stopPropagation();copy();}else if((e.ctrlKey||e.metaKey)&&key==='v'){e.preventDefault();e.stopPropagation();paste();}else if(e.key==='Delete'&&!busy){e.preventDefault();e.stopPropagation();remove();}else if(e.key==='Escape'&&!busy){e.preventDefault();e.stopPropagation();exit();}}}
+    onKeyDown={e=>{if(editing)return;const key=e.key.toLowerCase();if((e.ctrlKey||e.metaKey)&&key==='c'){e.preventDefault();e.stopPropagation();copy();}else if((e.ctrlKey||e.metaKey)&&key==='v'){e.preventDefault();e.stopPropagation();paste();}else if(e.key==='Escape'&&!busy){e.preventDefault();e.stopPropagation();exit();}}}
     onClick={e=>e.stopPropagation()} onContextMenu={e=>{e.stopPropagation();e.preventDefault();}}>
    {hits.slice().sort((a,b)=>((b.screen[2]-b.screen[0])*(b.screen[3]-b.screen[1]))-((a.screen[2]-a.screen[0])*(a.screen[3]-a.screen[1]))).map(h=>{
      const active=h.key===selected,[l,t,r,b]=active&&draft?draft:h.screen;
      const [dx,dy]=active?offset:[0,0];
-     return <button type="button" key={h.key} className={'inline-object-hit'+(active?' selected':'')} aria-label={'Select '+h.label} aria-pressed={active} title={h.label+' · drag to move or Delete'} disabled={busy||loading}
-       style={{position:'absolute',left:(l+dx)*100+'%',top:(t+dy)*100+'%',width:(r-l)*100+'%',height:(b-t)*100+'%',border:active?'2px solid #1764bc':'1px dashed #3580c9',background:active?'rgba(38,113,210,.14)':'rgba(38,113,210,.025)',padding:0,pointerEvents:'auto',cursor:busy?'wait':'grab',touchAction:'none',zIndex:active?2:1}}
+     return <button type="button" key={h.key} className={'inline-object-hit'+(active?' selected':'')} aria-label={'Select '+h.label} aria-pressed={active} title={h.label+(h.deleteOnly?' · Delete to remove':' · drag to move or Delete')} disabled={busy||loading}
+       style={{position:'absolute',left:(l+dx)*100+'%',top:(t+dy)*100+'%',width:(r-l)*100+'%',height:(b-t)*100+'%',border:active?'2px solid #1764bc':'1px dashed #3580c9',background:active?'rgba(38,113,210,.14)':'rgba(38,113,210,.025)',padding:0,pointerEvents:'auto',cursor:busy?'wait':h.deleteOnly?'pointer':'grab',touchAction:'none',zIndex:active?2:1}}
        onPointerDown={e=>begin(e,h)} onPointerMove={e=>position(e,h)} onPointerUp={e=>end(e,h)}
        onPointerCancel={()=>{drag.current=null;setOffset([0,0]);}} onClick={()=>setSelected(h.key)} onDoubleClick={()=>editText(h)} />;
    })}
@@ -94,10 +107,10 @@ export default function InlineObjects({bytes,page,busy,status,apply,unsigned,exi
      const [l,t,r,b]=draft||hit.screen;
      const handles=['nw','n','ne','e','se','s','sw','w'];
      const point=(edge:string)=>[edge.includes('w')?l:edge.includes('e')?r:(l+r)/2,edge.includes('n')?t:edge.includes('s')?b:(t+b)/2];
-     return <>{handles.map(edge=>{const [x,y]=point(edge);return <button key={edge} type="button" aria-label={'Resize object '+edge} disabled={busy} style={{position:'absolute',left:x*100+'%',top:y*100+'%',width:10,height:10,transform:'translate(-50%,-50%)',padding:0,background:'#fff',border:'1.5px solid #1764bc',pointerEvents:'auto',zIndex:5,cursor:edge+'-resize',touchAction:'none'}} onPointerDown={e=>resizeStart(e,edge)} onPointerMove={resizeMove} onPointerUp={resizeEnd} onPointerCancel={()=>{resize.current=null;setDraft(null);}}/>})}
+     return <>{!hit.deleteOnly&&handles.map(edge=>{const [x,y]=point(edge);return <button key={edge} type="button" aria-label={'Resize object '+edge} disabled={busy} style={{position:'absolute',left:x*100+'%',top:y*100+'%',width:10,height:10,transform:'translate(-50%,-50%)',padding:0,background:'#fff',border:'1.5px solid #1764bc',pointerEvents:'auto',zIndex:5,cursor:edge+'-resize',touchAction:'none'}} onPointerDown={e=>resizeStart(e,edge)} onPointerMove={resizeMove} onPointerUp={resizeEnd} onPointerCancel={()=>{resize.current=null;setDraft(null);}}/>})}
        {!draft&&<div style={{position:'absolute',left:Math.min(l,.65)*100+'%',top:Math.min(b+.012,.94)*100+'%',display:'flex',gap:3,flexWrap:'wrap',pointerEvents:'auto',zIndex:6,background:'#fff',padding:3,border:'1px solid #a6b7cd',borderRadius:4,boxShadow:'0 2px 8px #0002'}}>
          <button type="button" disabled={busy} aria-label="Delete selected PDF object" onClick={remove} style={{color:'#a61c26'}}>Delete object</button>
-         {/^[ax]/.test(hit.key)&&<button type="button" disabled={busy} onClick={copy}>Copy</button>}
+         {!hit.deleteOnly&&/^[ax]/.test(hit.key)&&<button type="button" disabled={busy} onClick={copy}>Copy</button>}
          {hit.kind==='FreeText'&&<button type="button" disabled={busy} onClick={()=>editText(hit)}>Edit text</button>}
          <button type="button" disabled={busy||!copied} onClick={paste}>Paste</button>
        </div>}

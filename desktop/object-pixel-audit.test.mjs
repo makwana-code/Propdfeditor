@@ -1,0 +1,26 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import * as module from 'node:module';
+const source=fs.readFileSync(new URL('../frontend/src/objectPixelAudit.ts',import.meta.url),'utf8');
+const strip=module.stripTypeScriptTypes||((input)=>{
+  const ts=module.createRequire(new URL('../frontend/package.json',import.meta.url))('typescript');
+  return ts.transpileModule(input,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+});
+const {auditObjectPixels}=await import('data:text/javascript;base64,'+Buffer.from(strip(source)).toString('base64'));
+const w=100,h=100,frame=()=>({width:w,height:h,data:new Uint8ClampedArray(w*h*4).fill(255)});
+const write=(f,x,y,v)=>f.data.fill(v,(y*w+x)*4,(y*w+x)*4+3);
+const clone=f=>({...f,data:f.data.slice()});
+const sourceFrame=frame();
+for(let x=5;x<80;x++)write(sourceFrame,x,10,25);
+for(let y=45;y<55;y++)for(let x=45;x<55;x++)write(sourceFrame,x,y,140);
+const boxes=[[.45,.45,.55,.55]];
+let out=clone(sourceFrame);
+for(let y=45;y<55;y++)for(let x=45;x<55;x++)write(out,x,y,255);
+write(out,12,10,26);
+assert.equal(auditObjectPixels(sourceFrame,out,99.75,99.25,boxes,true).rounding,1);
+assert.throws(()=>auditObjectPixels(sourceFrame,out,99.75,99.25,boxes,false),/OBJECT_PIXEL_AUDIT_FAILED/);
+write(out,12,10,255);
+assert.throws(()=>auditObjectPixels(sourceFrame,out,99.75,99.25,boxes,true),/OBJECT_PIXEL_AUDIT_FAILED/);
+out=clone(sourceFrame);write(out,90,90,254);
+assert.throws(()=>auditObjectPixels(sourceFrame,out,99.75,99.25,boxes,true),/OBJECT_PIXEL_AUDIT_FAILED/);
+console.log('Pixel audit: selected removal and 1-level edge rounding allowed; actual line erasure, native drift and flat background change blocked.');

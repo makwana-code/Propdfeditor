@@ -48,7 +48,7 @@ function inverse(m:Matrix):Matrix|undefined{
 function inside(r:Rect,c:Rect){return r[0]>=c[0]-.03&&r[1]>=c[1]-.03&&r[2]<=c[2]+.03&&r[3]<=c[3]+.03;}
 function intersect(a:Rect|undefined,b:Rect):Rect{return a?[Math.max(a[0],b[0]),Math.max(a[1],b[1]),Math.min(a[2],b[2]),Math.min(a[3],b[3])]:b;}
 type Invocation={stream:number;start:number;end:number;name:string;source:string;resource:PDFName;form?:PDFRawStream;resources:PDFDict};
-type Hit={key:string;rect:Rect;kind:string;matrix:Matrix;clip?:Rect;path:Invocation[]};
+type Hit={key:string;rect:Rect;kind:string;matrix:Matrix;clip?:Rect;deleteOnly?:boolean;path:Invocation[]};
 type State={matrix:Matrix;clip?:Rect;unsafeClip:boolean};
 function resourceFor(resources:PDFDict,name:string){
   const x=resources.lookupMaybe(n('XObject'),PDFDict);
@@ -84,7 +84,7 @@ export function embeddedGraphics(pdf:PDFDocument,pageNo:number):Hit[]{
         else if(['W','W*'].includes(v)&&!inText){
           state={...state,unsafeClip:state.unsafeClip||complexPath||!rectPath,clip:rectPath&&!complexPath?intersect(state.clip,rectPath):state.clip};
         }else if(['n','S','s','f','F','f*','B','B*','b','b*'].includes(v)){rectPath=undefined;complexPath=false;}
-        else if(v==='Do'&&!inText&&!state.unsafeClip&&args.length===1&&args[0].value.startsWith('/')&&inverse(state.matrix)){
+        else if(v==='Do'&&!inText&&args.length===1&&args[0].value.startsWith('/')&&inverse(state.matrix)){
           const arg=args[0];if(arg.start>tok.start||source.slice(arg.end,tok.start).includes('\u0000')){args=[];continue;}
           const entry=resourceFor(res,arg.value),x=entry&&pdf.context.lookup(entry[1]);
           if(x instanceof PDFRawStream&&entry){
@@ -100,10 +100,15 @@ export function embeddedGraphics(pdf:PDFDocument,pageNo:number):Hit[]{
                 const childRes=x.dict.lookupMaybe(n('Resources'),PDFDict)??res;
                 // A rectangular form bounding box clips descendants. Non-axis-aligned forms are conservatively not traversed.
                 if(Math.abs(m[1])<1e-6&&Math.abs(m[2])<1e-6){
-                  try{local.push(...walk([x],childRes,{matrix:m,clip:intersect(state.clip,r),unsafeClip:false},chain,new Set([...seen,x])));}catch{/* unsupported nested content */}
+                  try{local.push(...walk([x],childRes,{matrix:m,clip:intersect(state.clip,r),unsafeClip:state.unsafeClip},chain,new Set([...seen,x])));}catch{/* unsupported nested content */}
                 }
               }
-              if((!state.clip||inside(r,state.clip))&&r[2]-r[0]>.01&&r[3]-r[1]>.01)local.push({key,rect:r,kind:form?'Graphic form':'Embedded image',matrix:state.matrix,clip:state.clip,path:chain});
+              // Deleting only this paint invocation is safe even under a clip;
+              // the existing clip, paths, text, and other invocations are untouched.
+              // For movement/copy/resize we still need a complete rectangular bound.
+              const crop=page.getCropBox(),visible=intersect(intersect(state.clip,r),[crop.x,crop.y,crop.x+crop.width,crop.y+crop.height]);
+              const deleteOnly=state.unsafeClip||!inside(r,visible);
+              if(visible[2]-visible[0]>.01&&visible[3]-visible[1]>.01)local.push({key,rect:visible,kind:form?'Graphic form':'Embedded image',matrix:state.matrix,clip:state.clip,deleteOnly,path:chain});
             }
           }
         }
@@ -131,6 +136,7 @@ function cloneForm(pdf:PDFDocument,form:PDFRawStream,source:string,res?:PDFDict)
 export async function changeEmbedded(pdf:PDFDocument,pageNo:number,key:string,op:'move'|'delete'|'resize'|'copy',dx:number,dy:number,sx:number,sy:number){
   const hits=embeddedGraphics(pdf,pageNo),h=hits.find(x=>x.key===key);
   if(!h)throw Error('Object is no longer independently editable.');
+  if(h.deleteOnly&&op!=='delete')throw Error('This clipped graphic can be removed, but cannot be moved, copied or resized safely.');
   const before=reachable(pdf),page=pdf.getPage(pageNo-1),contents=page.node.Contents()!;
   const transform:Matrix=[sx,0,0,sy,dx,dy];
   const destination=bounds(transform,h.rect);
